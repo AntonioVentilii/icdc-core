@@ -1,5 +1,64 @@
 # Changelog
 
+## [0.1.9](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.8...v0.1.9) (2026-11-29)
+
+
+### Features
+
+* **clearing,registry,shared:** add Linear payoff (bounded forwards/NDF) ([#86](https://github.com/AntonioVentilii/icdc-core/issues/86)) ([577c394](https://github.com/AntonioVentilii/icdc-core/commit/577c39450d289c2172e367233c73b0edc57a0907))
+* **clearing:** admin_reassign_account to move a clearing account between principals ([#128](https://github.com/AntonioVentilii/icdc-core/issues/128)) ([103ba5c](https://github.com/AntonioVentilii/icdc-core/commit/103ba5c4316fea037e21753f28cf3365ad334292))
+
+
+### Bug Fixes
+
+* **build:** run cargo-sort before the parallel formatters ([#135](https://github.com/AntonioVentilii/icdc-core/issues/135)) ([47594bd](https://github.com/AntonioVentilii/icdc-core/commit/47594bd6fbf1a3b84111c4478d4b933d36a02ddc))
+* **clearing:** forbid administrative withdrawals from the insurance fund ([#158](https://github.com/AntonioVentilii/icdc-core/issues/158)) ([b492c5d](https://github.com/AntonioVentilii/icdc-core/commit/b492c5d9f44435e4e6dba716b665e3744bfdffb6))
+
+
+### Code Refactoring
+
+* **clearing:** remove the empty placeholder modules in api/general and api/metrics ([#163](https://github.com/AntonioVentilii/icdc-core/issues/163)) ([1458232](https://github.com/AntonioVentilii/icdc-core/commit/145823274d9617187e1baa979d2a504d77752290))
+* **shared,clearing:** generate the From&lt;Result&gt; impls of result enums with one macro ([#165](https://github.com/AntonioVentilii/icdc-core/issues/165)) ([ef934a4](https://github.com/AntonioVentilii/icdc-core/commit/ef934a4f974e52016bd83ff72d6581dc7d45ef5b))
+
+
+### Documentation
+
+* **ai:** adopt the agent docs standard ([#160](https://github.com/AntonioVentilii/icdc-core/issues/160)) ([02dce52](https://github.com/AntonioVentilii/icdc-core/commit/02dce529bec9d63492a771fa4dd478338ceb994e))
+
+
+### Continuous Integration
+
+* **cache:** key cargo caches on inputs and save from main only ([#134](https://github.com/AntonioVentilii/icdc-core/issues/134)) ([333c261](https://github.com/AntonioVentilii/icdc-core/commit/333c2611b43eae168affadd1cba1c694576e27c5))
+* **deploy:** record installed module hashes ([#144](https://github.com/AntonioVentilii/icdc-core/issues/144)) ([cfee36b](https://github.com/AntonioVentilii/icdc-core/commit/cfee36b23350d645feb423cba0ca93e8b420615d))
+* **lint:** add quality ratchets set at today's baseline ([#161](https://github.com/AntonioVentilii/icdc-core/issues/161)) ([665475f](https://github.com/AntonioVentilii/icdc-core/commit/665475fa48ed3f3307307227acf18129bcad3184))
+* **lint:** bump cargo-sort from 1.0.9 to 2.1.4 ([#153](https://github.com/AntonioVentilii/icdc-core/issues/153)) ([0ce33eb](https://github.com/AntonioVentilii/icdc-core/commit/0ce33eb4b2029337dc5903cc03ed6988b191be3b))
+* **lint:** reject en dashes too and remove the ones in the repo ([#168](https://github.com/AntonioVentilii/icdc-core/issues/168)) ([33ed72d](https://github.com/AntonioVentilii/icdc-core/commit/33ed72d86418ddaa73daca4fbb1eb9984647f7fa))
+* **setup:** build binstall fallbacks with --locked ([#146](https://github.com/AntonioVentilii/icdc-core/issues/146)) ([9dbe0b0](https://github.com/AntonioVentilii/icdc-core/commit/9dbe0b088132d1dd5e32251adab659f05d1766d6))
+* **workflows:** pass client-id to create-github-app-token ([#145](https://github.com/AntonioVentilii/icdc-core/issues/145)) ([d5c3222](https://github.com/AntonioVentilii/icdc-core/commit/d5c32228e57de906071e9a2118f14ee8e556d62b))
+
+
+### Miscellaneous Chores
+
+* **cargo-deps-dev:** bump pocket-ic from 15.0.0 to 16.1.0 ([#152](https://github.com/AntonioVentilii/icdc-core/issues/152)) ([eb12b23](https://github.com/AntonioVentilii/icdc-core/commit/eb12b231e686dd89ba4c54317e4df233c4849aef))
+* **cargo-deps:** bump candid from 0.10.26 to 0.10.35 ([#124](https://github.com/AntonioVentilii/icdc-core/issues/124)) ([6186cdb](https://github.com/AntonioVentilii/icdc-core/commit/6186cdba6d8206e23273983966b692185092b360))
+* **cargo-deps:** bump pocket-ic from 13.0.0 to 15.0.0 ([#123](https://github.com/AntonioVentilii/icdc-core/issues/123)) ([771f850](https://github.com/AntonioVentilii/icdc-core/commit/771f85024734aeeb53363e4cc49c4388deb6d990))
+* **cargo-deps:** bump quinn-proto from 0.11.14 to 0.11.18 ([#120](https://github.com/AntonioVentilii/icdc-core/issues/120)) ([d412507](https://github.com/AntonioVentilii/icdc-core/commit/d41250741f2f8f9eca8eff6f9f33a9f7a4e18d48))
+* **cargo-deps:** bump rustls from 0.23.37 to 0.23.46 ([#147](https://github.com/AntonioVentilii/icdc-core/issues/147)) ([67f789e](https://github.com/AntonioVentilii/icdc-core/commit/67f789e6ee8a945c68281297f2ebaa5e7d8e6686))
+* **cargo-deps:** bump serde from 1.0.228 to 1.0.229 ([#131](https://github.com/AntonioVentilii/icdc-core/issues/131)) ([bcc0fe0](https://github.com/AntonioVentilii/icdc-core/commit/bcc0fe0b7e70a1a59916265c3ed8cab4d091b22e))
+* **github-actions:** bump actions/cache/restore from 5.0.5 to 6.1.0 ([#115](https://github.com/AntonioVentilii/icdc-core/issues/115)) ([7223034](https://github.com/AntonioVentilii/icdc-core/commit/72230345c91c578e8e2201d00daaa3ac80aed83d))
+* **github-actions:** bump actions/cache/save from 5.0.5 to 6.1.0 ([#117](https://github.com/AntonioVentilii/icdc-core/issues/117)) ([8af349c](https://github.com/AntonioVentilii/icdc-core/commit/8af349c34fc0d0755d5daede417568f3a4ebed48))
+* **github-actions:** bump actions/checkout from 7.0.0 to 7.0.1 ([#129](https://github.com/AntonioVentilii/icdc-core/issues/129)) ([cff2b40](https://github.com/AntonioVentilii/icdc-core/commit/cff2b40ce631ed061e19f080534da977abe43380))
+* **github-actions:** bump actions/setup-node from 4.3.0 to 7.1.0 ([#148](https://github.com/AntonioVentilii/icdc-core/issues/148)) ([aeb7370](https://github.com/AntonioVentilii/icdc-core/commit/aeb7370e7f565263602d8b8417b4d04bce980a0f))
+* **github-actions:** bump dorny/paths-filter from 3.0.2 to 4.0.3 ([#149](https://github.com/AntonioVentilii/icdc-core/issues/149)) ([be12a9e](https://github.com/AntonioVentilii/icdc-core/commit/be12a9e810394d4f0c8886ac944a5bc71dda53fd))
+* **github-actions:** bump EndBug/add-and-commit from 9.1.4 to 11.1.1 ([#150](https://github.com/AntonioVentilii/icdc-core/issues/150)) ([0424d36](https://github.com/AntonioVentilii/icdc-core/commit/0424d362dc2e3a81f89c462804b4761c4877c287))
+* **github-actions:** bump googleapis/release-please-action from 4.4.0 to 5.0.0 ([#114](https://github.com/AntonioVentilii/icdc-core/issues/114)) ([3a8fa9c](https://github.com/AntonioVentilii/icdc-core/commit/3a8fa9c33ae969d32c4ade77dd0fa76989b22ce6))
+* **github-actions:** bump softprops/action-gh-release from 3.0.0 to 3.0.2 ([#126](https://github.com/AntonioVentilii/icdc-core/issues/126)) ([bb7f821](https://github.com/AntonioVentilii/icdc-core/commit/bb7f8210b2d6a53bbdda92684e43b6ca55be2d01))
+* **node:** bump Node from 24.11.0 to 26.13.0 ([#151](https://github.com/AntonioVentilii/icdc-core/issues/151)) ([b38dda4](https://github.com/AntonioVentilii/icdc-core/commit/b38dda4aec2ca708fb8857edab760e9f6ea75305))
+* **npm-deps-dev:** bump prettier from 3.8.4 to 3.9.6 ([#132](https://github.com/AntonioVentilii/icdc-core/issues/132)) ([040dfae](https://github.com/AntonioVentilii/icdc-core/commit/040dfaeadc1d48afcde414fa02563f0c7e71f6bd))
+* **npm-deps-dev:** bump typescript from 6.0.3 to 7.0.2 ([#125](https://github.com/AntonioVentilii/icdc-core/issues/125)) ([87c1871](https://github.com/AntonioVentilii/icdc-core/commit/87c1871b4e4240d44a6b4bf532a7cf35f4924354))
+* **repo:** remove em dashes and add a lint guard against them ([#157](https://github.com/AntonioVentilii/icdc-core/issues/157)) ([31814d2](https://github.com/AntonioVentilii/icdc-core/commit/31814d23f774cbcb4252a03c1ca7f99ec170ab17))
+* **rust:** bump rust-toolchain from 1.97.1 to 1.98.1 ([#133](https://github.com/AntonioVentilii/icdc-core/issues/133)) ([a78501f](https://github.com/AntonioVentilii/icdc-core/commit/a78501fb0cfd60316b0414168ed792a1bd76b7dc))
+
 ## [0.1.8](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.7...v0.1.8) (2026-07-24)
 
 
