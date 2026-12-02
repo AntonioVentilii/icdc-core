@@ -24,7 +24,8 @@ use crate::{
             results::{
                 AdminCancelLimitOrdersResult, CancelFundWithdrawalResult, GetFundsResult,
                 ReassignAccountResult, RefreshIcrcAssetMetadataResult, RegisterIcrcAssetResult,
-                UpdateAssetPriceResult, UpdateCollateralAllowedDomainsResult, WithdrawFundResult,
+                StalledWithdrawals, UpdateAssetPriceResult, UpdateCollateralAllowedDomainsResult,
+                WithdrawFundResult,
             },
         },
         collateral::{
@@ -108,6 +109,7 @@ fn init(config: Config) {
     });
     api::settlement::api::start_settlement_heartbeat();
     risk::sampler::start_risk_sampler();
+    api::admin::api::start_withdrawal_heartbeat();
 }
 
 #[pre_upgrade]
@@ -126,6 +128,10 @@ fn post_upgrade() {
     // that recovers any settlement whose self-resumption chain later breaks.
     api::settlement::api::start_settlement_heartbeat();
     risk::sampler::start_risk_sampler();
+    // The same holds for withdrawals whose transfer was in flight: resend them
+    // now, and keep sweeping for the ones that fail again.
+    api::admin::api::resume_due_withdrawals();
+    api::admin::api::start_withdrawal_heartbeat();
 }
 
 export_candid!();

@@ -10,7 +10,7 @@ use shared::types::{
 };
 
 use crate::utils::{
-    constants::{CKUSDC_LEDGER, ICP_LEDGER, VUSD_ASSET_ID, VUSD_LEDGER},
+    constants::{CKUSDC_LEDGER, ICP_FEE, ICP_LEDGER, VUSD_ASSET_ID, VUSD_LEDGER},
     mock::*,
     pic_canister::{PicCanister, PicCanisterBuilder, PicCanisterTrait as _},
     trade_helper::TradeHelperTrait as _,
@@ -286,7 +286,7 @@ fn deploy_icp_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanister 
     let icp_ledger_arg = LedgerArg::Init(LedgerInitArg {
         token_symbol: "ICP".to_owned(),
         token_name: "Internet Computer".to_owned(),
-        transfer_fee: Nat::from(10_000_u64),
+        transfer_fee: Nat::from(ICP_FEE),
         decimals: Some(8),
         metadata: vec![],
         feature_flags: Some(FeatureFlags { icrc2: true }),

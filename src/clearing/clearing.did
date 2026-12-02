@@ -138,6 +138,14 @@ type Asset = variant {
 };
 // Errors related to Asset interactions.
 type AssetError = variant {
+	// The ledger processed the transfer request and refused it, so this call
+	// moved nothing (an earlier attempt with other arguments may have).
+	LedgerRejected : record {
+		// The ledger method that refused the request.
+		method : text;
+		// The ledger's rejection, as it reported it.
+		reason : text
+	};
 	// Failed to transfer tokens/assets.
 	TransferError : text;
 	// The account has insufficient funds for the operation.
@@ -439,6 +447,30 @@ type FreezePositionForTransferParams = record {
 	valuation_price : opt Price
 };
 type FundType = variant { Insurance; Treasury };
+// A plan for processing an admin fund withdrawal in the background.
+type FundWithdrawalPlan = record {
+	to : principal;
+	request_id : text;
+	status : PlanStatus;
+	fund_type : FundType;
+	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
+	receipt : opt PaymentReceipt;
+	// Transfer attempts not yet proven to have moved nothing: counted when an
+	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+	// saved before this field existed, whose history is unknown, so it is
+	// never refunded automatically.
+	uncertain_attempts : opt nat32;
+	asset_id : text;
+	amount : nat;
+	// Attempts made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first attempt.
+	transfer_retry : opt TransferRetry
+};
 // Input parameters for retrieving an account state.
 type GetAccountStateParams = record {
 	// The specific balance domain to query (defaults to Settlement if not provided).
@@ -782,6 +814,11 @@ type OutcomeLean = record {
 type PaymentIdempotency = variant {
 	// Uses the ICRC `created_at_time` field to prevent duplicate transfers.
 	IcrcCreatedAtTimeNs : nat64
+};
+// Proof of successful payment on a ledger.
+type PaymentReceipt = variant {
+	// The block index in which the transfer was recorded.
+	IcrcBlockIndex : nat
 };
 // Defines the payoff structure for a derivative contract.
 type PayoffType = variant {
@@ -1419,6 +1456,14 @@ type SocialReward = record {
 	// An optional icon URL for the reward.
 	icon_url : opt text
 };
+// Withdrawal plans whose transfer has not landed after every automatic
+// attempt (see `list_stalled_withdrawals`).
+type StalledWithdrawals = record {
+	// Treasury withdrawals, still deducted from the fund.
+	funds : vec FundWithdrawalPlan;
+	// Collateral withdrawals, still holding their reservation.
+	collateral : vec WithdrawalPlan
+};
 // Represents structured statistics for the clearing system.
 type Stats = record {
 	// Total number of unique margin accounts.
@@ -1618,6 +1663,14 @@ type TradingAccess = variant {
 		groups : vec text
 	}
 };
+// How many transfer attempts a withdrawal plan has made, and when the last
+// one started.
+type TransferRetry = record {
+	// Attempts started, by the owner or by the automatic resume.
+	attempts : nat32;
+	// Start of the last attempt, in nanoseconds since the epoch.
+	last_attempt_ns : nat64
+};
 // Identifies one underlying.
 type UnderlyingParams = record { underlying : text };
 type UnderlyingRiskParamsResult = variant {
@@ -1697,6 +1750,12 @@ type WithdrawCollateralError = variant {
 	MathOverflow;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
+	// The withdrawal id already names a withdrawal of another asset or
+	// amount; a retry must repeat the original request.
+	WithdrawalIdInUse : record {
+		// The reused withdrawal id.
+		withdrawal_id : text
+	};
 	// The caller's account is being reassigned to another principal; its
 	// custody subaccount is mid-move and cannot pay out.
 	AccountUnderReassignment : record {
@@ -1744,6 +1803,46 @@ type WithdrawFundParams = record {
 	amount : nat
 };
 type WithdrawFundResult = variant { Ok : nat; Err : WithdrawFundError };
+// A plan for processing a collateral withdrawal in the background.
+type WithdrawalPlan = record {
+	// Current execution status of the plan.
+	status : PlanStatus;
+	// Idempotency key in nanoseconds for ledger transfers.
+	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
+	// Proof of successful transfer, if completed.
+	receipt : opt PaymentReceipt;
+	// Sum of internal cash (USD) reserved for withdrawal (internal units).
+	reserved_cash_usd : opt int;
+	// Unique identifier for the withdrawal.
+	withdrawal_id : text;
+	// The amount successfully reserved for withdrawal (token units).
+	reserved_amount : opt nat;
+	// The user making the withdrawal.
+	user : principal;
+	// The destination principal and optional subaccount.
+	to_account : record { principal; opt blob };
+	// The balance domain `reserved_amount` was debited from, so a refund goes
+	// back there whatever domain a retry names. `None` on a plan saved before
+	// this field existed.
+	reserved_domain : opt BalanceDomain;
+	// Transfer attempts not yet proven to have moved nothing: counted when an
+	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+	// saved before this field existed, whose history is unknown, so it is
+	// never refunded automatically.
+	uncertain_attempts : opt nat32;
+	// The collateral asset being withdrawn.
+	asset_id : text;
+	// The amount being withdrawn.
+	amount : nat;
+	// Attempts made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first attempt.
+	transfer_retry : opt TransferRetry
+};
 service : (Config) -> {
 	// Abandons an open or sealed upload (and its pending activation), freeing its slot.
 	abandon_history_upload : (HistoryUploadParams) -> (RiskUnitResult);
@@ -2073,6 +2172,12 @@ service : (Config) -> {
 	// keyed by `SeriesId`), so paging with the previous response's `next_cursor`
 	// is stable as long as the underlying set is not mutated mid-traversal.
 	list_settled_series : (ListSettledSeriesParams) -> (SettledSeriesPage) query;
+	// Withdrawal plans, of collateral and of the Treasury, whose transfer has not
+	// landed after every automatic attempt. Each needs an operator: check the
+	// ledger for the transfer, then let the owner retry or cancel it.
+	//
+	// This method is gated to canister controllers.
+	list_stalled_withdrawals : () -> (StalledWithdrawals) query;
 	// Parameters of every configured underlying.
 	list_underlying_risk_params : () -> (UnderlyingRiskParamsResult) query;
 	// Exports internal state as Prometheus metrics.

@@ -1,11 +1,13 @@
+use core::time::Duration;
 use std::collections::BTreeMap;
 
 use candid::{Nat, Principal};
 use ic_cdk::api::{is_controller, msg_caller, trap};
 use ic_cdk_macros::{query, update};
+use ic_cdk_timers::{set_timer, set_timer_interval};
 use shared::types::{
-    AllowedBalanceDomains, Asset, AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig,
-    DomainPolicy,
+    asset::errors::AssetError, AllowedBalanceDomains, Asset, AssetId, AssetMetrics, BalanceDomain,
+    CollateralAssetConfig, DomainPolicy,
 };
 
 use super::{
@@ -23,11 +25,13 @@ use super::{
     results::{
         AdminCancelLimitOrdersResult, CancelFundWithdrawalResult, GetFundsResult,
         ReassignAccountResult, RefreshIcrcAssetMetadataResult, RegisterIcrcAssetResult,
-        UpdateAssetPriceResult, UpdateCollateralAllowedDomainsResult, WithdrawFundResult,
+        StalledWithdrawals, UpdateAssetPriceResult, UpdateCollateralAllowedDomainsResult,
+        WithdrawFundResult,
     },
 };
 use crate::{
     account::reassignment::{reassign_account, ReassignmentGuard},
+    api::collateral::api::{resume_due_collateral_withdrawals, stalled_collateral_withdrawals},
     assets::{
         asset::{
             handler::{get_handler, AssetHandler},
@@ -45,14 +49,17 @@ use crate::{
         account::AssetAccount,
         errors::CommonError,
         payment::PaymentReceipt,
-        plans::{FundWithdrawalPlan, FundWithdrawalPlanParams, PlanStatus},
+        plans::{
+            retry_decision, FundWithdrawalPlan, FundWithdrawalPlanParams, PlanStatus,
+            RetryDecision, TRANSFER_RETRY_BASE_DELAY_NS,
+        },
         state::Config,
         user::User,
     },
     utils::{
         operation_guard::{OperationGuard, OperationKey},
         registry,
-        system::now_ns,
+        system::{now_ns, RESUME_STAGGER_STEP},
         vusd::{is_internal_asset, is_internal_ledger},
     },
 };
@@ -122,106 +129,267 @@ pub fn get_funds() -> GetFundsResult {
 /// This method is gated to canister controllers.
 #[update(guard = "caller_is_controller")]
 pub async fn withdraw_fund(params: WithdrawFundParams) -> WithdrawFundResult {
-    let res: Result<Nat, WithdrawFundError> =
-        (async {
-            let WithdrawFundParams {
-                request_id,
-                fund_type,
-                asset_id,
-                amount,
-                to,
-            } = params;
+    withdraw_fund_inner(params).await.into()
+}
 
-            ensure_fund_withdrawable(fund_type)?;
+/// The body of [`withdraw_fund`], shared with the automatic resume of fund
+/// withdrawal plans ([`resume_due_withdrawals`]); the caller is authorised.
+async fn withdraw_fund_inner(params: WithdrawFundParams) -> Result<Nat, WithdrawFundError> {
+    let WithdrawFundParams {
+        request_id,
+        fund_type,
+        asset_id,
+        amount,
+        to,
+    } = params;
 
-            let _operation = OperationGuard::acquire(OperationKey::FundWithdrawal {
-                request_id: request_id.clone(),
-            })?;
+    ensure_fund_withdrawable(fund_type)?;
 
-            let config =
-                COLLATERAL_ASSETS.with(|assets| {
-                    assets.borrow().get(&asset_id).cloned().ok_or(
-                        WithdrawFundError::TransferFailed("Unsupported asset".to_owned()),
-                    )
-                })?;
+    let _operation = OperationGuard::acquire(OperationKey::FundWithdrawal {
+        request_id: request_id.clone(),
+    })?;
 
-            let asset = config.asset;
+    // A deducted plan pays out in the asset pinned when it was deducted, so a
+    // resend reaches the ledger that can deduplicate an earlier attempt even
+    // if the asset's configuration changed since.
+    let pinned_asset = FUND_WITHDRAWAL_PLANS.with(|plans| {
+        plans
+            .borrow()
+            .get(&request_id)
+            .and_then(|plan| plan.asset.clone())
+    });
+    let asset = match pinned_asset {
+        Some(asset) => asset,
+        None => COLLATERAL_ASSETS.with(|assets| {
+            assets
+                .borrow()
+                .get(&asset_id)
+                .map(|config| config.asset.clone())
+                .ok_or(WithdrawFundError::TransferFailed(
+                    "Unsupported asset".to_owned(),
+                ))
+        })?,
+    };
 
-            // ---------- Phase A: Build or resume plan ----------
-            let mut plan = FundWithdrawalPlan::get_or_create(FundWithdrawalPlanParams {
-                request_id: request_id.clone(),
-                fund_type,
-                asset_id: asset_id.clone(),
-                amount,
-                to,
-            });
+    // ---------- Phase A: Build or resume plan ----------
+    let mut plan = FundWithdrawalPlan::get_or_create(FundWithdrawalPlanParams {
+        request_id: request_id.clone(),
+        fund_type,
+        asset_id: asset_id.clone(),
+        amount,
+        to,
+    });
 
-            // The stored plan, not the incoming request, decides what may be
-            // withdrawn: a pre-upgrade insurance plan cannot be resumed under a
-            // different fund type, and a retry cannot change asset, amount or
-            // recipient of the plan it resumes.
-            ensure_fund_withdrawable(plan.fund_type)?;
-            ensure_retry_matches_plan(&plan, fund_type, &asset_id, amount, to)?;
+    // The stored plan, not the incoming request, decides what may be
+    // withdrawn: a pre-upgrade insurance plan cannot be resumed under a
+    // different fund type, and a retry cannot change asset, amount or
+    // recipient of the plan it resumes.
+    ensure_fund_withdrawable(plan.fund_type)?;
+    ensure_retry_matches_plan(&plan, fund_type, &asset_id, amount, to)?;
 
-            if plan.status == PlanStatus::Finalised {
-                return plan.receipt.map(|r| r.block_index()).ok_or(
-                    WithdrawFundError::TransferFailed("No receipt found".to_owned()),
-                );
+    if plan.status == PlanStatus::Finalised {
+        return plan
+            .receipt
+            .map(|r| r.block_index())
+            .ok_or(WithdrawFundError::TransferFailed(
+                "No receipt found".to_owned(),
+            ));
+    }
+
+    // ---------- Phase B: Deduct fund balance (internal) ----------
+    if plan.status == PlanStatus::Planned {
+        deduct_fund_balance_impl(&asset_id, amount, fund_type)?;
+
+        plan.asset = Some(asset.clone());
+        plan.status = PlanStatus::Executing;
+        FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(request_id.clone(), plan.clone()));
+    }
+
+    // ---------- Phase C: Execute ledger transfer ----------
+    if plan.receipt.is_none() {
+        let handler =
+            get_handler(&asset).map_err(|e| WithdrawFundError::TransferFailed(format!("{e:?}")))?;
+
+        plan.begin_transfer_attempt();
+        FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(request_id.clone(), plan.clone()));
+
+        let transfer_res = handler
+            .transfer(AssetTransferParams {
+                asset: &asset,
+                asset_id: &asset_id,
+                from: AssetAccount::CanisterMain,
+                to: AssetAccount::external_principal(to),
+                amount: AssetAmount::Fixed(amount),
+                created_at_time_ns: plan.idempotency_ns.to_created_at_time_ns(),
+            })
+            .await;
+
+        match transfer_res {
+            Ok(block) => {
+                plan.receipt = Some(PaymentReceipt::IcrcBlockIndex(Nat::from(block)));
+                plan.status = PlanStatus::Finalised;
             }
-
-            // ---------- Phase B: Deduct fund balance (internal) ----------
-            if plan.status == PlanStatus::Planned {
-                deduct_fund_balance_impl(&asset_id, amount, fund_type)?;
-
-                plan.status = PlanStatus::Executing;
-                FUND_WITHDRAWAL_PLANS
-                    .with(|m| m.borrow_mut().insert(request_id.clone(), plan.clone()));
-            }
-
-            // ---------- Phase C: Execute ledger transfer ----------
-            if plan.receipt.is_none() {
-                let handler = get_handler(&asset)
-                    .map_err(|e| WithdrawFundError::TransferFailed(format!("{e:?}")))?;
-
-                let transfer_res = handler
-                    .transfer(AssetTransferParams {
-                        asset: &asset,
-                        asset_id: &asset_id,
-                        from: AssetAccount::CanisterMain,
-                        to: AssetAccount::external_principal(to),
-                        amount: AssetAmount::Fixed(amount),
-                        created_at_time_ns: plan.idempotency_ns.to_created_at_time_ns(),
-                    })
-                    .await;
-
-                match transfer_res {
-                    Ok(block) => {
-                        plan.receipt = Some(PaymentReceipt::IcrcBlockIndex(Nat::from(block)));
-                        plan.status = PlanStatus::Finalised;
-                    }
-                    Err(e) => {
-                        // For fund withdrawals, keep state as Executing since deducting from the
-                        // internal fund (Phase B) already succeeded. This prevents a retry from
-                        // duplicating Phase B. Because the exact identical `idempotency_ns` will be
-                        // provided on retry, the ICRC ledger handler duplicate check makes retrying
-                        // entirely safe.
-                        return Err(WithdrawFundError::TransferFailed(format!("{e:?}")));
-                    }
-                }
-
+            Err(e) => {
+                settle_failed_fund_withdrawal_attempt(&mut plan, &e);
                 FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(request_id, plan.clone()));
+                return Err(WithdrawFundError::TransferFailed(format!("{e:?}")));
             }
+        }
 
-            #[expect(
-                clippy::unwrap_used,
-                reason = "baseline of the quality gate: return an error instead, see docs/ai/patterns.md"
-            )]
-            let receipt = plan.receipt.unwrap();
-            Ok(receipt.block_index())
-        })
-        .await;
+        FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(request_id, plan.clone()));
+    }
 
-    res.into()
+    #[expect(
+        clippy::unwrap_used,
+        reason = "baseline of the quality gate: return an error instead, see docs/ai/patterns.md"
+    )]
+    let receipt = plan.receipt.unwrap();
+    Ok(receipt.block_index())
+}
+
+/// The request ids of every Treasury withdrawal whose transfer has not
+/// landed and whose backoff has elapsed at `now`.
+pub(crate) fn fund_withdrawals_due_for_retry(now: u64) -> Vec<String> {
+    FUND_WITHDRAWAL_PLANS.with(|plans| {
+        plans
+            .borrow()
+            .values()
+            .filter(|plan| {
+                is_fund_awaiting_transfer(plan)
+                    && retry_decision(plan.transfer_retry.as_ref(), now) == RetryDecision::Due
+            })
+            .map(|plan| plan.request_id.clone())
+            .collect()
+    })
+}
+
+/// Resends the transfer of the fund withdrawal `request_id` if it still awaits
+/// one.
+///
+/// As for collateral, the check runs when the timer fires: a controller call
+/// in between may have paid it out, had it refunded and restarted, or
+/// cancelled it, and resending then would deduct and send a withdrawal nobody
+/// asked for. Nothing awaits between the check and the deduction phase of the
+/// shared body.
+async fn resend_fund_withdrawal(request_id: String) {
+    let params = FUND_WITHDRAWAL_PLANS.with(|plans| {
+        plans
+            .borrow()
+            .get(&request_id)
+            .filter(|plan| is_fund_awaiting_transfer(plan))
+            .map(|plan| WithdrawFundParams {
+                request_id: plan.request_id.clone(),
+                fund_type: plan.fund_type,
+                asset_id: plan.asset_id.clone(),
+                amount: plan.amount,
+                to: plan.to,
+            })
+    });
+    if let Some(params) = params {
+        // The outcome is already booked on the plan; a failure is retried on a
+        // later sweep or left to an operator.
+        let _ = withdraw_fund_inner(params).await;
+    }
+}
+
+/// Fund withdrawal plans whose automatic attempts are used up while their
+/// transfer has still not landed.
+fn stalled_fund_withdrawals(now: u64) -> Vec<FundWithdrawalPlan> {
+    FUND_WITHDRAWAL_PLANS.with(|plans| {
+        plans
+            .borrow()
+            .values()
+            .filter(|plan| {
+                is_fund_awaiting_transfer(plan)
+                    && retry_decision(plan.transfer_retry.as_ref(), now) == RetryDecision::GiveUp
+            })
+            .cloned()
+            .collect()
+    })
+}
+
+/// Deducted and not paid out. Insurance plans left from before the fund was
+/// locked are excluded: `withdraw_fund` refuses them, only a cancel clears them.
+fn is_fund_awaiting_transfer(plan: &FundWithdrawalPlan) -> bool {
+    plan.status == PlanStatus::Executing
+        && plan.receipt.is_none()
+        && ensure_fund_withdrawable(plan.fund_type).is_ok()
+}
+
+/// Resends every withdrawal transfer, of collateral or of the Treasury, that
+/// is due for retry, one staggered timer each.
+///
+/// Called from `post_upgrade`, since an upgrade drops the calls that were
+/// awaiting a transfer, and by the heartbeat. Resending is safe: a plan reuses
+/// its idempotency key, so a transfer that already landed comes back as a
+/// duplicate, and the operation guard keeps a resend from running alongside an
+/// owner's call on the same plan.
+pub(crate) fn resume_due_withdrawals() {
+    let now = now_ns();
+    resume_due_collateral_withdrawals(now);
+    for (slot, request_id) in (1_u32..).zip(fund_withdrawals_due_for_retry(now)) {
+        set_timer(
+            RESUME_STAGGER_STEP * slot,
+            resend_fund_withdrawal(request_id),
+        );
+    }
+}
+
+/// Arms the periodic sweep that resends due withdrawal transfers. Must be
+/// armed from both `init` and `post_upgrade`: interval timers do not survive
+/// an upgrade.
+pub(crate) fn start_withdrawal_heartbeat() {
+    set_timer_interval(
+        Duration::from_nanos(TRANSFER_RETRY_BASE_DELAY_NS),
+        || async {
+            resume_due_withdrawals();
+        },
+    );
+}
+
+/// Withdrawal plans, of collateral and of the Treasury, whose transfer has not
+/// landed after every automatic attempt. Each needs an operator: check the
+/// ledger for the transfer, then let the owner retry or cancel it.
+///
+/// This method is gated to canister controllers.
+#[query(guard = "caller_is_controller")]
+#[must_use]
+pub fn list_stalled_withdrawals() -> StalledWithdrawals {
+    let now = now_ns();
+    StalledWithdrawals {
+        collateral: stalled_collateral_withdrawals(now),
+        funds: stalled_fund_withdrawals(now),
+    }
+}
+
+/// Books a failed fund withdrawal transfer on `plan`.
+///
+/// When the ledger refused it and no earlier attempt can have moved funds, the
+/// amount goes back to the fund and the plan restarts with a fresh idempotency
+/// key, so a retry deducts and sends again. Otherwise the outcome is unknown:
+/// the plan stays `Executing` with the fund deducted, and a retry resends the
+/// same transfer for the ledger to deduplicate.
+fn settle_failed_fund_withdrawal_attempt(plan: &mut FundWithdrawalPlan, error: &AssetError) {
+    if !plan.moved_nothing_after(error) {
+        return;
+    }
+
+    refund_fund(plan);
+    plan.restart();
+}
+
+/// Credits a deducted fund withdrawal back to the fund it came from.
+fn refund_fund(plan: &FundWithdrawalPlan) {
+    let store = match plan.fund_type {
+        FundType::Insurance => &INSURANCE_FUND,
+        FundType::Treasury => &TREASURY,
+    };
+
+    store.with(|f| {
+        let mut f = f.borrow_mut();
+        let current = f.get(&plan.asset_id).copied().unwrap_or(0);
+        f.insert(plan.asset_id.clone(), current.saturating_add(plan.amount));
+    });
 }
 
 /// Cancels a stuck fund withdrawal and refunds the internal ledger balance.
@@ -257,17 +425,7 @@ pub fn cancel_fund_withdrawal(params: CancelFundWithdrawalParams) -> CancelFundW
         return Err(CancelFundWithdrawalError::InvalidPlanStatus).into();
     }
 
-    // Refund internally
-    let store = match plan.fund_type {
-        FundType::Insurance => &INSURANCE_FUND,
-        FundType::Treasury => &TREASURY,
-    };
-
-    store.with(|f| {
-        let mut f = f.borrow_mut();
-        let current = f.get(&plan.asset_id).copied().unwrap_or(0);
-        f.insert(plan.asset_id.clone(), current + plan.amount);
-    });
+    refund_fund(&plan);
 
     Ok(()).into()
 }
@@ -682,13 +840,14 @@ pub(crate) fn deduct_fund_balance_impl(
 #[cfg(test)]
 mod tests {
     use candid::Principal;
-    use shared::types::AssetId;
+    use shared::types::{asset::errors::AssetError, AssetId};
 
     use crate::{
         api::admin::{
             api::{
                 cancel_fund_withdrawal, deduct_fund_balance_impl, ensure_fund_withdrawable,
-                ensure_retry_matches_plan,
+                ensure_retry_matches_plan, fund_withdrawals_due_for_retry,
+                settle_failed_fund_withdrawal_attempt,
             },
             errors::{CancelFundWithdrawalError, WithdrawFundError},
             params::{CancelFundWithdrawalParams, FundType},
@@ -709,6 +868,9 @@ mod tests {
             status,
             idempotency_ns: 0_u64.into(),
             receipt: None,
+            uncertain_attempts: Some(0),
+            transfer_retry: None,
+            asset: None,
         }
     }
 
@@ -848,6 +1010,111 @@ mod tests {
         TREASURY.with(|f| {
             assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 90_000);
         });
+    }
+
+    fn rejected() -> AssetError {
+        AssetError::LedgerRejected {
+            method: "icrc1_transfer".to_owned(),
+            reason: "InsufficientFunds".to_owned(),
+        }
+    }
+
+    fn call_failed() -> AssetError {
+        AssetError::CallError {
+            method: "icrc1_transfer".to_owned(),
+            code: 6,
+            message: "deadline expired".to_owned(),
+        }
+    }
+
+    fn treasury_balance(asset_id: &AssetId) -> u128 {
+        TREASURY.with(|f| f.borrow().get(asset_id).copied().unwrap_or(0))
+    }
+
+    /// A deducted plan that has just sent its first transfer.
+    fn in_flight_treasury_plan(request_id: &str) -> FundWithdrawalPlan {
+        TREASURY.with(|f| {
+            let mut f = f.borrow_mut();
+            f.clear();
+            f.insert(AssetId::from("vUSD".to_owned()), 90_000);
+        });
+        let mut stored = plan(request_id, FundType::Treasury, PlanStatus::Executing);
+        stored.begin_transfer_attempt();
+        stored
+    }
+
+    #[test]
+    fn rejected_fund_transfer_refunds_and_restarts_the_plan() {
+        let mut stored = in_flight_treasury_plan("rejected");
+        let asset_id = stored.asset_id.clone();
+
+        settle_failed_fund_withdrawal_attempt(&mut stored, &rejected());
+
+        assert_eq!(treasury_balance(&asset_id), 100_000);
+        assert_eq!(stored.status, PlanStatus::Planned);
+        assert_eq!(stored.uncertain_attempts, Some(0));
+    }
+
+    #[test]
+    fn fund_transfer_with_unknown_outcome_keeps_the_deduction() {
+        let mut stored = in_flight_treasury_plan("unknown");
+        let asset_id = stored.asset_id.clone();
+
+        settle_failed_fund_withdrawal_attempt(&mut stored, &call_failed());
+
+        assert_eq!(treasury_balance(&asset_id), 90_000);
+        assert_eq!(stored.status, PlanStatus::Executing);
+        assert_eq!(stored.uncertain_attempts, Some(1));
+    }
+
+    #[test]
+    fn rejection_after_an_unknown_attempt_keeps_the_deduction() {
+        let mut stored = in_flight_treasury_plan("after-unknown");
+        let asset_id = stored.asset_id.clone();
+        settle_failed_fund_withdrawal_attempt(&mut stored, &call_failed());
+
+        // The retry is refused, but the first attempt may still have landed.
+        stored.begin_transfer_attempt();
+        settle_failed_fund_withdrawal_attempt(&mut stored, &rejected());
+
+        assert_eq!(treasury_balance(&asset_id), 90_000);
+        assert_eq!(stored.status, PlanStatus::Executing);
+        assert_eq!(stored.uncertain_attempts, Some(1));
+    }
+
+    #[test]
+    fn plan_saved_without_attempt_history_is_never_refunded_automatically() {
+        let mut stored = in_flight_treasury_plan("legacy-history");
+        stored.uncertain_attempts = None;
+        let asset_id = stored.asset_id.clone();
+
+        settle_failed_fund_withdrawal_attempt(&mut stored, &rejected());
+
+        assert_eq!(treasury_balance(&asset_id), 90_000);
+        assert_eq!(stored.status, PlanStatus::Executing);
+    }
+
+    #[test]
+    fn only_deducted_unpaid_treasury_withdrawals_are_resent() {
+        FUND_WITHDRAWAL_PLANS.with(|m| {
+            let mut m = m.borrow_mut();
+            m.clear();
+            for stored in [
+                plan("awaiting", FundType::Treasury, PlanStatus::Executing),
+                plan(
+                    "legacy-insurance",
+                    FundType::Insurance,
+                    PlanStatus::Executing,
+                ),
+                plan("not-deducted", FundType::Treasury, PlanStatus::Planned),
+            ] {
+                m.insert(stored.request_id.clone(), stored);
+            }
+        });
+
+        let due = fund_withdrawals_due_for_retry(0);
+
+        assert_eq!(due, vec!["awaiting".to_owned()]);
     }
 
     #[test]

@@ -614,6 +614,10 @@ mod tests {
                     receipt: None,
                     reserved_amount: None,
                     reserved_cash_usd: None,
+                    uncertain_attempts: Some(0),
+                    reserved_domain: None,
+                    transfer_retry: None,
+                    asset: None,
                 },
             );
         });
