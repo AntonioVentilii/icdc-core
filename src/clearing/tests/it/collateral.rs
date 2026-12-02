@@ -7,13 +7,17 @@ use clearing::{
             results::UpdateCollateralAllowedDomainsResult,
         },
         collateral::{
-            errors::DepositCollateralError, params::DepositCollateralParams,
-            results::DepositCollateralResult,
+            errors::{DepositCollateralError, WithdrawCollateralError},
+            params::{DepositCollateralParams, WithdrawCollateralParams},
+            results::{DepositCollateralResult, WithdrawCollateralResult},
         },
     },
-    types::user::DepositId,
+    types::user::{DepositId, WithdrawalId},
 };
-use icrc_ledger_types::icrc2::approve::{ApproveArgs, ApproveError};
+use icrc_ledger_types::{
+    icrc1::account::Account,
+    icrc2::approve::{ApproveArgs, ApproveError},
+};
 use shared::types::{
     evm::NativeEvmAsset, Asset, BalanceDomain, CollateralAssetConfig, CollateralAssetInfo,
 };
@@ -338,4 +342,93 @@ fn deposit_and_domain_isolation() {
     } else {
         panic!("Failed to get account state for Playground: {state_play:?}");
     }
+}
+
+fn withdraw_icp_args(withdrawal_id: &str, amount: u128) -> Vec<u8> {
+    encode_one(WithdrawCollateralParams {
+        amount: Nat::from(amount),
+        asset_id: "ICP".to_owned(),
+        withdrawal_id: WithdrawalId(withdrawal_id.to_owned()),
+        domain: Some(BalanceDomain::Settlement),
+    })
+    .unwrap()
+}
+
+/// Two withdrawals of the same asset with different ids, submitted in the same
+/// round: the second reaches the canister while the first is suspended at its
+/// ledger transfer, and is refused instead of interleaving with it.
+#[test]
+fn concurrent_withdrawals_of_the_same_asset_are_serialised() {
+    let env = TestSetup::with_icp();
+    let user = test_user(55);
+    let deposit = 10_000_000_000_u128; // 100 ICP
+    let withdrawal = 1_000_000_000_u128; // 10 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+
+    let clearing = env.clearing.canister_id();
+    let first = env
+        .pic
+        .submit_call(
+            clearing,
+            user,
+            "withdraw_collateral",
+            withdraw_icp_args("concurrent_1", withdrawal),
+        )
+        .unwrap();
+    let second = env
+        .pic
+        .submit_call(
+            clearing,
+            user,
+            "withdraw_collateral",
+            withdraw_icp_args("concurrent_2", withdrawal),
+        )
+        .unwrap();
+
+    let first: WithdrawCollateralResult = decode_one(&env.pic.await_call(first).unwrap()).unwrap();
+    let second: WithdrawCollateralResult =
+        decode_one(&env.pic.await_call(second).unwrap()).unwrap();
+
+    assert!(
+        matches!(first, WithdrawCollateralResult::Ok),
+        "got {first:?}"
+    );
+    assert!(
+        matches!(
+            second,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::OperationInProgress)
+        ),
+        "got {second:?}"
+    );
+
+    let wallet = Account {
+        owner: user,
+        subaccount: None,
+    };
+    let wallet_balance = |env: &TestSetup| -> Nat {
+        env.ledgers["ICP"]
+            .query(env.controller, "icrc1_balance_of", (wallet,))
+            .unwrap()
+    };
+    let after_first = wallet_balance(&env);
+
+    // The refused request left nothing behind: once the first call has
+    // returned, the same id goes through on its own.
+    let retried: WithdrawCollateralResult = decode_one(
+        &env.pic
+            .update_call(
+                clearing,
+                user,
+                "withdraw_collateral",
+                withdraw_icp_args("concurrent_2", withdrawal),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        matches!(retried, WithdrawCollateralResult::Ok),
+        "got {retried:?}"
+    );
+    assert_eq!(wallet_balance(&env), after_first + Nat::from(withdrawal));
 }

@@ -223,6 +223,9 @@ type BalanceDomain = variant {
 type CancelFundWithdrawalError = variant {
 	PlanNotFound;
 	InvalidPlanStatus;
+	// The withdrawal is being executed right now; cancelling it could refund
+	// a transfer that is about to land.
+	OperationInProgress;
 	Common : CommonError
 };
 type CancelFundWithdrawalParams = record { request_id : text };
@@ -306,7 +309,10 @@ type DepositCollateralError = variant {
 	AccountUnderReassignment : record {
 		// The principal whose account is being reassigned.
 		user : principal
-	}
+	};
+	// Another deposit or withdrawal of the same asset by the caller is still
+	// in flight; retry once it has returned.
+	OperationInProgress
 };
 // Input parameters for depositing collateral.
 type DepositCollateralParams = record {
@@ -1453,7 +1459,10 @@ type WithdrawCollateralError = variant {
 	AccountUnderReassignment : record {
 		// The principal whose account is being reassigned.
 		user : principal
-	}
+	};
+	// Another deposit or withdrawal of the same asset by the caller is still
+	// in flight; retry once it has returned.
+	OperationInProgress
 };
 // Input parameters for withdrawing collateral.
 type WithdrawCollateralParams = record {
@@ -1478,6 +1487,9 @@ type WithdrawFundError = variant {
 	// The insurance fund backs the default waterfall and is never withdrawn
 	// through an administrative path; only the waterfall draws on it.
 	InsuranceFundLocked;
+	// Another call on the same withdrawal request is still in flight; retry
+	// once it has returned.
+	OperationInProgress;
 	InsufficientFunds;
 	Common : CommonError
 };

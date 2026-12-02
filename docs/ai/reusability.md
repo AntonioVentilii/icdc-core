@@ -43,6 +43,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `registry.rs`: `is_oracle_authorized`, `is_trading_authorized` (bounded calls to the registry).
 - `series.rs`: `ensure_series_registered` (cache or fetch a series and apply the trading-window gates), `SeriesAccess`, `assert_series_started`, `assert_series_not_expired`, `assert_series_not_settled`.
 - `system.rs`: `now_ns`, `canister_id` (both safe off-chain).
+- `operation_guard.rs`: `OperationGuard` (`acquire`, released on drop), `OperationKey`, `OperationInProgress`: serialises calls on the same key across awaits.
 - `vusd.rs`: `is_internal_ledger`, `is_internal_asset`, `get_internal_asset_id`.
 
 ### Domain logic

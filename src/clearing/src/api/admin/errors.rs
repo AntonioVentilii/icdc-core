@@ -5,6 +5,7 @@ use shared::types::{asset::errors::AssetError, AssetId};
 use crate::{
     account::reassignment::ReassignmentConflict,
     types::{errors::CommonError, user::User},
+    utils::operation_guard::OperationInProgress,
 };
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -15,6 +16,15 @@ pub enum WithdrawFundError {
     /// The insurance fund backs the default waterfall and is never withdrawn
     /// through an administrative path; only the waterfall draws on it.
     InsuranceFundLocked,
+    /// Another call on the same withdrawal request is still in flight; retry
+    /// once it has returned.
+    OperationInProgress,
+}
+
+impl From<OperationInProgress> for WithdrawFundError {
+    fn from(_: OperationInProgress) -> Self {
+        Self::OperationInProgress
+    }
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -22,6 +32,15 @@ pub enum CancelFundWithdrawalError {
     Common(CommonError),
     PlanNotFound,
     InvalidPlanStatus,
+    /// The withdrawal is being executed right now; cancelling it could refund
+    /// a transfer that is about to land.
+    OperationInProgress,
+}
+
+impl From<OperationInProgress> for CancelFundWithdrawalError {
+    fn from(_: OperationInProgress) -> Self {
+        Self::OperationInProgress
+    }
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]

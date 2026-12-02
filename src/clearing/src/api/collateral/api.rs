@@ -28,7 +28,10 @@ use crate::{
         plans::{DepositPlan, DepositPlanParams, PlanStatus, WithdrawalPlan, WithdrawalPlanParams},
         user::User,
     },
-    utils::vusd::is_internal_asset,
+    utils::{
+        operation_guard::{OperationGuard, OperationKey},
+        vusd::is_internal_asset,
+    },
 };
 
 /// Deposits collateral into the user's account state.
@@ -58,6 +61,11 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
         if is_internal_asset(&asset_id) {
             return Err(DepositCollateralError::Asset(AssetError::UnsupportedAsset));
         }
+
+        let _operation = OperationGuard::acquire(OperationKey::UserAsset {
+            user,
+            asset_id: asset_id.clone(),
+        })?;
 
         let config = COLLATERAL_ASSETS.with(|assets| {
             assets
@@ -188,6 +196,13 @@ pub async fn withdraw_collateral(params: WithdrawCollateralParams) -> WithdrawCo
         if is_internal_asset(&asset_id) {
             return Err(WithdrawCollateralError::Asset(AssetError::UnsupportedAsset));
         }
+
+        // Held until the call returns: the equity check and the debit below
+        // must not interleave with another deposit or withdrawal of this asset.
+        let _operation = OperationGuard::acquire(OperationKey::UserAsset {
+            user,
+            asset_id: asset_id.clone(),
+        })?;
 
         let config = COLLATERAL_ASSETS.with(|assets| {
             assets
