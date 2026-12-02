@@ -5,8 +5,8 @@ use ic_cdk::api::{is_controller, msg_caller, time};
 use ic_cdk_macros::{query, update};
 use shared::types::engine::{
     Engine, EngineError, EngineId, EngineResult, GrantEngineRoleParams, RegisterEngineParams,
-    RegisterEngineResult, RevokeEngineRoleParams, RoleGrant, UpdateEngineAdminsParams,
-    UpdateEngineAllowedRolesParams, UpdateEngineParams,
+    RegisterEngineResult, RevokeEngineRoleParams, RoleGrant, SetEngineTradingRulesParams,
+    UpdateEngineAdminsParams, UpdateEngineAllowedRolesParams, UpdateEngineParams,
 };
 
 use crate::{
@@ -61,6 +61,7 @@ pub fn register_engine(params: RegisterEngineParams) -> RegisterEngineResult {
         allowed_roles: params.allowed_roles.into_iter().collect(),
         role_grants: Vec::new(),
         social_limits: None,
+        trading_rules: None,
         created_at_ns: now,
         updated_at_ns: now,
         updated_by: caller,
@@ -258,6 +259,41 @@ pub fn add_engine_admins(params: UpdateEngineAdminsParams) -> EngineResult {
                 engine.admins.insert(p);
             }
 
+            engine.updated_at_ns = now;
+            engine.updated_by = caller;
+            Ok(())
+        })
+        .into()
+}
+
+/// Sets or clears an Engine's trading rules: the admission rules for orders that
+/// open exposure on its series. They are copied into each series the Engine
+/// creates from now on; series already listed keep the rules they were listed
+/// with. Engine admins or controllers may call this.
+#[update(guard = "caller_is_not_anonymous")]
+#[must_use]
+pub fn set_engine_trading_rules(params: SetEngineTradingRulesParams) -> EngineResult {
+    let caller = msg_caller();
+    let now = time();
+
+    if let Some(rules) = &params.trading_rules {
+        if let Err(e) = rules.validate() {
+            return Err(EngineError::InvalidTradingRules(e)).into();
+        }
+    }
+
+    ENGINE_STORE
+        .with(|store| {
+            let mut store = store.borrow_mut();
+            let engine = store
+                .get_mut(&params.engine_id)
+                .ok_or(EngineError::EngineNotFound)?;
+
+            if !is_engine_admin(engine, &caller) {
+                return Err(EngineError::Unauthorized);
+            }
+
+            engine.trading_rules = params.trading_rules;
             engine.updated_at_ns = now;
             engine.updated_by = caller;
             Ok(())

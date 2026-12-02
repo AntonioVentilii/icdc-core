@@ -105,6 +105,7 @@ pub fn upgrade_series(old: LegacySeries) -> Series {
         trading_access: old.trading_access,
         engine_id: old.engine_id,
         forked_from: old.forked_from,
+        trading_rules: None,
         locale: old.locale,
     }
 }

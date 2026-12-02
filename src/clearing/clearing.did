@@ -659,6 +659,12 @@ type LimitOrder = record {
 	blocked_margin_usd : nat;
 	series_id : text;
 	side : Side;
+	// `Some(true)` when the order opened exposure on placement and passed the
+	// series' trading rules for its whole quantity. Otherwise (no rules, or it
+	// only reduced the maker's position then, or it was placed before the field
+	// existed) each fill is checked against the rules and the maker's position
+	// at fill time.
+	vetted_by_rules : opt bool;
 	order_id : text;
 	// Limit price in the precision defined by the associated series (`series.price_precision`).
 	price : Price;
@@ -790,6 +796,20 @@ type NewCalendarEvent = record {
 	time_ns : nat64
 };
 type NonMonetaryUnit = variant { Points; Social : SocialReward };
+// Bounds on the notional of an opening order, in whole units of the series'
+// payout: the quantity times what one share costs the caller.
+//
+// Orders are sized in whole shares, so a notional rarely lands on a multiple of
+// `step` exactly. It is read as the next multiple of `step` at or above it,
+// which must fall within `[min, max]` and be less than one share away.
+type OrderSizeRule = record {
+	// The largest size, a multiple of `step` not below `min`.
+	max : nat;
+	// The smallest size, a positive multiple of `step`.
+	min : nat;
+	// The increment sizes come in; positive.
+	step : nat
+};
 // Metadata for a specific outcome in a categorical market.
 type Outcome = record {
 	// The unique identifier of the outcome.
@@ -1225,6 +1245,11 @@ type Series = record {
 	// - `[Restricted { groups }]` → only group members may trade.
 	// - Multiple policies can coexist (e.g. `[Open, Restricted { groups }]`).
 	trading_access : vec TradingAccess;
+	// The engine's [`TradingRules`] when the series was created, applied by the
+	// clearing to every order that opens exposure on it. `None` for a series
+	// whose engine set none, or with no engine. Metadata for the id: it does
+	// NOT participate in `series_id` hashing.
+	trading_rules : opt TradingRules;
 	// The canonical number of decimals used for prices and strikes in this series.
 	price_precision : nat8;
 	// The domain this market belongs to (e.g. Playground, Settlement).
@@ -1568,6 +1593,13 @@ type TradeError = variant {
 		// The submitted order price, scaled to USD base units.
 		price_usd : nat
 	};
+	// The order would open exposure at a share cost (the price on a buy, its
+	// complement on a sell) below the series' floor, so a winning share would
+	// return more than the rules allow.
+	ShareCostBelowFloor : record {
+		// The lowest share cost allowed, as a fraction of one payout unit.
+		min_share_cost : DecimalValue
+	};
 	// The series is scheduled and its trading window has not opened yet, so no
 	// trades, orders, or transfers can be initiated on it.
 	//
@@ -1624,6 +1656,12 @@ type TradeError = variant {
 		// The principal whose account is being, or has just been, reassigned.
 		user : principal
 	};
+	// The order would open exposure with a size outside the series' trading
+	// rules. The size is the order's notional (quantity times what one share
+	// costs the caller) rounded up to the next whole `step`; it must lie in
+	// `[min, max]` and be less than one share above the notional. All three
+	// bounds are in whole units of the series' payout.
+	OrderSizeOutOfBounds : OrderSizeRule;
 	// The specified series was not found in the registry.
 	SeriesNotFound : text;
 	// The series has an active or finalised settlement plan, so no new
@@ -1680,6 +1718,22 @@ type TradingAccess = variant {
 		// The group IDs whose members are allowed to trade.
 		groups : vec text
 	}
+};
+// Admission rules an engine applies to the orders that open exposure on its
+// series, on top of the margin check every order passes.
+//
+// Set on the [`Engine`](crate::types::Engine) by its admins and copied into each
+// [`Series`](crate::types::Series) the engine creates, so a series keeps the
+// rules it was listed with. They apply to `Binary` and `Categorical` series,
+// where one share pays one unit of the payout; other payoffs ignore them.
+// Every rule is optional and an engine that sets none trades as before.
+type TradingRules = record {
+	// The lowest share cost an opening order may pay (the price on a buy, its
+	// complement on a sell), as a fraction of one payout unit. A floor of
+	// `0.05` caps what a winning share returns at 20 times its cost.
+	min_share_cost : opt DecimalValue;
+	// Bounds on what an opening order commits.
+	order_size : opt OrderSizeRule
 };
 // How many transfer attempts a withdrawal plan has made, and when the last
 // one started.
