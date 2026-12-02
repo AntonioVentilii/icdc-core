@@ -60,10 +60,6 @@ A failed transfer is undone only when it provably moved nothing. A decoded ledge
 
 A durable plan makes a retry safe, but not two calls running at once: a second call that arrives while the first is suspended at its ledger transfer reads state the first is about to change, or drives the same plan twice. Every endpoint that moves custody takes an `OperationGuard` (`src/clearing/src/utils/operation_guard.rs`) before its first await and holds it until it returns; a second call on the same key gets an `OperationInProgress` error variant. Deposits and withdrawals key on `(user, asset)` (`OperationKey::UserAsset`), fund withdrawals and their cancellation on the request id (`OperationKey::FundWithdrawal`). The taken keys are volatile (`IN_FLIGHT_OPERATIONS` in `memory.rs`): an upgrade drops the suspended calls and their guards together.
 
-### One call per key across awaits
-
-A durable plan makes a retry safe, but not two calls running at once: a second call that arrives while the first is suspended at its ledger transfer reads state the first is about to change, or drives the same plan twice. Every endpoint that moves custody takes an `OperationGuard` (`src/clearing/src/utils/operation_guard.rs`) before its first await and holds it until it returns; a second call on the same key gets an `OperationInProgress` error variant. Deposits and withdrawals key on `(user, asset)` (`OperationKey::UserAsset`), fund withdrawals and their cancellation on the request id (`OperationKey::FundWithdrawal`). The taken keys are volatile (`IN_FLIGHT_OPERATIONS` in `memory.rs`): an upgrade drops the suspended calls and their guards together.
-
 ### Inter-canister calls
 
 Use `Call::bounded_wait(canister, "method").with_args(...)`, map transport and decode errors to a typed error, decode with `candid_tuple`: `src/clearing/src/utils/registry.rs:13`. Reach for an existing wrapper in `utils/registry.rs` or the asset handlers before writing another call.
