@@ -50,6 +50,7 @@ use crate::{
         user::User,
     },
     utils::{
+        operation_guard::{OperationGuard, OperationKey},
         registry,
         system::now_ns,
         vusd::{is_internal_asset, is_internal_ledger},
@@ -132,6 +133,10 @@ pub async fn withdraw_fund(params: WithdrawFundParams) -> WithdrawFundResult {
             } = params;
 
             ensure_fund_withdrawable(fund_type)?;
+
+            let _operation = OperationGuard::acquire(OperationKey::FundWithdrawal {
+                request_id: request_id.clone(),
+            })?;
 
             let config =
                 COLLATERAL_ASSETS.with(|assets| {
@@ -225,6 +230,14 @@ pub async fn withdraw_fund(params: WithdrawFundParams) -> WithdrawFundResult {
 #[update(guard = "caller_is_controller")]
 #[must_use]
 pub fn cancel_fund_withdrawal(params: CancelFundWithdrawalParams) -> CancelFundWithdrawalResult {
+    // A `withdraw_fund` suspended at its transfer may still land it, so the
+    // plan cannot be refunded until that call has returned.
+    if let Err(in_progress) = OperationGuard::acquire(OperationKey::FundWithdrawal {
+        request_id: params.request_id.clone(),
+    }) {
+        return Err(CancelFundWithdrawalError::from(in_progress)).into();
+    }
+
     let old_plan = FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&params.request_id));
     let Some(plan) = old_plan else {
         return Err(CancelFundWithdrawalError::PlanNotFound).into();
@@ -677,12 +690,13 @@ mod tests {
                 cancel_fund_withdrawal, deduct_fund_balance_impl, ensure_fund_withdrawable,
                 ensure_retry_matches_plan,
             },
-            errors::WithdrawFundError,
+            errors::{CancelFundWithdrawalError, WithdrawFundError},
             params::{CancelFundWithdrawalParams, FundType},
             results::CancelFundWithdrawalResult,
         },
         memory::{FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, TREASURY},
         types::plans::{FundWithdrawalPlan, PlanStatus},
+        utils::operation_guard::{OperationGuard, OperationKey},
     };
 
     fn plan(request_id: &str, fund_type: FundType, status: PlanStatus) -> FundWithdrawalPlan {
@@ -766,6 +780,46 @@ mod tests {
         INSURANCE_FUND.with(|f| {
             assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 100_000);
         });
+    }
+
+    #[test]
+    fn cancel_refuses_a_withdrawal_still_in_flight() {
+        let asset_id = AssetId::from("vUSD".to_owned());
+        TREASURY.with(|f| {
+            let mut f = f.borrow_mut();
+            f.clear();
+            f.insert(asset_id.clone(), 0);
+        });
+        FUND_WITHDRAWAL_PLANS.with(|m| {
+            m.borrow_mut().insert(
+                "busy".to_owned(),
+                plan("busy", FundType::Treasury, PlanStatus::Executing),
+            );
+        });
+        // `withdraw_fund` holds this key while it awaits the ledger transfer.
+        let in_flight = OperationGuard::acquire(OperationKey::FundWithdrawal {
+            request_id: "busy".to_owned(),
+        })
+        .unwrap();
+
+        let res = cancel_fund_withdrawal(CancelFundWithdrawalParams {
+            request_id: "busy".to_owned(),
+        });
+
+        assert!(matches!(
+            res,
+            CancelFundWithdrawalResult::Err(CancelFundWithdrawalError::OperationInProgress)
+        ));
+        assert!(FUND_WITHDRAWAL_PLANS.with(|m| m.borrow().contains_key("busy")));
+        TREASURY.with(|f| assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 0));
+
+        // Once the transfer call has returned, the stuck plan can be cancelled.
+        drop(in_flight);
+        let res = cancel_fund_withdrawal(CancelFundWithdrawalParams {
+            request_id: "busy".to_owned(),
+        });
+        assert!(matches!(res, CancelFundWithdrawalResult::Ok));
+        TREASURY.with(|f| assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 10_000));
     }
 
     #[test]
