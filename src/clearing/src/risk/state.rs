@@ -525,6 +525,15 @@ impl RiskState {
         Ok(())
     }
 
+    /// Calendar events of a configured underlying, in chronological order.
+    pub fn calendar_events(&self, raw_underlying: &str) -> Result<&[CalendarEvent], RiskError> {
+        let underlying = self.known_underlying(raw_underlying)?;
+        Ok(self
+            .calendars
+            .get(&underlying)
+            .map_or(&[][..], Vec::as_slice))
+    }
+
     // ----- History backfill -----
 
     pub fn begin_upload(
@@ -584,6 +593,7 @@ impl RiskState {
         &mut self,
         upload_id: u64,
         points: &[PricePoint],
+        caller: Principal,
         now_ns: u64,
     ) -> Result<u32, RiskError> {
         let upload = self
@@ -605,7 +615,16 @@ impl RiskState {
                 ChunkError::FutureDate { date } => format!("date {date} is in the future"),
             })
         })?;
-        Ok(upload.point_count)
+        let total = upload.point_count;
+        self.audit(
+            caller,
+            now_ns,
+            format!(
+                "appended {} points to upload {upload_id} ({total} in all)",
+                points.len()
+            ),
+        );
+        Ok(total)
     }
 
     /// Verifies the declared hash and proposes the activation through the timelock.
@@ -872,7 +891,7 @@ impl RiskState {
             let Some((price, updated_at)) = price_of(&asset_id) else {
                 continue;
             };
-            let fresh = updated_at.is_some_and(|t| now_ns.saturating_sub(t) <= SAMPLE_MAX_AGE_NS);
+            let fresh = updated_at.is_some_and(|t| t <= now_ns && now_ns - t <= SAMPLE_MAX_AGE_NS);
             let Ok(price) = Fixed::from_decimal(&price) else {
                 continue;
             };
@@ -1294,7 +1313,7 @@ mod tests {
                 NOW,
             )
             .unwrap();
-        state.append_chunk(upload_id, data, NOW).unwrap();
+        state.append_chunk(upload_id, data, admin(), NOW).unwrap();
         let action_id = state
             .seal_upload(upload_id, &canonical_sha256(data), admin(), NOW)
             .unwrap();
@@ -1316,8 +1335,15 @@ mod tests {
             )
             .unwrap();
         let data = points(60);
-        state.append_chunk(upload_id, &data[..30], NOW).unwrap();
-        assert_eq!(state.append_chunk(upload_id, &data[30..], NOW).unwrap(), 60);
+        state
+            .append_chunk(upload_id, &data[..30], admin(), NOW)
+            .unwrap();
+        assert_eq!(
+            state
+                .append_chunk(upload_id, &data[30..], admin(), NOW)
+                .unwrap(),
+            60
+        );
 
         assert_eq!(
             state.seal_upload(upload_id, &"0".repeat(64), admin(), NOW),
@@ -1332,7 +1358,7 @@ mod tests {
             Some(hash.as_str())
         );
         assert!(matches!(
-            state.append_chunk(upload_id, &points(1), NOW),
+            state.append_chunk(upload_id, &points(1), admin(), NOW),
             Err(RiskError::UploadNotOpen(_))
         ));
         assert!(
@@ -1375,7 +1401,7 @@ mod tests {
             price: Fixed::ONE,
         }];
         assert!(matches!(
-            state.append_chunk(upload_id, &tomorrow, NOW),
+            state.append_chunk(upload_id, &tomorrow, admin(), NOW),
             Err(RiskError::InvalidHistoryChunk(_))
         ));
     }
@@ -1393,7 +1419,7 @@ mod tests {
             )
             .unwrap();
         let data = points(5);
-        state.append_chunk(upload_id, &data, NOW).unwrap();
+        state.append_chunk(upload_id, &data, admin(), NOW).unwrap();
         let action_id = state
             .seal_upload(upload_id, &canonical_sha256(&data), admin(), NOW)
             .unwrap();
@@ -1409,7 +1435,7 @@ mod tests {
         let open = state
             .begin_upload("BTC", "test".to_owned(), "a".to_owned(), admin(), NOW)
             .unwrap();
-        state.append_chunk(open, &data, NOW).unwrap();
+        state.append_chunk(open, &data, admin(), NOW).unwrap();
         state.abandon_upload(open, admin(), NOW).unwrap();
         assert_eq!(state.uploads[&open].status, UploadStatus::Cancelled);
         assert!(state.uploads[&open].points.is_empty());
@@ -1417,7 +1443,7 @@ mod tests {
         let sealed = state
             .begin_upload("BTC", "test".to_owned(), "b".to_owned(), admin(), NOW)
             .unwrap();
-        state.append_chunk(sealed, &data, NOW).unwrap();
+        state.append_chunk(sealed, &data, admin(), NOW).unwrap();
         let action_id = state
             .seal_upload(sealed, &canonical_sha256(&data), admin(), NOW)
             .unwrap();
@@ -1513,6 +1539,12 @@ mod tests {
         );
         let unknown_age = |_: &AssetId| Some((price.clone(), None));
         assert_eq!(state.sample_daily(NOW + NS_PER_DAY, &unknown_age), 0);
+        let future = |_: &AssetId| Some((price.clone(), Some(NOW + NS_PER_DAY + 1)));
+        assert_eq!(
+            state.sample_daily(NOW + NS_PER_DAY, &future),
+            0,
+            "prices stamped in the future are skipped"
+        );
     }
 
     fn event(time_ns: u64, weight: i64, label: &str) -> NewEvent {
@@ -1553,6 +1585,11 @@ mod tests {
         assert_eq!(
             state.remove_calendar_event("BTC", ids[0], admin(), NOW),
             Err(RiskError::CalendarEventNotFound(ids[0]))
+        );
+        assert_eq!(state.calendar_events("btc").map(<[_]>::len), Ok(0));
+        assert_eq!(
+            state.calendar_events("DOGE").map(<[_]>::len),
+            Err(RiskError::UnknownUnderlying("DOGE".to_owned()))
         );
     }
 

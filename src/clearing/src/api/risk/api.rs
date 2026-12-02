@@ -308,7 +308,10 @@ pub fn append_history_chunk(params: AppendHistoryChunkParams) -> RiskCountResult
         .collect();
     points
         .and_then(|points| {
-            RISK_STATE.with(|s| s.borrow_mut().append_chunk(upload_id, &points, now_ns()))
+            RISK_STATE.with(|s| {
+                s.borrow_mut()
+                    .append_chunk(upload_id, &points, msg_caller(), now_ns())
+            })
         })
         .into()
 }
@@ -445,24 +448,20 @@ pub fn list_underlying_risk_params() -> UnderlyingRiskParamsResult {
 #[must_use]
 pub fn list_calendar_events(params: UnderlyingParams) -> CalendarEventsResult {
     let UnderlyingParams { underlying } = params;
-    canonical_underlying(&underlying)
-        .and_then(|underlying| {
-            RISK_STATE.with(|s| {
-                s.borrow()
-                    .calendars
-                    .get(&underlying)
-                    .map_or(&[][..], Vec::as_slice)
-                    .iter()
-                    .map(|e| {
-                        Ok(CalendarEventView {
-                            id: e.id,
-                            time_ns: e.time_ns,
-                            weight: decimal(e.weight)?,
-                            label: e.label.clone(),
-                        })
+    RISK_STATE
+        .with(|s| {
+            s.borrow()
+                .calendar_events(&underlying)?
+                .iter()
+                .map(|e| {
+                    Ok(CalendarEventView {
+                        id: e.id,
+                        time_ns: e.time_ns,
+                        weight: decimal(e.weight)?,
+                        label: e.label.clone(),
                     })
-                    .collect()
-            })
+                })
+                .collect::<Result<Vec<_>, RiskError>>()
         })
         .into()
 }

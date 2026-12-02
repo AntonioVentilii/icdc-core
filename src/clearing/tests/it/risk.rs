@@ -512,6 +512,7 @@ fn every_change_is_in_the_audit_log(
     assert!(find("withdrew action")
         .description
         .ends_with("superseded by a raise"));
+    assert_eq!(find("appended ").caller, admin);
     assert_eq!(find(&format!("executed action {activation}")).caller, admin);
     assert_eq!(
         find(&format!("removed risk administrator {admin}")).caller,

@@ -94,7 +94,8 @@ impl Fixed {
             return Err(FixedError::DivisionByZero);
         }
         num.checked_mul(SCALE)
-            .map(|scaled| Self(scaled / den))
+            .and_then(|scaled| scaled.checked_div(den))
+            .map(Self)
             .ok_or(FixedError::Overflow)
     }
 
@@ -158,7 +159,7 @@ impl Fixed {
         if n == 0 {
             return Err(FixedError::DivisionByZero);
         }
-        Ok(Self(self.0 / n))
+        self.0.checked_div(n).map(Self).ok_or(FixedError::Overflow)
     }
 
     /// The floor of the exact square root. Fails on negative values.
@@ -255,6 +256,14 @@ mod tests {
             diff <= tolerance_raw,
             "expected {expected_raw}, got {}, diff {diff}",
             actual.raw()
+        );
+    }
+
+    #[test]
+    fn division_of_the_minimum_by_minus_one_overflows() {
+        assert_eq!(
+            Fixed::from_raw(i128::MIN).checked_div_int(-1),
+            Err(FixedError::Overflow)
         );
     }
 
