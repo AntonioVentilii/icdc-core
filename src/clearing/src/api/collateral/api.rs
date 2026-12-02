@@ -4,7 +4,7 @@ use ic_cdk_macros::{query, update};
 use ic_cdk_timers::set_timer;
 use shared::{
     constants::{BPS_BASE, USD_DECIMALS},
-    types::{asset::errors::AssetError, BalanceDomain, CollateralAssetInfo},
+    types::{asset::errors::AssetError, AssetId, BalanceDomain, CollateralAssetInfo},
 };
 
 use super::{
@@ -250,6 +250,10 @@ async fn withdraw_collateral_for(
         to_account: (user.principal(), None),
     });
 
+    // The stored plan decides what this id withdraws: every later phase
+    // reads the request's asset and the plan's reservation together.
+    ensure_withdrawal_retry_matches(&plan, &asset_id, &amount)?;
+
     if plan.status == PlanStatus::Finalised {
         return Ok(());
     }
@@ -475,6 +479,23 @@ pub(crate) fn resume_due_collateral_withdrawals(now: u64) {
     }
 }
 
+/// Refuses a call that reuses `plan`'s withdrawal id for another asset or
+/// amount. The domain may change, so a restarted plan can reserve elsewhere: a
+/// refund follows the reservation, not the request.
+fn ensure_withdrawal_retry_matches(
+    plan: &WithdrawalPlan,
+    asset_id: &AssetId,
+    amount: &Nat,
+) -> Result<(), WithdrawCollateralError> {
+    if &plan.asset_id == asset_id && &plan.amount == amount {
+        Ok(())
+    } else {
+        Err(WithdrawCollateralError::WithdrawalIdInUse {
+            withdrawal_id: plan.withdrawal_id.clone(),
+        })
+    }
+}
+
 /// Books a failed withdrawal transfer on `plan`.
 ///
 /// When the ledger refused it and no earlier attempt can have moved funds, the
@@ -537,7 +558,8 @@ mod tests {
     };
 
     use super::{
-        settle_failed_withdrawal_attempt, stalled_collateral_withdrawals, withdrawals_due_for_retry,
+        ensure_withdrawal_retry_matches, settle_failed_withdrawal_attempt,
+        stalled_collateral_withdrawals, withdrawals_due_for_retry, WithdrawCollateralError,
     };
     use crate::{
         memory::{ACCOUNT_STATES, WITHDRAWAL_PLANS},
@@ -636,6 +658,22 @@ mod tests {
         assert_eq!(balance(plan.user, BalanceDomain::Settlement), 1000);
         assert_eq!(plan.reserved_amount, Some(RESERVED));
         assert_eq!(plan.uncertain_attempts, Some(1));
+    }
+
+    #[test]
+    fn a_retry_cannot_change_asset_or_amount() {
+        let plan = in_flight_withdrawal(73);
+        let asset = plan.asset_id.clone();
+
+        assert!(ensure_withdrawal_retry_matches(&plan, &asset, &Nat::from(RESERVED)).is_ok());
+        assert!(matches!(
+            ensure_withdrawal_retry_matches(&plan, &"ckUSDC".to_owned(), &Nat::from(RESERVED)),
+            Err(WithdrawCollateralError::WithdrawalIdInUse { .. })
+        ));
+        assert!(matches!(
+            ensure_withdrawal_retry_matches(&plan, &asset, &Nat::from(RESERVED + 1)),
+            Err(WithdrawCollateralError::WithdrawalIdInUse { .. })
+        ));
     }
 
     #[test]

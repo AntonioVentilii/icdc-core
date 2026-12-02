@@ -506,6 +506,18 @@ fn ledger_rejection_refunds_the_withdrawal() {
     );
     assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
 
+    // The id stays bound to its asset and amount: a retry cannot reuse it to
+    // reserve something else.
+    let res = withdraw_icp(&env, user, "whole_balance", deposit - ICP_FEE);
+    assert!(
+        matches!(
+            res,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::WithdrawalIdInUse { .. })
+        ),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
+
     // What the custody subaccount can pay goes through.
     let payable = deposit - ICP_FEE;
     let res = withdraw_icp(&env, user, "payable", payable);
