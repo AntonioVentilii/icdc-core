@@ -31,6 +31,8 @@ use crate::{
     },
     payoffs::{get_required_margin, scale_price, RoundingMode},
     trade::{
+        orders::cancel_resting_orders,
+        rules::check_trading_rules,
         service::{execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
     },
@@ -83,6 +85,15 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
         validate_no_arbitrage(&series, &params)?;
 
         reassignment.revalidate()?;
+
+        let vetted_by_rules = check_trading_rules(
+            &series,
+            caller,
+            params.outcome_id.as_ref(),
+            params.side,
+            params.qty,
+            &params.price,
+        )?;
 
         let SubmitLimitOrderParams {
             order_id,
@@ -139,6 +150,7 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
                         price,
                         blocked_margin_usd: required_margin_usd,
                         balance_domain: domain,
+                        vetted_by_rules: Some(vetted_by_rules),
                     },
                 );
             });
@@ -243,6 +255,35 @@ pub(crate) fn submit_market_order_impl(
     let fill_qty = requested_qty.map_or(order.qty, |q| q.min(order.qty));
     let remaining_qty = order.qty - fill_qty;
 
+    // The maker passed the rules when the order was placed; the taker opens on
+    // the opposite side at the maker's price.
+    let taker_side = match order.side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
+    };
+    check_trading_rules(
+        series,
+        taker,
+        order.outcome_id.as_ref(),
+        taker_side,
+        fill_qty,
+        &order.price,
+    )?;
+    // An order admitted without the rules (it only reduced the maker's position
+    // then) may open exposure now that the position has moved: check this fill
+    // against the maker's current position, leaving the order as it is if it
+    // breaks them.
+    if order.vetted_by_rules != Some(true) {
+        check_trading_rules(
+            series,
+            order.creator,
+            order.outcome_id.as_ref(),
+            order.side,
+            fill_qty,
+            &order.price,
+        )?;
+    }
+
     // Remaining blocked margin is recomputed with the same formula used when the limit
     // order was placed, so `blocked - remaining` releases exactly the filled share and
     // the leftover order stays fully collateralized.
@@ -326,35 +367,14 @@ pub async fn cancel_limit_order(params: CancelLimitOrderParams) -> SubmitMatched
 
         let order_id = params.order_id;
 
-        let order = LIMIT_ORDERS.with(|m| {
-            let mut m = m.borrow_mut();
+        let creator = LIMIT_ORDERS.with(|m| m.borrow().get(&order_id).map(|o| o.creator));
+        match creator {
+            None => return Err(TradeError::OrderNotFound(order_id)),
+            Some(creator) if creator != caller => return Err(TradeError::NotOrderCreator),
+            Some(_) => {}
+        }
 
-            if let Some(o) = m.get(&order_id) {
-                if o.creator != caller {
-                    return Err(TradeError::NotOrderCreator);
-                }
-                #[expect(
-                    clippy::unwrap_used,
-                    reason = "baseline of the quality gate: return an error instead, see docs/ai/patterns.md"
-                )]
-                let order = m.remove(&order_id).unwrap();
-                Ok(order)
-            } else {
-                Err(TradeError::OrderNotFound(order_id))
-            }
-        })?;
-
-        ACCOUNT_STATES.with(|accounts| {
-            let mut accounts = accounts.borrow_mut();
-            if let Some(acc) = accounts.get_mut(&caller) {
-                let domain = order.balance_domain;
-                let current = acc.get_reserved_margin_usd(domain);
-                acc.set_reserved_margin_usd(
-                    domain,
-                    current.saturating_sub(order.blocked_margin_usd),
-                );
-            }
-        });
+        cancel_resting_orders(|o| o.order_id == order_id);
 
         Ok(true)
     })
@@ -1253,6 +1273,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         }
     }
@@ -1273,6 +1294,7 @@ mod tests {
             price: Price::new(60_000_000, 6),
             blocked_margin_usd: 60_000_000,
             balance_domain: BalanceDomain::Settlement,
+            vetted_by_rules: None,
         }
     }
 

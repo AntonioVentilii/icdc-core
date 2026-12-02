@@ -1,10 +1,14 @@
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-use shared::types::SeriesId;
+use shared::types::{DecimalValue, SeriesId};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
-    types::{errors::CommonError, trade::OrderId, user::User},
+    types::{
+        errors::CommonError,
+        trade::{OrderId, TradingRuleViolation},
+        user::User,
+    },
 };
 
 /// Errors occurring during trade submission or matching.
@@ -98,6 +102,39 @@ pub enum TradeError {
         /// The timestamp (nanoseconds since the UNIX epoch) at which it closed.
         expiry_ns: u64,
     },
+    /// The order would open exposure with a size outside the series' trading
+    /// rules. The size is the order's notional (quantity times what one share
+    /// costs the caller) rounded up to the next whole `step`; it must lie in
+    /// `[min, max]` and be less than one share above the notional. All three
+    /// bounds are in whole units of the series' payout.
+    OrderSizeOutOfBounds {
+        /// The smallest size allowed.
+        min: u128,
+        /// The largest size allowed.
+        max: u128,
+        /// The increment sizes come in.
+        step: u128,
+    },
+    /// The order would open exposure at a share cost (the price on a buy, its
+    /// complement on a sell) below the series' floor, so a winning share would
+    /// return more than the rules allow.
+    ShareCostBelowFloor {
+        /// The lowest share cost allowed, as a fraction of one payout unit.
+        min_share_cost: DecimalValue,
+    },
+}
+
+impl From<TradingRuleViolation> for TradeError {
+    fn from(violation: TradingRuleViolation) -> Self {
+        match violation {
+            TradingRuleViolation::OrderSizeOutOfBounds { min, max, step } => {
+                Self::OrderSizeOutOfBounds { min, max, step }
+            }
+            TradingRuleViolation::ShareCostBelowFloor { min_share_cost } => {
+                Self::ShareCostBelowFloor { min_share_cost }
+            }
+        }
+    }
 }
 
 impl From<ReassignmentConflict> for TradeError {

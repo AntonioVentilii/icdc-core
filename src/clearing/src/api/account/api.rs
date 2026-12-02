@@ -1,19 +1,22 @@
 use core::{cell::RefCell, cmp::Ordering};
 use std::collections::{BTreeMap, BTreeSet};
 
+use candid::Principal;
 use ic_cdk::api::msg_caller;
 use ic_cdk_macros::{query, update};
-use shared::types::{BalanceDomain, OutcomeId};
+use shared::types::{AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig, OutcomeId};
 
 use super::{
     errors::AccountStateError,
-    params::{AggregateLeanParams, GetAccountStateParams, GetPositionParams},
-    results::{AggregateLean, OutcomeLean},
+    params::{
+        AggregateLeanParams, AggregateTotalEquityParams, GetAccountStateParams, GetPositionParams,
+    },
+    results::{AggregateLean, OutcomeLean, PrincipalEquity},
 };
 use crate::{
     account::service::AccountService,
     assets::asset::{handler::get_handler, params::AssetBalanceOfParams},
-    guards::caller_is_not_anonymous,
+    guards::{caller_is_equity_reader, caller_is_not_anonymous},
     memory::{ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, POSITIONS},
     types::{
         account::AssetAccount,
@@ -23,7 +26,8 @@ use crate::{
     GetAccountStateResult,
 };
 
-/// Upper bound on the caller-supplied principal set in [`aggregate_lean`]. The
+/// Upper bound on the caller-supplied principal set in [`aggregate_lean`] and
+/// [`aggregate_total_equity`]. The
 /// set is caller-controlled and scanned in full, so it is capped to keep a
 /// single query within the replica's instruction and argument-size budgets,
 /// mirroring the leaderboard's league cap. Any realistic set is far below this;
@@ -259,9 +263,71 @@ fn aggregate_lean_impl(positions: &PositionsMap, params: AggregateLeanParams) ->
     }
 }
 
+/// Returns, for each supplied principal, its total equity in a balance domain:
+/// the same `total_equity_usd` that `get_account_state` reports to the account
+/// owner.
+///
+/// Unlike [`aggregate_lean`] this reads one principal's own figure, which is not
+/// public, so only a canister controller or a principal a controller put on the
+/// equity readers list (`set_equity_readers`) may call it. An engine's app
+/// canister is added there to gate balance-based features on wallet plus
+/// clearing equity.
+///
+/// Answers in the order the principals were supplied, once per distinct
+/// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
+/// reads `0`.
+#[query(guard = "caller_is_equity_reader")]
+#[must_use]
+pub fn aggregate_total_equity(params: AggregateTotalEquityParams) -> Vec<PrincipalEquity> {
+    ACCOUNT_STATES.with(|accounts| {
+        COLLATERAL_ASSETS.with(|configs| {
+            ASSET_METRICS.with(|metrics| {
+                aggregate_total_equity_impl(
+                    &accounts.borrow(),
+                    &configs.borrow(),
+                    &metrics.borrow(),
+                    params,
+                )
+            })
+        })
+    })
+}
+
+/// Pure core of [`aggregate_total_equity`], taking the state it reads explicitly
+/// so it can be unit-tested without canister state.
+fn aggregate_total_equity_impl(
+    accounts: &BTreeMap<User, AccountState>,
+    configs: &BTreeMap<AssetId, CollateralAssetConfig>,
+    metrics: &BTreeMap<AssetId, AssetMetrics>,
+    params: AggregateTotalEquityParams,
+) -> Vec<PrincipalEquity> {
+    let AggregateTotalEquityParams {
+        principals,
+        balance_domain,
+    } = params;
+
+    let mut seen: BTreeSet<Principal> = BTreeSet::new();
+    let mut equities = Vec::new();
+    for principal in principals {
+        if seen.len() >= MAX_AGGREGATE_PRINCIPALS {
+            break;
+        }
+        if !seen.insert(principal) {
+            continue;
+        }
+        let total_equity_usd = accounts.get(&User(principal)).map_or(0, |account| {
+            account.calculate_equity_usd(balance_domain, configs, metrics)
+        });
+        equities.push(PrincipalEquity {
+            principal,
+            total_equity_usd,
+        });
+    }
+    equities
+}
+
 #[cfg(test)]
 mod tests {
-    use candid::Principal;
     use shared::types::SeriesId;
 
     use super::*;
@@ -462,5 +528,98 @@ mod tests {
 
         assert_eq!(result.total, 0);
         assert!(result.outcomes.is_empty());
+    }
+
+    fn account_with_cash(p: Principal, domain: BalanceDomain, cash_usd: i128) -> AccountState {
+        let mut account = AccountState::new(User(p));
+        account.set_cash_balance_usd(domain, cash_usd);
+        account
+    }
+
+    fn equity(
+        accounts: &BTreeMap<User, AccountState>,
+        principals: Vec<Principal>,
+        balance_domain: BalanceDomain,
+    ) -> Vec<PrincipalEquity> {
+        aggregate_total_equity_impl(
+            accounts,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            AggregateTotalEquityParams {
+                principals,
+                balance_domain,
+            },
+        )
+    }
+
+    fn entry(p: Principal, total_equity_usd: u128) -> PrincipalEquity {
+        PrincipalEquity {
+            principal: p,
+            total_equity_usd,
+        }
+    }
+
+    #[test]
+    fn total_equity_answers_each_principal_once_in_request_order() {
+        let accounts: BTreeMap<User, AccountState> = [
+            account_with_cash(principal(1), BalanceDomain::ViciXp, 70_000),
+            account_with_cash(principal(2), BalanceDomain::ViciXp, 20_000),
+        ]
+        .into_iter()
+        .map(|account| (account.user, account))
+        .collect();
+
+        let result = equity(
+            &accounts,
+            vec![principal(2), principal(9), principal(1), principal(2)],
+            BalanceDomain::ViciXp,
+        );
+
+        assert_eq!(
+            result,
+            vec![
+                entry(principal(2), 20_000),
+                entry(principal(9), 0),
+                entry(principal(1), 70_000),
+            ]
+        );
+    }
+
+    #[test]
+    fn total_equity_reads_only_the_requested_domain() {
+        let mut account = account_with_cash(principal(1), BalanceDomain::Settlement, 50_000);
+        account.set_cash_balance_usd(BalanceDomain::ViciXp, 3_000);
+        let accounts = BTreeMap::from([(account.user, account)]);
+
+        assert_eq!(
+            equity(&accounts, vec![principal(1)], BalanceDomain::ViciXp),
+            vec![entry(principal(1), 3_000)]
+        );
+        assert_eq!(
+            equity(&accounts, vec![principal(1)], BalanceDomain::Playground),
+            vec![entry(principal(1), 0)]
+        );
+    }
+
+    #[test]
+    fn total_equity_floors_a_negative_balance_at_zero() {
+        let account = account_with_cash(principal(1), BalanceDomain::Settlement, -5_000);
+        let accounts = BTreeMap::from([(account.user, account)]);
+
+        assert_eq!(
+            equity(&accounts, vec![principal(1)], BalanceDomain::Settlement),
+            vec![entry(principal(1), 0)]
+        );
+    }
+
+    #[test]
+    fn total_equity_caps_the_distinct_principals_read() {
+        let principals = (0..=MAX_AGGREGATE_PRINCIPALS)
+            .map(|n| Principal::from_slice(&n.to_be_bytes()))
+            .collect();
+
+        let result = equity(&BTreeMap::new(), principals, BalanceDomain::Settlement);
+
+        assert_eq!(result.len(), MAX_AGGREGATE_PRINCIPALS);
     }
 }

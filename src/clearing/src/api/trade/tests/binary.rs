@@ -35,6 +35,7 @@ fn binary_lifecycle_scenario() {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
     };
 
@@ -109,6 +110,7 @@ fn binary_settle_no() {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
     };
 

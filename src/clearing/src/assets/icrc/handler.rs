@@ -1,4 +1,4 @@
-use core::future::Future;
+use core::{fmt::Debug, future::Future};
 
 use candid::{Nat, Principal};
 use ic_cdk::{
@@ -32,6 +32,9 @@ const LEDGER_CALL_CODE_CANDID_DECODE: i32 = -2;
 /// Used when `raw_reject_code` does not fit in `i32`.
 const LEDGER_CALL_REJECT_CODE_OVERFLOW: i32 = i32::MAX;
 
+const ICRC1_TRANSFER: &str = "icrc1_transfer";
+const ICRC2_TRANSFER_FROM: &str = "icrc2_transfer_from";
+
 fn map_ledger_call_failed(method: &str, err: CallFailed) -> AssetError {
     match err {
         CallFailed::CallRejected(r) => AssetError::CallError {
@@ -64,15 +67,15 @@ async fn send_icrc1_transfer(
     ledger_id: Principal,
     args: TransferArg,
 ) -> Result<Result<Nat, TransferError>, AssetError> {
-    let response = Call::bounded_wait(ledger_id, "icrc1_transfer")
+    let response = Call::bounded_wait(ledger_id, ICRC1_TRANSFER)
         .with_args(&(args,))
         .await
-        .map_err(|e| map_ledger_call_failed("icrc1_transfer", e))?;
+        .map_err(|e| map_ledger_call_failed(ICRC1_TRANSFER, e))?;
 
     let (res,) = response
         .candid_tuple::<(Result<Nat, TransferError>,)>()
         .map_err(|e| AssetError::CallError {
-            method: "icrc1_transfer".to_owned(),
+            method: ICRC1_TRANSFER.to_owned(),
             code: LEDGER_CALL_CODE_CANDID_DECODE,
             message: e.to_string(),
         })?;
@@ -97,7 +100,14 @@ fn settle_transfer(res: Result<Nat, TransferError>) -> Result<SettledTransfer, A
         Err(TransferError::BadFee { expected_fee }) => Ok(SettledTransfer::BadFee {
             expected_fee: expected_fee.0.to_u128().ok_or(AssetError::MathOverflow)?,
         }),
-        Err(e) => Err(AssetError::TransferError(format!("{e:?}"))),
+        Err(e) => Err(ledger_rejected(ICRC1_TRANSFER, &e)),
+    }
+}
+
+fn ledger_rejected(method: &str, reason: &impl Debug) -> AssetError {
+    AssetError::LedgerRejected {
+        method: method.to_owned(),
+        reason: format!("{reason:?}"),
     }
 }
 
@@ -135,9 +145,10 @@ where
         SettledTransfer::BadFee { expected_fee } => {
             // Definitive rejection: keep the refreshed cache for the next try.
             update_cached_transfer_fee(asset_id, expected_fee);
-            Err(AssetError::TransferError(format!(
-                "BadFee: ledger expected fee {expected_fee}"
-            )))
+            Err(AssetError::LedgerRejected {
+                method: ICRC1_TRANSFER.to_owned(),
+                reason: format!("BadFee: ledger expected fee {expected_fee}"),
+            })
         }
     }
 }
@@ -295,15 +306,15 @@ impl IcrcHandler {
             created_at_time: params.created_at_time_ns,
         };
 
-        let response = Call::bounded_wait(*ledger_id, "icrc2_transfer_from")
+        let response = Call::bounded_wait(*ledger_id, ICRC2_TRANSFER_FROM)
             .with_args(&(icrc_args,))
             .await
-            .map_err(|e| map_ledger_call_failed("icrc2_transfer_from", e))?;
+            .map_err(|e| map_ledger_call_failed(ICRC2_TRANSFER_FROM, e))?;
 
         let (res,) = response
             .candid_tuple::<(Result<Nat, TransferFromError>,)>()
             .map_err(|e| AssetError::CallError {
-                method: "icrc2_transfer_from".to_owned(),
+                method: ICRC2_TRANSFER_FROM.to_owned(),
                 code: LEDGER_CALL_CODE_CANDID_DECODE,
                 message: e.to_string(),
             })?;
@@ -313,7 +324,7 @@ impl IcrcHandler {
             Err(TransferFromError::Duplicate { duplicate_of }) => {
                 duplicate_of.0.to_u128().ok_or(AssetError::MathOverflow)
             }
-            Err(e) => Err(AssetError::TransferError(format!("{e:?}"))),
+            Err(e) => Err(ledger_rejected(ICRC2_TRANSFER_FROM, &e)),
         }
     }
 
@@ -518,7 +529,7 @@ mod tests {
             ],
         );
 
-        assert!(matches!(result, Err(AssetError::TransferError(_))));
+        assert!(result.as_ref().is_err_and(AssetError::moved_nothing));
         assert_eq!(calls.len(), 2, "never retries more than once");
         assert_eq!(
             cached_fee("fee-fail"),
@@ -555,10 +566,21 @@ mod tests {
     }
 
     #[test]
-    fn settle_other_error_is_definitive_failure() {
-        assert!(matches!(
-            settle_transfer(Err(TransferError::TooOld)),
-            Err(AssetError::TransferError(_))
-        ));
+    fn settle_other_error_is_a_ledger_rejection() {
+        let err = settle_transfer(Err(TransferError::TooOld)).err().unwrap();
+        assert!(err.moved_nothing());
+        assert!(
+            matches!(err, AssetError::LedgerRejected { method, .. } if method == "icrc1_transfer")
+        );
+    }
+
+    #[test]
+    fn a_failed_call_leaves_the_outcome_unknown() {
+        let err = AssetError::CallError {
+            method: "icrc1_transfer".to_owned(),
+            code: 6,
+            message: "deadline expired".to_owned(),
+        };
+        assert!(!err.moved_nothing());
     }
 }
