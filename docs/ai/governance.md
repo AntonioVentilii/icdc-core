@@ -66,7 +66,7 @@ Never:
 
 ## Security rules
 
-- Every update, and every query that returns caller-specific or restricted data, has a guard: `caller_is_not_anonymous` at least, `caller_is_controller` or a role check for anything administrative (see [`patterns.md`](patterns.md#guards)). Public discovery queries (`list_series` in the clearing, `get_series`, `list_series_with`, `is_trading_authorized` in the registry) are deliberately unguarded; a new query is public only when everything it returns is public.
+- Every update, and every query that returns caller-specific or restricted data, has a guard: `caller_is_not_anonymous` at least, `caller_is_controller` or a role check for anything administrative (see [`patterns.md`](patterns.md#guards)). Public discovery queries (`list_series` in the clearing, `get_series`, `list_series_with`, `is_trading_authorized` in the registry) are deliberately unguarded; a new query is public only when everything it returns is public. A query that returns one principal's figures to someone else (`aggregate_total_equity`) is limited to a list the controllers keep (`caller_is_equity_reader`); aggregates that expose only counts (`aggregate_lean`) need only `caller_is_not_anonymous`.
 - Validate every principal and every amount at the boundary, and follow the Internet Computer canister security practices (reentrancy across `await`, bounded inter-canister calls, trap-safe callbacks).
 - Value moves only through the Plan, Execute, Finalise flow, never by a direct transfer from an endpoint.
 
