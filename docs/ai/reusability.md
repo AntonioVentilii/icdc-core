@@ -75,6 +75,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 ### Guards (`guards.rs`)
 
 - `caller_is_not_anonymous`, `caller_is_controller`.
+- `caller_is_equity_reader`: a controller, or a principal on `EQUITY_READERS` (set by `set_equity_readers`); guards `aggregate_total_equity`, the one query that returns another principal's own figure.
 
 ## Registry (`src/registry/src/`)
 

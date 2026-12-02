@@ -32,3 +32,14 @@ pub struct AggregateLeanParams {
     /// chosen is entirely a consumer concern.
     pub principals: Vec<Principal>,
 }
+
+/// Input parameters for the `aggregate_total_equity` query.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct AggregateTotalEquityParams {
+    /// The principals whose equity is read. Scanned in full, so capped like the
+    /// other aggregates: entries past the cap are dropped and duplicates are
+    /// answered once.
+    pub principals: Vec<Principal>,
+    /// The balance domain the equity is measured in.
+    pub balance_domain: BalanceDomain,
+}
