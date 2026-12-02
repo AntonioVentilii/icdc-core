@@ -149,17 +149,27 @@ async fn withdraw_fund_inner(params: WithdrawFundParams) -> Result<Nat, Withdraw
         request_id: request_id.clone(),
     })?;
 
-    let config = COLLATERAL_ASSETS.with(|assets| {
-        assets
+    // A deducted plan pays out in the asset pinned when it was deducted, so a
+    // resend reaches the ledger that can deduplicate an earlier attempt even
+    // if the asset's configuration changed since.
+    let pinned_asset = FUND_WITHDRAWAL_PLANS.with(|plans| {
+        plans
             .borrow()
-            .get(&asset_id)
-            .cloned()
-            .ok_or(WithdrawFundError::TransferFailed(
-                "Unsupported asset".to_owned(),
-            ))
-    })?;
-
-    let asset = config.asset;
+            .get(&request_id)
+            .and_then(|plan| plan.asset.clone())
+    });
+    let asset = match pinned_asset {
+        Some(asset) => asset,
+        None => COLLATERAL_ASSETS.with(|assets| {
+            assets
+                .borrow()
+                .get(&asset_id)
+                .map(|config| config.asset.clone())
+                .ok_or(WithdrawFundError::TransferFailed(
+                    "Unsupported asset".to_owned(),
+                ))
+        })?,
+    };
 
     // ---------- Phase A: Build or resume plan ----------
     let mut plan = FundWithdrawalPlan::get_or_create(FundWithdrawalPlanParams {
@@ -190,6 +200,7 @@ async fn withdraw_fund_inner(params: WithdrawFundParams) -> Result<Nat, Withdraw
     if plan.status == PlanStatus::Planned {
         deduct_fund_balance_impl(&asset_id, amount, fund_type)?;
 
+        plan.asset = Some(asset.clone());
         plan.status = PlanStatus::Executing;
         FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(request_id.clone(), plan.clone()));
     }
@@ -236,9 +247,9 @@ async fn withdraw_fund_inner(params: WithdrawFundParams) -> Result<Nat, Withdraw
     Ok(receipt.block_index())
 }
 
-/// Every Treasury withdrawal whose transfer has not landed and whose backoff
-/// has elapsed at `now`, as the request that resumes it.
-pub(crate) fn fund_withdrawals_due_for_retry(now: u64) -> Vec<WithdrawFundParams> {
+/// The request ids of every Treasury withdrawal whose transfer has not
+/// landed and whose backoff has elapsed at `now`.
+pub(crate) fn fund_withdrawals_due_for_retry(now: u64) -> Vec<String> {
     FUND_WITHDRAWAL_PLANS.with(|plans| {
         plans
             .borrow()
@@ -247,6 +258,25 @@ pub(crate) fn fund_withdrawals_due_for_retry(now: u64) -> Vec<WithdrawFundParams
                 is_fund_awaiting_transfer(plan)
                     && retry_decision(plan.transfer_retry.as_ref(), now) == RetryDecision::Due
             })
+            .map(|plan| plan.request_id.clone())
+            .collect()
+    })
+}
+
+/// Resends the transfer of the fund withdrawal `request_id` if it still awaits
+/// one.
+///
+/// As for collateral, the check runs when the timer fires: a controller call
+/// in between may have paid it out, had it refunded and restarted, or
+/// cancelled it, and resending then would deduct and send a withdrawal nobody
+/// asked for. Nothing awaits between the check and the deduction phase of the
+/// shared body.
+async fn resend_fund_withdrawal(request_id: String) {
+    let params = FUND_WITHDRAWAL_PLANS.with(|plans| {
+        plans
+            .borrow()
+            .get(&request_id)
+            .filter(|plan| is_fund_awaiting_transfer(plan))
             .map(|plan| WithdrawFundParams {
                 request_id: plan.request_id.clone(),
                 fund_type: plan.fund_type,
@@ -254,8 +284,12 @@ pub(crate) fn fund_withdrawals_due_for_retry(now: u64) -> Vec<WithdrawFundParams
                 amount: plan.amount,
                 to: plan.to,
             })
-            .collect()
-    })
+    });
+    if let Some(params) = params {
+        // The outcome is already booked on the plan; a failure is retried on a
+        // later sweep or left to an operator.
+        let _ = withdraw_fund_inner(params).await;
+    }
 }
 
 /// Fund withdrawal plans whose automatic attempts are used up while their
@@ -293,12 +327,11 @@ fn is_fund_awaiting_transfer(plan: &FundWithdrawalPlan) -> bool {
 pub(crate) fn resume_due_withdrawals() {
     let now = now_ns();
     resume_due_collateral_withdrawals(now);
-    for (slot, params) in (1_u32..).zip(fund_withdrawals_due_for_retry(now)) {
-        set_timer(RESUME_STAGGER_STEP * slot, async move {
-            // The outcome is already booked on the plan; a failure is retried
-            // on a later sweep or left to an operator.
-            let _ = withdraw_fund_inner(params).await;
-        });
+    for (slot, request_id) in (1_u32..).zip(fund_withdrawals_due_for_retry(now)) {
+        set_timer(
+            RESUME_STAGGER_STEP * slot,
+            resend_fund_withdrawal(request_id),
+        );
     }
 }
 
@@ -837,6 +870,7 @@ mod tests {
             receipt: None,
             uncertain_attempts: Some(0),
             transfer_retry: None,
+            asset: None,
         }
     }
 
@@ -1078,10 +1112,7 @@ mod tests {
             }
         });
 
-        let due: Vec<String> = fund_withdrawals_due_for_retry(0)
-            .into_iter()
-            .map(|params| params.request_id)
-            .collect();
+        let due = fund_withdrawals_due_for_retry(0);
 
         assert_eq!(due, vec!["awaiting".to_owned()]);
     }

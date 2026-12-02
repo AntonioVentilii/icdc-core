@@ -617,6 +617,7 @@ mod tests {
                     uncertain_attempts: Some(0),
                     reserved_domain: None,
                     transfer_retry: None,
+                    asset: None,
                 },
             );
         });

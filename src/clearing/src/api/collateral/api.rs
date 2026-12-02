@@ -4,7 +4,10 @@ use ic_cdk_macros::{query, update};
 use ic_cdk_timers::set_timer;
 use shared::{
     constants::{BPS_BASE, USD_DECIMALS},
-    types::{asset::errors::AssetError, AssetId, BalanceDomain, CollateralAssetInfo},
+    types::{
+        asset::errors::AssetError, Asset, AssetId, AssetMetrics, BalanceDomain,
+        CollateralAssetConfig, CollateralAssetInfo,
+    },
 };
 
 use super::{
@@ -30,7 +33,7 @@ use crate::{
             retry_decision, DepositPlan, DepositPlanParams, PlanStatus, RetryDecision,
             WithdrawalPlan, WithdrawalPlanParams,
         },
-        user::User,
+        user::{User, WithdrawalKey},
     },
     utils::{
         operation_guard::{OperationGuard, OperationKey},
@@ -217,29 +220,23 @@ async fn withdraw_collateral_for(
         asset_id: asset_id.clone(),
     })?;
 
-    let config = COLLATERAL_ASSETS.with(|assets| {
-        assets
-            .borrow()
-            .get(&asset_id)
-            .cloned()
-            .ok_or(WithdrawCollateralError::Asset(AssetError::UnsupportedAsset))
-    })?;
+    let key = (user, withdrawal_id.clone());
 
-    let metric = ASSET_METRICS.with(|metrics| {
-        metrics
+    // A plan that already holds a reservation is only resent. The checks that
+    // admit a new reservation (asset listed and priced, domain allowed) do not
+    // apply to it: failing them after a configuration change would keep the
+    // reservation from ever being paid out or refunded.
+    let holds_reservation = WITHDRAWAL_PLANS.with(|plans| {
+        plans
             .borrow()
-            .get(&asset_id)
-            .cloned()
-            .ok_or(WithdrawCollateralError::Asset(AssetError::UnsupportedAsset))
-    })?;
-
-    let balance_domain = domain.unwrap_or(BalanceDomain::Settlement);
-    if !config.allowed_balance_domains.contains(&balance_domain) {
-        return Err(WithdrawCollateralError::DomainNotAllowed {
-            domain: balance_domain,
-            asset_id: asset_id.clone(),
-        });
-    }
+            .get(&key)
+            .is_some_and(|plan| plan.reserved_amount.is_some())
+    });
+    let admission = if holds_reservation {
+        None
+    } else {
+        Some(admit_new_reservation(&asset_id, domain)?)
+    };
 
     // ---------- Phase A: Build plan (durable, no awaits) ----------
     let mut plan = WithdrawalPlan::get_or_create(WithdrawalPlanParams {
@@ -258,9 +255,16 @@ async fn withdraw_collateral_for(
         return Ok(());
     }
 
-    let key = (user, withdrawal_id.clone());
-
     if plan.reserved_amount.is_none() {
+        let ReservationAdmission {
+            config,
+            metric,
+            balance_domain,
+        } = match admission {
+            Some(admission) => admission,
+            None => admit_new_reservation(&asset_id, domain)?,
+        };
+
         let amount_u128: u128 = amount
             .0
             .clone()
@@ -364,6 +368,7 @@ async fn withdraw_collateral_for(
 
         plan.reserved_amount = Some(amount_u128);
         plan.reserved_domain = Some(balance_domain);
+        plan.asset = Some(config.asset);
         plan.reserved_cash_usd = reserved_cash_usd;
         WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
     }
@@ -373,7 +378,8 @@ async fn withdraw_collateral_for(
         plan.status = PlanStatus::Executing;
         WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
 
-        let handler = get_handler(&config.asset).map_err(WithdrawCollateralError::Asset)?;
+        let asset = withdrawal_asset(&plan)?;
+        let handler = get_handler(&asset).map_err(WithdrawCollateralError::Asset)?;
 
         #[expect(
             clippy::unwrap_used,
@@ -386,7 +392,7 @@ async fn withdraw_collateral_for(
 
         let res = handler
             .transfer(AssetTransferParams {
-                asset: &config.asset,
+                asset: &asset,
                 asset_id: &asset_id,
                 from: AssetAccount::UserClearing(user),
                 to: AssetAccount::external_icrc(plan.to_account.0, plan.to_account.1),
@@ -400,7 +406,11 @@ async fn withdraw_collateral_for(
                 plan.receipt = Some(Nat::from(block_index).into());
             }
             Err(e) => {
-                settle_failed_withdrawal_attempt(&mut plan, balance_domain, &e);
+                settle_failed_withdrawal_attempt(
+                    &mut plan,
+                    domain.unwrap_or(BalanceDomain::Settlement),
+                    &e,
+                );
                 WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
                 return Err(WithdrawCollateralError::Asset(e));
             }
@@ -417,35 +427,123 @@ async fn withdraw_collateral_for(
     Ok(())
 }
 
-/// The owner and the request of every withdrawal whose transfer has not landed
-/// and whose backoff has elapsed at `now`.
+/// What a new reservation is checked against and priced with.
+struct ReservationAdmission {
+    config: CollateralAssetConfig,
+    metric: AssetMetrics,
+    balance_domain: BalanceDomain,
+}
+
+/// Admits a new reservation of `asset_id` in `domain` (Settlement when
+/// `None`): the asset must be listed and priced, and allowed in that domain.
+fn admit_new_reservation(
+    asset_id: &AssetId,
+    domain: Option<BalanceDomain>,
+) -> Result<ReservationAdmission, WithdrawCollateralError> {
+    let config = COLLATERAL_ASSETS.with(|assets| {
+        assets
+            .borrow()
+            .get(asset_id)
+            .cloned()
+            .ok_or(WithdrawCollateralError::Asset(AssetError::UnsupportedAsset))
+    })?;
+
+    let metric = ASSET_METRICS.with(|metrics| {
+        metrics
+            .borrow()
+            .get(asset_id)
+            .cloned()
+            .ok_or(WithdrawCollateralError::Asset(AssetError::UnsupportedAsset))
+    })?;
+
+    let balance_domain = domain.unwrap_or(BalanceDomain::Settlement);
+    if !config.allowed_balance_domains.contains(&balance_domain) {
+        return Err(WithdrawCollateralError::DomainNotAllowed {
+            domain: balance_domain,
+            asset_id: asset_id.clone(),
+        });
+    }
+
+    Ok(ReservationAdmission {
+        config,
+        metric,
+        balance_domain,
+    })
+}
+
+/// The asset a reservation is paid out in: the one pinned when it was made,
+/// so a resend reaches the ledger that can deduplicate the first attempt even
+/// if the asset's configuration changed since. Plans reserved before the asset
+/// was pinned fall back to the current configuration.
+fn withdrawal_asset(plan: &WithdrawalPlan) -> Result<Asset, WithdrawCollateralError> {
+    if let Some(asset) = &plan.asset {
+        return Ok(asset.clone());
+    }
+    COLLATERAL_ASSETS.with(|assets| {
+        assets
+            .borrow()
+            .get(&plan.asset_id)
+            .map(|config| config.asset.clone())
+            .ok_or(WithdrawCollateralError::Asset(AssetError::UnsupportedAsset))
+    })
+}
+
+/// The keys of every withdrawal whose transfer has not landed and whose
+/// backoff has elapsed at `now`.
 ///
 /// A plan qualifies only while it holds a reservation and no receipt: that is
 /// the one state in which resending is both needed and safe, since it reuses
 /// the plan's idempotency key. A plan back in `Planned` after a refund waits
 /// for its owner, who has to pass the margin check again.
-pub(crate) fn withdrawals_due_for_retry(now: u64) -> Vec<(User, WithdrawCollateralParams)> {
+pub(crate) fn withdrawals_due_for_retry(now: u64) -> Vec<WithdrawalKey> {
     WITHDRAWAL_PLANS.with(|plans| {
         plans
             .borrow()
-            .values()
-            .filter(|plan| {
+            .iter()
+            .filter(|(_, plan)| {
                 is_awaiting_transfer(plan)
                     && retry_decision(plan.transfer_retry.as_ref(), now) == RetryDecision::Due
             })
-            .map(|plan| {
-                (
-                    plan.user,
-                    WithdrawCollateralParams {
-                        amount: plan.amount.clone(),
-                        asset_id: plan.asset_id.clone(),
-                        withdrawal_id: plan.withdrawal_id.clone(),
-                        domain: plan.reserved_domain,
-                    },
-                )
-            })
+            .map(|(key, _)| key.clone())
             .collect()
     })
+}
+
+/// The request that resends `plan`'s transfer, repeating its asset and amount
+/// and naming the domain its reservation came from.
+fn resend_params(plan: &WithdrawalPlan) -> WithdrawCollateralParams {
+    WithdrawCollateralParams {
+        amount: plan.amount.clone(),
+        asset_id: plan.asset_id.clone(),
+        withdrawal_id: plan.withdrawal_id.clone(),
+        domain: plan.reserved_domain,
+    }
+}
+
+/// The request that resends the plan at `key`, if it still awaits a transfer.
+fn pending_resend(key: &WithdrawalKey) -> Option<WithdrawCollateralParams> {
+    WITHDRAWAL_PLANS.with(|plans| {
+        plans
+            .borrow()
+            .get(key)
+            .filter(|plan| is_awaiting_transfer(plan))
+            .map(resend_params)
+    })
+}
+
+/// Resends the transfer of the plan at `key` if it still awaits one.
+///
+/// The check runs when the timer fires, not when the sweep chose the plan: an
+/// owner's call in between may have paid it out or had it refunded and
+/// restarted, and resending a restarted plan would reserve and send a new
+/// withdrawal nobody asked for. Nothing awaits between the check and the
+/// reservation checks of the shared body, so the two see the same plan.
+async fn resend_withdrawal(key: WithdrawalKey) {
+    if let Some(params) = pending_resend(&key) {
+        // The outcome is already booked on the plan; a failure is retried on a
+        // later sweep or left to an operator.
+        let _ = withdraw_collateral_for(key.0, params).await;
+    }
 }
 
 /// Withdrawal plans whose automatic attempts are used up while their transfer
@@ -470,12 +568,8 @@ fn is_awaiting_transfer(plan: &WithdrawalPlan) -> bool {
 
 /// Resends, one timer each, every withdrawal transfer that is due for retry.
 pub(crate) fn resume_due_collateral_withdrawals(now: u64) {
-    for (slot, (user, params)) in (1_u32..).zip(withdrawals_due_for_retry(now)) {
-        set_timer(RESUME_STAGGER_STEP * slot, async move {
-            // The outcome is already booked on the plan; a failure is retried
-            // on a later sweep or left to an operator.
-            let _ = withdraw_collateral_for(user, params).await;
-        });
+    for (slot, key) in (1_u32..).zip(withdrawals_due_for_retry(now)) {
+        set_timer(RESUME_STAGGER_STEP * slot, resend_withdrawal(key));
     }
 }
 
@@ -554,22 +648,23 @@ mod tests {
     use candid::{Nat, Principal};
     use shared::{
         constants::{BPS_BASE, USD_DECIMALS},
-        types::{asset::errors::AssetError, BalanceDomain},
+        types::{asset::errors::AssetError, Asset, BalanceDomain, CollateralAssetConfig},
     };
 
     use super::{
-        ensure_withdrawal_retry_matches, settle_failed_withdrawal_attempt,
-        stalled_collateral_withdrawals, withdrawals_due_for_retry, WithdrawCollateralError,
+        ensure_withdrawal_retry_matches, pending_resend, settle_failed_withdrawal_attempt,
+        stalled_collateral_withdrawals, withdrawal_asset, withdrawals_due_for_retry,
+        WithdrawCollateralError,
     };
     use crate::{
-        memory::{ACCOUNT_STATES, WITHDRAWAL_PLANS},
+        memory::{ACCOUNT_STATES, COLLATERAL_ASSETS, WITHDRAWAL_PLANS},
         types::{
             margin::AccountState,
             plans::{
                 PlanStatus, TransferRetry, WithdrawalPlan, WithdrawalPlanParams,
                 MAX_AUTOMATIC_TRANSFER_ATTEMPTS,
             },
-            user::{User, WithdrawalId},
+            user::{User, WithdrawalId, WithdrawalKey},
         },
     };
 
@@ -757,13 +852,8 @@ mod tests {
         assert_eq!(state.get_balance(BalanceDomain::Playground, &asset_id), 500);
     }
 
-    fn is_selected(
-        selected: &[(User, super::WithdrawCollateralParams)],
-        plan: &WithdrawalPlan,
-    ) -> bool {
-        selected
-            .iter()
-            .any(|(user, params)| *user == plan.user && params.withdrawal_id == plan.withdrawal_id)
+    fn key_of(plan: &WithdrawalPlan) -> WithdrawalKey {
+        (plan.user, plan.withdrawal_id.clone())
     }
 
     fn store(plan: &WithdrawalPlan) {
@@ -791,19 +881,65 @@ mod tests {
         store(&used_up);
 
         let due = withdrawals_due_for_retry(u64::MAX);
-        assert!(is_selected(&due, &awaiting));
+        assert!(due.contains(&key_of(&awaiting)));
         assert!(
-            !is_selected(&due, &refunded),
+            !due.contains(&key_of(&refunded)),
             "a refunded plan waits for its owner"
         );
-        assert!(!is_selected(&due, &used_up));
+        assert!(!due.contains(&key_of(&used_up)));
 
-        // The resend names the domain the reservation came from.
-        let (_, params) = due.iter().find(|(user, _)| *user == awaiting.user).unwrap();
+        // The resend repeats the request and names the reserved domain.
+        let params = pending_resend(&key_of(&awaiting)).unwrap();
         assert_eq!(params.domain, Some(BalanceDomain::Settlement));
+        assert_eq!(params.amount, awaiting.amount);
 
         let stalled = stalled_collateral_withdrawals(u64::MAX);
         assert!(stalled.iter().any(|plan| plan.user == used_up.user));
         assert!(!stalled.iter().any(|plan| plan.user == awaiting.user));
+    }
+
+    #[test]
+    fn a_resend_queued_before_a_refund_does_nothing() {
+        // The sweep picks the plan, then the owner's own retry is refused by
+        // the ledger and the plan restarts before the queued timer fires.
+        let mut plan = in_flight_withdrawal(83);
+        store(&plan);
+        let key = key_of(&plan);
+        assert!(withdrawals_due_for_retry(u64::MAX).contains(&key));
+
+        settle_failed_withdrawal_attempt(&mut plan, BalanceDomain::Settlement, &rejected());
+        store(&plan);
+
+        assert!(pending_resend(&key).is_none());
+    }
+
+    #[test]
+    fn a_reservation_pays_out_in_its_pinned_asset() {
+        let mut plan = in_flight_withdrawal(84);
+        let pinned = Asset::Icrc(Principal::from_slice(&[1]));
+        plan.asset = Some(pinned.clone());
+        COLLATERAL_ASSETS.with(|assets| {
+            assets.borrow_mut().insert(
+                "ICP".to_owned(),
+                CollateralAssetConfig {
+                    asset_id: "ICP".to_owned(),
+                    asset: Asset::Icrc(Principal::from_slice(&[2])),
+                    symbol: "ICP".to_owned(),
+                    decimals: 8,
+                    is_enabled: true,
+                    oracle_id: None,
+                    allowed_balance_domains: vec![BalanceDomain::Settlement],
+                },
+            );
+        });
+
+        assert_eq!(withdrawal_asset(&plan).unwrap(), pinned);
+
+        // A plan reserved before the asset was pinned follows the configuration.
+        plan.asset = None;
+        assert_eq!(
+            withdrawal_asset(&plan).unwrap(),
+            Asset::Icrc(Principal::from_slice(&[2]))
+        );
     }
 }

@@ -675,3 +675,53 @@ fn withdrawal_out_of_automatic_attempts_is_listed_as_stalled() {
         "only controllers may list stalled withdrawals"
     );
 }
+
+/// A reservation made while its domain was allowed is still paid out after
+/// the domain is taken off the asset: that check admits new reservations, it
+/// does not hold back one already made.
+#[test]
+fn heartbeat_pays_out_a_reservation_whose_domain_was_disallowed_since() {
+    let env = TestSetup::with_icp();
+    let user = test_user(56);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    let withdrawal = 100_000_000_u128; // 1 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+    let wallet_before = ledger_balance(&env, "ICP", wallet(user));
+
+    let icp_ledger = env.ledgers["ICP"].canister_id();
+    env.pic
+        .stop_canister(icp_ledger, Some(env.controller))
+        .expect("stopping the ICP ledger failed");
+    let res = withdraw_icp(&env, user, "disallowed_since", withdrawal);
+    assert!(
+        matches!(res, WithdrawCollateralResult::Err(_)),
+        "got {res:?}"
+    );
+
+    let res: UpdateCollateralAllowedDomainsResult = env
+        .clearing
+        .update(
+            env.controller,
+            "update_collateral_allowed_domains",
+            (UpdateCollateralAllowedDomainsParams {
+                asset_id: "ICP".to_owned(),
+                allowed_balance_domains: vec![BalanceDomain::Playground],
+            },),
+        )
+        .unwrap();
+    assert!(
+        matches!(res, UpdateCollateralAllowedDomainsResult::Ok),
+        "got {res:?}"
+    );
+    env.pic
+        .start_canister(icp_ledger, Some(env.controller))
+        .expect("starting the ICP ledger failed");
+
+    run_withdrawal_sweep(&env, Duration::from_mins(6));
+
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + withdrawal
+    );
+}

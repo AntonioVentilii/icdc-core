@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use shared::{
     constants::{HOUR_NS, MINUTE_NS},
     types::{
-        asset::errors::AssetError, AssetId, BalanceDomain, OutcomeId, SeriesId, SettlementInput,
+        asset::errors::AssetError, Asset, AssetId, BalanceDomain, OutcomeId, SeriesId,
+        SettlementInput,
     },
 };
 
@@ -180,6 +181,11 @@ pub struct WithdrawalPlan {
     /// Attempts made so far and when the last one started, for the retry
     /// schedule of [`retry_decision`]. `None` until the first attempt.
     pub transfer_retry: Option<TransferRetry>,
+    /// The asset (network and ledger) the transfer is paid in, pinned when
+    /// the amount is reserved or deducted, so a resend reaches the ledger that
+    /// can deduplicate an earlier attempt even if the asset's configuration
+    /// changes. `None` before that, and on plans saved before this field existed.
+    pub asset: Option<Asset>,
 }
 impl WithdrawalPlan {
     /// Retrieves an existing withdrawal plan or creates a new one if it doesn't exist.
@@ -218,6 +224,7 @@ impl WithdrawalPlan {
                 uncertain_attempts: Some(0),
                 reserved_domain: None,
                 transfer_retry: None,
+                asset: None,
             };
 
             m.insert(key, plan.clone());
@@ -248,6 +255,7 @@ impl WithdrawalPlan {
         self.reserved_domain = None;
         self.uncertain_attempts = Some(0);
         self.transfer_retry = None;
+        self.asset = None;
     }
 }
 
@@ -357,6 +365,11 @@ pub struct FundWithdrawalPlan {
     /// Attempts made so far and when the last one started, for the retry
     /// schedule of [`retry_decision`]. `None` until the first attempt.
     pub transfer_retry: Option<TransferRetry>,
+    /// The asset (network and ledger) the transfer is paid in, pinned when
+    /// the amount is reserved or deducted, so a resend reaches the ledger that
+    /// can deduplicate an earlier attempt even if the asset's configuration
+    /// changes. `None` before that, and on plans saved before this field existed.
+    pub asset: Option<Asset>,
 }
 
 impl FundWithdrawalPlan {
@@ -383,6 +396,7 @@ impl FundWithdrawalPlan {
                 receipt: None,
                 uncertain_attempts: Some(0),
                 transfer_retry: None,
+                asset: None,
             };
 
             m.insert(params.request_id, plan.clone());
@@ -408,6 +422,7 @@ impl FundWithdrawalPlan {
         self.idempotency_ns = now_ns().into();
         self.uncertain_attempts = Some(0);
         self.transfer_retry = None;
+        self.asset = None;
     }
 }
 

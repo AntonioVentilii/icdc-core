@@ -429,6 +429,11 @@ type FundWithdrawalPlan = record {
 	status : PlanStatus;
 	fund_type : FundType;
 	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
 	receipt : opt PaymentReceipt;
 	// Transfer attempts not yet proven to have moved nothing: counted when an
 	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
@@ -1561,6 +1566,11 @@ type WithdrawalPlan = record {
 	status : PlanStatus;
 	// Idempotency key in nanoseconds for ledger transfers.
 	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
 	// Proof of successful transfer, if completed.
 	receipt : opt PaymentReceipt;
 	// Sum of internal cash (USD) reserved for withdrawal (internal units).
