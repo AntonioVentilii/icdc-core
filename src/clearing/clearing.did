@@ -119,6 +119,15 @@ type AggregateSettlementAccuracyParams = record {
 	// set; how it is chosen is entirely a consumer concern.
 	series_ids : opt vec text
 };
+// Input parameters for the `aggregate_total_equity` query.
+type AggregateTotalEquityParams = record {
+	// The principals whose equity is read. Scanned in full, so capped like the
+	// other aggregates: entries past the cap are dropped and duplicates are
+	// answered once.
+	principals : vec principal;
+	// The balance domain the equity is measured in.
+	balance_domain : BalanceDomain
+};
 // Represents a supported asset in the ICDC ecosystem.
 type Asset = variant {
 	// An ERC-20 token on an EVM-compatible chain.
@@ -130,6 +139,14 @@ type Asset = variant {
 };
 // Errors related to Asset interactions.
 type AssetError = variant {
+	// The ledger processed the transfer request and refused it, so this call
+	// moved nothing (an earlier attempt with other arguments may have).
+	LedgerRejected : record {
+		// The ledger method that refused the request.
+		method : text;
+		// The ledger's rejection, as it reported it.
+		reason : text
+	};
 	// Failed to transfer tokens/assets.
 	TransferError : text;
 	// The account has insufficient funds for the operation.
@@ -223,6 +240,9 @@ type BalanceDomain = variant {
 type CancelFundWithdrawalError = variant {
 	PlanNotFound;
 	InvalidPlanStatus;
+	// The withdrawal is being executed right now; cancelling it could refund
+	// a transfer that is about to land.
+	OperationInProgress;
 	Common : CommonError
 };
 type CancelFundWithdrawalParams = record { request_id : text };
@@ -306,7 +326,10 @@ type DepositCollateralError = variant {
 	AccountUnderReassignment : record {
 		// The principal whose account is being reassigned.
 		user : principal
-	}
+	};
+	// Another deposit or withdrawal of the same asset by the caller is still
+	// in flight; retry once it has returned.
+	OperationInProgress
 };
 // Input parameters for depositing collateral.
 type DepositCollateralParams = record {
@@ -408,6 +431,30 @@ type FreezePositionForTransferParams = record {
 	valuation_price : opt Price
 };
 type FundType = variant { Insurance; Treasury };
+// A plan for processing an admin fund withdrawal in the background.
+type FundWithdrawalPlan = record {
+	to : principal;
+	request_id : text;
+	status : PlanStatus;
+	fund_type : FundType;
+	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
+	receipt : opt PaymentReceipt;
+	// Transfer attempts not yet proven to have moved nothing: counted when an
+	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+	// saved before this field existed, whose history is unknown, so it is
+	// never refunded automatically.
+	uncertain_attempts : opt nat32;
+	asset_id : text;
+	amount : nat;
+	// Attempts made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first attempt.
+	transfer_retry : opt TransferRetry
+};
 // Input parameters for retrieving an account state.
 type GetAccountStateParams = record {
 	// The specific balance domain to query (defaults to Settlement if not provided).
@@ -705,6 +752,11 @@ type PaymentIdempotency = variant {
 	// Uses the ICRC `created_at_time` field to prevent duplicate transfers.
 	IcrcCreatedAtTimeNs : nat64
 };
+// Proof of successful payment on a ledger.
+type PaymentReceipt = variant {
+	// The block index in which the transfer was recorded.
+	IcrcBlockIndex : nat
+};
 // Defines the payoff structure for a derivative contract.
 type PayoffType = variant {
 	// Payoff based on the positive difference between strike and underlying price.
@@ -796,6 +848,15 @@ type PriceHistoryInterval = variant {
 	Day;
 	// One candle per UTC hour.
 	Hour
+};
+// One principal's total equity in a balance domain, as returned by
+// `aggregate_total_equity`.
+type PrincipalEquity = record {
+	// The principal the equity belongs to.
+	"principal" : principal;
+	// The same `total_equity_usd` that `get_account_state` reports to the
+	// account owner for this domain; `0` for a principal with no account.
+	total_equity_usd : nat
 };
 type ReassignAccountError = variant {
 	// `old_owner` has no clearing account to reassign.
@@ -1205,6 +1266,14 @@ type SocialReward = record {
 	// An optional icon URL for the reward.
 	icon_url : opt text
 };
+// Withdrawal plans whose transfer has not landed after every automatic
+// attempt (see `list_stalled_withdrawals`).
+type StalledWithdrawals = record {
+	// Treasury withdrawals, still deducted from the fund.
+	funds : vec FundWithdrawalPlan;
+	// Collateral withdrawals, still holding their reservation.
+	collateral : vec WithdrawalPlan
+};
 // Represents structured statistics for the clearing system.
 type Stats = record {
 	// Total number of unique margin accounts.
@@ -1404,6 +1473,14 @@ type TradingAccess = variant {
 		groups : vec text
 	}
 };
+// How many transfer attempts a withdrawal plan has made, and when the last
+// one started.
+type TransferRetry = record {
+	// Attempts started, by the owner or by the automatic resume.
+	attempts : nat32;
+	// Start of the last attempt, in nanoseconds since the epoch.
+	last_attempt_ns : nat64
+};
 type UpdateAssetMetricsParams = record {
 	metrics : AssetMetrics;
 	asset_id : text
@@ -1448,12 +1525,21 @@ type WithdrawCollateralError = variant {
 	MathOverflow;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
+	// The withdrawal id already names a withdrawal of another asset or
+	// amount; a retry must repeat the original request.
+	WithdrawalIdInUse : record {
+		// The reused withdrawal id.
+		withdrawal_id : text
+	};
 	// The caller's account is being reassigned to another principal; its
 	// custody subaccount is mid-move and cannot pay out.
 	AccountUnderReassignment : record {
 		// The principal whose account is being reassigned.
 		user : principal
-	}
+	};
+	// Another deposit or withdrawal of the same asset by the caller is still
+	// in flight; retry once it has returned.
+	OperationInProgress
 };
 // Input parameters for withdrawing collateral.
 type WithdrawCollateralParams = record {
@@ -1478,6 +1564,9 @@ type WithdrawFundError = variant {
 	// The insurance fund backs the default waterfall and is never withdrawn
 	// through an administrative path; only the waterfall draws on it.
 	InsuranceFundLocked;
+	// Another call on the same withdrawal request is still in flight; retry
+	// once it has returned.
+	OperationInProgress;
 	InsufficientFunds;
 	Common : CommonError
 };
@@ -1489,6 +1578,46 @@ type WithdrawFundParams = record {
 	amount : nat
 };
 type WithdrawFundResult = variant { Ok : nat; Err : WithdrawFundError };
+// A plan for processing a collateral withdrawal in the background.
+type WithdrawalPlan = record {
+	// Current execution status of the plan.
+	status : PlanStatus;
+	// Idempotency key in nanoseconds for ledger transfers.
+	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
+	// Proof of successful transfer, if completed.
+	receipt : opt PaymentReceipt;
+	// Sum of internal cash (USD) reserved for withdrawal (internal units).
+	reserved_cash_usd : opt int;
+	// Unique identifier for the withdrawal.
+	withdrawal_id : text;
+	// The amount successfully reserved for withdrawal (token units).
+	reserved_amount : opt nat;
+	// The user making the withdrawal.
+	user : principal;
+	// The destination principal and optional subaccount.
+	to_account : record { principal; opt blob };
+	// The balance domain `reserved_amount` was debited from, so a refund goes
+	// back there whatever domain a retry names. `None` on a plan saved before
+	// this field existed.
+	reserved_domain : opt BalanceDomain;
+	// Transfer attempts not yet proven to have moved nothing: counted when an
+	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+	// saved before this field existed, whose history is unknown, so it is
+	// never refunded automatically.
+	uncertain_attempts : opt nat32;
+	// The collateral asset being withdrawn.
+	asset_id : text;
+	// The amount being withdrawn.
+	amount : nat;
+	// Attempts made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first attempt.
+	transfer_retry : opt TransferRetry
+};
 service : (Config) -> {
 	// Accepts a position transfer from another clearing canister.
 	//
@@ -1574,6 +1703,22 @@ service : (Config) -> {
 	aggregate_settlement_accuracy : (AggregateSettlementAccuracyParams) -> (
 		vec SettlementAccuracyEntry
 	) query;
+	// Returns, for each supplied principal, its total equity in a balance domain:
+	// the same `total_equity_usd` that `get_account_state` reports to the account
+	// owner.
+	//
+	// Unlike [`aggregate_lean`] this reads one principal's own figure, which is not
+	// public, so only a canister controller or a principal a controller put on the
+	// equity readers list (`set_equity_readers`) may call it. An engine's app
+	// canister is added there to gate balance-based features on wallet plus
+	// clearing equity.
+	//
+	// Answers in the order the principals were supplied, once per distinct
+	// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
+	// reads `0`.
+	aggregate_total_equity : (AggregateTotalEquityParams) -> (
+		vec PrincipalEquity
+	) query;
 	// One-shot, idempotent backfill of `Settled` events for plans finalized
 	// before per-user event emission was added to `apply_settlement_accounting_logic`.
 	//
@@ -1632,6 +1777,11 @@ service : (Config) -> {
 	get_domain_policies : () -> (
 		vec record { BalanceDomain; DomainPolicy }
 	) query;
+	// Returns the principals allowed to call `aggregate_total_equity`, besides the
+	// controllers.
+	//
+	// This method is gated to canister controllers.
+	get_equity_readers : () -> (vec principal) query;
 	// Returns the current balances of the Insurance Fund and Treasury.
 	//
 	// This method is gated to canister controllers.
@@ -1779,6 +1929,12 @@ service : (Config) -> {
 	// keyed by `SeriesId`), so paging with the previous response's `next_cursor`
 	// is stable as long as the underlying set is not mutated mid-traversal.
 	list_settled_series : (ListSettledSeriesParams) -> (SettledSeriesPage) query;
+	// Withdrawal plans, of collateral and of the Treasury, whose transfer has not
+	// landed after every automatic attempt. Each needs an operator: check the
+	// ledger for the transfer, then let the owner retry or cancel it.
+	//
+	// This method is gated to canister controllers.
+	list_stalled_withdrawals : () -> (StalledWithdrawals) query;
 	// Exports internal state as Prometheus metrics.
 	//
 	// This method is gated to canister controllers.
@@ -1816,6 +1972,11 @@ service : (Config) -> {
 	// Admin function to manually resume a stuck settlement plan, e.g., if the timer was dropped during
 	// upgrade.
 	resume_settlement : (text) -> (SettleSeriesResult);
+	// Replaces the principals allowed to call `aggregate_total_equity`, which reads
+	// other principals' equity. An empty list leaves it to the controllers alone.
+	//
+	// This method is gated to canister controllers.
+	set_equity_readers : (vec principal) -> ();
 	// Sets the principal of the Series Registry canister.
 	//
 	// This principal is used to discover and validate derivative series.
