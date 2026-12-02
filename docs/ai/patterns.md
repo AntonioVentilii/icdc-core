@@ -52,7 +52,9 @@ Every ledger interaction runs through a durable plan stored in state, so a retry
 2. **Execute** (async, resumable): mark `Executing`, do the transfer, store the receipt.
 3. **Finalise** (no awaits, idempotent): apply the accounting once and mark `Finalised`.
 
-Reference implementation: `deposit_collateral` in `src/clearing/src/api/collateral/api.rs:82` (Phase A), `:96` (Phase B), `:135` (Phase C). Settlement, withdrawals, fund withdrawals, domain migration and reassignment use the same `PlanStatus` (`src/clearing/src/types/plans.rs:21`). Flows: [`docs/architecture/flows.md`](../architecture/flows.md).
+Reference implementation: `deposit_collateral` in `src/clearing/src/api/collateral/api.rs:82` (Phase A), `:96` (Phase B), `:135` (Phase C).
+
+A failed transfer is undone only when it provably moved nothing. A decoded ledger rejection proves it for that call (`AssetError::moved_nothing`); a call that failed in transit or could not be decoded does not, because the ledger may have executed it. A withdrawal plan counts each attempt as uncertain before it is sent and uncounts it when the ledger refuses it (`begin_transfer_attempt`, `moved_nothing_after` in `src/clearing/src/types/plans.rs`): only at zero is the reservation refunded and the plan restarted with a fresh idempotency key (`restart`). Otherwise the reservation stays and the plan stays `Executing`, so a retry resends the same transfer and the ledger deduplicates it. Settlement, withdrawals, fund withdrawals, domain migration and reassignment use the same `PlanStatus` (`src/clearing/src/types/plans.rs:21`). Flows: [`docs/architecture/flows.md`](../architecture/flows.md).
 
 ### One call per key across awaits
 

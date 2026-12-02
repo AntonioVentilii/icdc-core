@@ -1,4 +1,5 @@
 pub mod assertions;
+pub mod balances;
 pub mod constants;
 pub mod mock;
 pub mod pic_canister;

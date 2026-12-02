@@ -130,6 +130,14 @@ type Asset = variant {
 };
 // Errors related to Asset interactions.
 type AssetError = variant {
+	// The ledger processed the transfer request and refused it, so this call
+	// moved nothing (an earlier attempt with other arguments may have).
+	LedgerRejected : record {
+		// The ledger method that refused the request.
+		method : text;
+		// The ledger's rejection, as it reported it.
+		reason : text
+	};
 	// Failed to transfer tokens/assets.
 	TransferError : text;
 	// The account has insufficient funds for the operation.
@@ -1454,6 +1462,12 @@ type WithdrawCollateralError = variant {
 	MathOverflow;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
+	// The withdrawal id already names a withdrawal of another asset or
+	// amount; a retry must repeat the original request.
+	WithdrawalIdInUse : record {
+		// The reused withdrawal id.
+		withdrawal_id : text
+	};
 	// The caller's account is being reassigned to another principal; its
 	// custody subaccount is mid-move and cannot pay out.
 	AccountUnderReassignment : record {

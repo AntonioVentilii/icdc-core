@@ -1,6 +1,8 @@
 use candid::{CandidType, Nat, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{AssetId, BalanceDomain, OutcomeId, SeriesId, SettlementInput};
+use shared::types::{
+    asset::errors::AssetError, AssetId, BalanceDomain, OutcomeId, SeriesId, SettlementInput,
+};
 
 use crate::{
     api::admin::params::FundType,
@@ -163,6 +165,15 @@ pub struct WithdrawalPlan {
     pub reserved_amount: Option<u128>,
     /// Sum of internal cash (USD) reserved for withdrawal (internal units).
     pub reserved_cash_usd: Option<i128>,
+    /// Transfer attempts not yet proven to have moved nothing: counted when an
+    /// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+    /// saved before this field existed, whose history is unknown, so it is
+    /// never refunded automatically.
+    pub uncertain_attempts: Option<u32>,
+    /// The balance domain `reserved_amount` was debited from, so a refund goes
+    /// back there whatever domain a retry names. `None` on a plan saved before
+    /// this field existed.
+    pub reserved_domain: Option<BalanceDomain>,
 }
 impl WithdrawalPlan {
     /// Retrieves an existing withdrawal plan or creates a new one if it doesn't exist.
@@ -198,11 +209,37 @@ impl WithdrawalPlan {
                 receipt: None,
                 reserved_amount: None,
                 reserved_cash_usd: None,
+                uncertain_attempts: Some(0),
+                reserved_domain: None,
             };
 
             m.insert(key, plan.clone());
             plan
         })
+    }
+
+    /// Counts a transfer attempt as uncertain before it is sent, so an attempt
+    /// cut short by an upgrade stays counted.
+    pub fn begin_transfer_attempt(&mut self) {
+        begin_transfer_attempt(&mut self.uncertain_attempts);
+    }
+
+    /// Records the error of a failed attempt and returns whether no attempt of
+    /// this plan can have moved funds, the only case in which a refund is safe.
+    pub fn moved_nothing_after(&mut self, error: &AssetError) -> bool {
+        moved_nothing_after(&mut self.uncertain_attempts, error)
+    }
+
+    /// Returns the plan to [`PlanStatus::Planned`] with a fresh idempotency
+    /// key, after a refund. Call only when [`Self::moved_nothing_after`] holds:
+    /// the new key would not deduplicate an earlier transfer.
+    pub fn restart(&mut self) {
+        self.status = PlanStatus::Planned;
+        self.idempotency_ns = now_ns().into();
+        self.reserved_amount = None;
+        self.reserved_cash_usd = None;
+        self.reserved_domain = None;
+        self.uncertain_attempts = Some(0);
     }
 }
 
@@ -304,6 +341,11 @@ pub struct FundWithdrawalPlan {
     pub status: PlanStatus,
     pub idempotency_ns: PaymentIdempotency,
     pub receipt: Option<PaymentReceipt>,
+    /// Transfer attempts not yet proven to have moved nothing: counted when an
+    /// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+    /// saved before this field existed, whose history is unknown, so it is
+    /// never refunded automatically.
+    pub uncertain_attempts: Option<u32>,
 }
 
 impl FundWithdrawalPlan {
@@ -328,12 +370,47 @@ impl FundWithdrawalPlan {
                 status: PlanStatus::Planned,
                 idempotency_ns,
                 receipt: None,
+                uncertain_attempts: Some(0),
             };
 
             m.insert(params.request_id, plan.clone());
             plan
         })
     }
+
+    /// See [`WithdrawalPlan::begin_transfer_attempt`].
+    pub fn begin_transfer_attempt(&mut self) {
+        begin_transfer_attempt(&mut self.uncertain_attempts);
+    }
+
+    /// See [`WithdrawalPlan::moved_nothing_after`].
+    pub fn moved_nothing_after(&mut self, error: &AssetError) -> bool {
+        moved_nothing_after(&mut self.uncertain_attempts, error)
+    }
+
+    /// Returns the plan to [`PlanStatus::Planned`] with a fresh idempotency
+    /// key, after the fund was refunded. Same precondition as
+    /// [`WithdrawalPlan::restart`].
+    pub fn restart(&mut self) {
+        self.status = PlanStatus::Planned;
+        self.idempotency_ns = now_ns().into();
+        self.uncertain_attempts = Some(0);
+    }
+}
+
+fn begin_transfer_attempt(uncertain_attempts: &mut Option<u32>) {
+    if let Some(count) = uncertain_attempts {
+        *count = count.saturating_add(1);
+    }
+}
+
+fn moved_nothing_after(uncertain_attempts: &mut Option<u32>, error: &AssetError) -> bool {
+    if error.moved_nothing() {
+        if let Some(count) = uncertain_attempts {
+            *count = count.saturating_sub(1);
+        }
+    }
+    *uncertain_attempts == Some(0)
 }
 
 /// Unique key for a migration plan.

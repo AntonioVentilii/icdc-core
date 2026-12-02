@@ -2,9 +2,7 @@ use candid::{Nat, Principal};
 use clearing::{
     api::{
         account::{
-            errors::AccountStateError,
-            params::{GetAccountStateParams, GetPositionParams},
-            results::GetAccountStateResult,
+            errors::AccountStateError, params::GetPositionParams, results::GetAccountStateResult,
         },
         admin::{
             errors::{AdminCancelLimitOrdersError, ReassignAccountError},
@@ -35,13 +33,12 @@ use shared::types::{BalanceDomain, SeriesId};
 
 use crate::utils::{
     assertions::assert_unauthorized,
+    balances::{ledger_balance, settlement_balance, settlement_equity},
+    constants::ICP_FEE,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
 };
-
-/// The `ICP` ledger fee the test environment deploys with.
-const ICP_FEE: u128 = 10_000;
 
 /// A principal with no ledger balances and no prior clearing state, standing in
 /// for a freshly derived signing key that takes over an existing account.
@@ -183,28 +180,6 @@ fn assert_admin_cancel_rejected_while_locked(
     );
 }
 
-fn settlement_equity(env: &TestSetup, caller: Principal) -> GetAccountStateResult {
-    env.clearing
-        .update(
-            caller,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .unwrap()
-}
-
-fn settlement_balance(env: &TestSetup, caller: Principal, asset_id: &str) -> u128 {
-    match settlement_equity(env, caller) {
-        GetAccountStateResult::Ok(resp) => resp
-            .state
-            .get_balance(BalanceDomain::Settlement, &asset_id.to_owned()),
-        GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
-    }
-}
-
 fn get_position(env: &TestSetup, caller: Principal, series_id: SeriesId) -> Option<Position> {
     env.clearing
         .query(
@@ -227,17 +202,6 @@ fn custody_account(env: &TestSetup, owner: Principal) -> Account {
         owner: clearing_id,
         subaccount: Some(derive_user_subaccount_for_canister(clearing_id, owner)),
     }
-}
-
-fn ledger_balance(env: &TestSetup, asset_id: &str, account: Account) -> u128 {
-    let balance: Nat = env
-        .ledgers
-        .get(asset_id)
-        .expect("ledger not found")
-        .query(env.controller, "icrc1_balance_of", (account,))
-        .expect("icrc1_balance_of failed");
-
-    balance.0.try_into().expect("balance does not fit in u128")
 }
 
 /// Opens a position for `seller` by fully matching their resting sell against a

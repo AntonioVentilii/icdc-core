@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use shared::types::{asset::errors::AssetError, AssetId, BalanceDomain};
 
 use crate::{
-    account::reassignment::ReassignmentConflict, types::user::User,
+    account::reassignment::ReassignmentConflict,
+    types::user::{User, WithdrawalId},
     utils::operation_guard::OperationInProgress,
 };
 
@@ -72,6 +73,12 @@ pub enum WithdrawCollateralError {
     /// Another deposit or withdrawal of the same asset by the caller is still
     /// in flight; retry once it has returned.
     OperationInProgress,
+    /// The withdrawal id already names a withdrawal of another asset or
+    /// amount; a retry must repeat the original request.
+    WithdrawalIdInUse {
+        /// The reused withdrawal id.
+        withdrawal_id: WithdrawalId,
+    },
 }
 
 impl From<ReassignmentConflict> for WithdrawCollateralError {

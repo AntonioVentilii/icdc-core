@@ -19,12 +19,14 @@ use icrc_ledger_types::{
     icrc2::approve::{ApproveArgs, ApproveError},
 };
 use shared::types::{
-    evm::NativeEvmAsset, Asset, BalanceDomain, CollateralAssetConfig, CollateralAssetInfo,
+    asset::errors::AssetError, evm::NativeEvmAsset, Asset, BalanceDomain, CollateralAssetConfig,
+    CollateralAssetInfo,
 };
 
 use crate::utils::{
     assertions::{assert_decimal_eq, assert_ok_value},
-    constants::{CKUSDC_LEDGER, ICP_LEDGER},
+    balances::{ledger_balance, settlement_balance},
+    constants::{CKUSDC_LEDGER, ICP_FEE, ICP_LEDGER},
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
@@ -344,6 +346,32 @@ fn deposit_and_domain_isolation() {
     }
 }
 
+fn wallet(owner: Principal) -> Account {
+    Account {
+        owner,
+        subaccount: None,
+    }
+}
+
+fn withdraw_icp(
+    env: &TestSetup,
+    user: Principal,
+    withdrawal_id: &str,
+    amount: u128,
+) -> WithdrawCollateralResult {
+    decode_one(
+        &env.pic
+            .update_call(
+                env.clearing.canister_id(),
+                user,
+                "withdraw_collateral",
+                withdraw_icp_args(withdrawal_id, amount),
+            )
+            .unwrap(),
+    )
+    .unwrap()
+}
+
 fn withdraw_icp_args(withdrawal_id: &str, amount: u128) -> Vec<u8> {
     encode_one(WithdrawCollateralParams {
         amount: Nat::from(amount),
@@ -402,33 +430,144 @@ fn concurrent_withdrawals_of_the_same_asset_are_serialised() {
         "got {second:?}"
     );
 
-    let wallet = Account {
-        owner: user,
-        subaccount: None,
-    };
-    let wallet_balance = |env: &TestSetup| -> Nat {
-        env.ledgers["ICP"]
-            .query(env.controller, "icrc1_balance_of", (wallet,))
-            .unwrap()
-    };
-    let after_first = wallet_balance(&env);
+    let after_first = ledger_balance(&env, "ICP", wallet(user));
 
     // The refused request left nothing behind: once the first call has
     // returned, the same id goes through on its own.
-    let retried: WithdrawCollateralResult = decode_one(
-        &env.pic
-            .update_call(
-                clearing,
-                user,
-                "withdraw_collateral",
-                withdraw_icp_args("concurrent_2", withdrawal),
-            )
-            .unwrap(),
-    )
-    .unwrap();
+    let retried = withdraw_icp(&env, user, "concurrent_2", withdrawal);
     assert!(
         matches!(retried, WithdrawCollateralResult::Ok),
         "got {retried:?}"
     );
-    assert_eq!(wallet_balance(&env), after_first + Nat::from(withdrawal));
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        after_first + withdrawal
+    );
+}
+
+/// A withdrawal above the domain balance is refused before anything is
+/// reserved, and leaves the balance untouched.
+#[test]
+fn withdrawal_above_the_balance_is_refused_up_front() {
+    let env = TestSetup::with_icp();
+    let user = test_user(56);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+
+    let res = withdraw_icp(&env, user, "too_much", deposit + 1);
+
+    assert!(
+        matches!(
+            res,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::Asset(
+                AssetError::InsufficientBalance { .. }
+            ))
+        ),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
+}
+
+/// The ledger refuses the transfer (the custody subaccount cannot also pay
+/// the fee on the whole balance): nothing moved, so the reservation goes back
+/// at once and nothing is left for an operator to release.
+#[test]
+fn ledger_rejection_refunds_the_withdrawal() {
+    let env = TestSetup::with_icp();
+    let user = test_user(57);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+    let wallet_before = ledger_balance(&env, "ICP", wallet(user));
+
+    let res = withdraw_icp(&env, user, "whole_balance", deposit);
+
+    assert!(
+        matches!(
+            res,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::Asset(
+                AssetError::LedgerRejected { .. }
+            ))
+        ),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
+    assert_eq!(ledger_balance(&env, "ICP", wallet(user)), wallet_before);
+
+    // The same id restarts from scratch: it is validated and refused again,
+    // and the balance is still whole, not refunded twice.
+    let res = withdraw_icp(&env, user, "whole_balance", deposit);
+    assert!(
+        matches!(res, WithdrawCollateralResult::Err(_)),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
+
+    // The id stays bound to its asset and amount: a retry cannot reuse it to
+    // reserve something else.
+    let res = withdraw_icp(&env, user, "whole_balance", deposit - ICP_FEE);
+    assert!(
+        matches!(
+            res,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::WithdrawalIdInUse { .. })
+        ),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
+
+    // What the custody subaccount can pay goes through.
+    let payable = deposit - ICP_FEE;
+    let res = withdraw_icp(&env, user, "payable", payable);
+    assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + payable
+    );
+}
+
+/// The ledger cannot be reached, so the transfer's outcome is unknown: the
+/// reservation stays (no refund that the transfer could duplicate), and the
+/// same request pays out exactly once when the ledger is back.
+#[test]
+fn unreachable_ledger_keeps_the_reservation_until_the_retry_lands() {
+    let env = TestSetup::with_icp();
+    let user = test_user(58);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    let withdrawal = 100_000_000_u128; // 1 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+    let wallet_before = ledger_balance(&env, "ICP", wallet(user));
+
+    let icp_ledger = env.ledgers["ICP"].canister_id();
+    env.pic
+        .stop_canister(icp_ledger, Some(env.controller))
+        .expect("stopping the ICP ledger failed");
+
+    let res = withdraw_icp(&env, user, "unreachable", withdrawal);
+
+    assert!(
+        matches!(
+            res,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::Asset(
+                AssetError::CallError { .. }
+            ))
+        ),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit - withdrawal);
+
+    env.pic
+        .start_canister(icp_ledger, Some(env.controller))
+        .expect("starting the ICP ledger failed");
+
+    for _ in 0..2 {
+        let res = withdraw_icp(&env, user, "unreachable", withdrawal);
+        assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
+    }
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit - withdrawal);
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + withdrawal
+    );
 }
