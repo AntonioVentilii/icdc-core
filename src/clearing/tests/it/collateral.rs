@@ -1,10 +1,12 @@
+use core::time::Duration;
+
 use candid::{decode_one, encode_one, Nat, Principal};
 use clearing::{
     api::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
         admin::{
             params::{UpdateCollateralAllowedDomainsParams, UpdateCollateralAssetParams},
-            results::UpdateCollateralAllowedDomainsResult,
+            results::{StalledWithdrawals, UpdateCollateralAllowedDomainsResult},
         },
         collateral::{
             errors::{DepositCollateralError, WithdrawCollateralError},
@@ -12,7 +14,7 @@ use clearing::{
             results::{DepositCollateralResult, WithdrawCollateralResult},
         },
     },
-    types::user::{DepositId, WithdrawalId},
+    types::user::{DepositId, User, WithdrawalId},
 };
 use icrc_ledger_types::{
     icrc1::account::Account,
@@ -557,5 +559,107 @@ fn unreachable_ledger_keeps_the_reservation_until_the_retry_lands() {
     assert_eq!(
         ledger_balance(&env, "ICP", wallet(user)),
         wallet_before + withdrawal
+    );
+}
+
+/// Lets `elapsed` pass so the withdrawal heartbeat sweeps, then lets the
+/// staggered resend timers it armed fire and their ledger calls complete.
+fn run_withdrawal_sweep(env: &TestSetup, elapsed: Duration) {
+    env.pic.advance_time(elapsed);
+    env.pic.tick();
+    env.pic.advance_time(Duration::from_secs(1));
+    for _ in 0..10 {
+        env.pic.tick();
+    }
+}
+
+/// After the ledger comes back, the heartbeat resends a withdrawal whose
+/// transfer failed in transit: it pays out without its owner calling again.
+#[test]
+fn heartbeat_resends_a_withdrawal_whose_transfer_failed_in_transit() {
+    let env = TestSetup::with_icp();
+    let user = test_user(54);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    let withdrawal = 100_000_000_u128; // 1 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+    let wallet_before = ledger_balance(&env, "ICP", wallet(user));
+
+    let icp_ledger = env.ledgers["ICP"].canister_id();
+    env.pic
+        .stop_canister(icp_ledger, Some(env.controller))
+        .expect("stopping the ICP ledger failed");
+    let res = withdraw_icp(&env, user, "heartbeat", withdrawal);
+    assert!(
+        matches!(res, WithdrawCollateralResult::Err(_)),
+        "got {res:?}"
+    );
+    env.pic
+        .start_canister(icp_ledger, Some(env.controller))
+        .expect("starting the ICP ledger failed");
+
+    // Past the first backoff (5 minutes) and the heartbeat interval.
+    run_withdrawal_sweep(&env, Duration::from_mins(6));
+
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + withdrawal
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit - withdrawal);
+
+    // The owner's own retry now finds the plan finalised: nothing is paid twice.
+    let res = withdraw_icp(&env, user, "heartbeat", withdrawal);
+    assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + withdrawal
+    );
+}
+
+/// A ledger that stays unreachable uses up the automatic attempts; the plan
+/// keeps its reservation and is listed for an operator.
+#[test]
+fn withdrawal_out_of_automatic_attempts_is_listed_as_stalled() {
+    let env = TestSetup::with_icp();
+    let user = test_user(55);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    let withdrawal = 100_000_000_u128; // 1 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+
+    let icp_ledger = env.ledgers["ICP"].canister_id();
+    env.pic
+        .stop_canister(icp_ledger, Some(env.controller))
+        .expect("stopping the ICP ledger failed");
+    let res = withdraw_icp(&env, user, "stalled", withdrawal);
+    assert!(
+        matches!(res, WithdrawCollateralResult::Err(_)),
+        "got {res:?}"
+    );
+
+    // Every backoff is at most four hours, so each sweep below makes one
+    // more attempt; a few spare sweeps show the attempts stop at the cap.
+    for _ in 0..15 {
+        run_withdrawal_sweep(&env, Duration::from_mins(4 * 60 + 1));
+    }
+
+    let stalled: StalledWithdrawals = env
+        .clearing
+        .query(env.controller, "list_stalled_withdrawals", ())
+        .unwrap();
+    let plan = stalled
+        .collateral
+        .iter()
+        .find(|plan| plan.user == User(user))
+        .expect("the withdrawal must be listed as stalled");
+    assert_eq!(plan.reserved_amount, Some(withdrawal));
+    assert!(stalled.funds.is_empty());
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit - withdrawal);
+
+    let res: Result<StalledWithdrawals, String> =
+        env.clearing.query(user, "list_stalled_withdrawals", ());
+    assert!(
+        res.is_err(),
+        "only controllers may list stalled withdrawals"
     );
 }

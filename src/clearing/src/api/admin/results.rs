@@ -9,11 +9,22 @@ use super::errors::{
     RefreshIcrcAssetMetadataError, RegisterIcrcAssetError, UpdateAssetPriceError,
     UpdateCollateralAllowedDomainsError, WithdrawFundError,
 };
+use crate::types::plans::{FundWithdrawalPlan, WithdrawalPlan};
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct GetFundsResult {
     pub insurance_fund: BTreeMap<AssetId, u128>,
     pub treasury: BTreeMap<AssetId, u128>,
+}
+
+/// Withdrawal plans whose transfer has not landed after every automatic
+/// attempt (see `list_stalled_withdrawals`).
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct StalledWithdrawals {
+    /// Collateral withdrawals, still holding their reservation.
+    pub collateral: Vec<WithdrawalPlan>,
+    /// Treasury withdrawals, still deducted from the fund.
+    pub funds: Vec<FundWithdrawalPlan>,
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]

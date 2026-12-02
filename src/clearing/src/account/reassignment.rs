@@ -616,6 +616,7 @@ mod tests {
                     reserved_cash_usd: None,
                     uncertain_attempts: Some(0),
                     reserved_domain: None,
+                    transfer_retry: None,
                 },
             );
         });
