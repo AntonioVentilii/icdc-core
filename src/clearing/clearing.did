@@ -123,6 +123,15 @@ type AggregateSettlementAccuracyParams = record {
 	// set; how it is chosen is entirely a consumer concern.
 	series_ids : opt vec text
 };
+// Input parameters for the `aggregate_total_equity` query.
+type AggregateTotalEquityParams = record {
+	// The principals whose equity is read. Scanned in full, so capped like the
+	// other aggregates: entries past the cap are dropped and duplicates are
+	// answered once.
+	principals : vec principal;
+	// The balance domain the equity is measured in.
+	balance_domain : BalanceDomain
+};
 type AppendHistoryChunkParams = record {
 	upload_id : nat64;
 	points : vec PricePointInput
@@ -948,6 +957,15 @@ type PricePointInput = record {
 	date : nat32;
 	// USD per unit of the underlying.
 	price : DecimalValue
+};
+// One principal's total equity in a balance domain, as returned by
+// `aggregate_total_equity`.
+type PrincipalEquity = record {
+	// The principal the equity belongs to.
+	"principal" : principal;
+	// The same `total_equity_usd` that `get_account_state` reports to the
+	// account owner for this domain; `0` for a principal with no account.
+	total_equity_usd : nat
 };
 type ProposeHistoryRemovalParams = record {
 	// First date to remove (inclusive), in days since the Unix epoch.
@@ -1935,6 +1953,22 @@ service : (Config) -> {
 	aggregate_settlement_accuracy : (AggregateSettlementAccuracyParams) -> (
 		vec SettlementAccuracyEntry
 	) query;
+	// Returns, for each supplied principal, its total equity in a balance domain:
+	// the same `total_equity_usd` that `get_account_state` reports to the account
+	// owner.
+	//
+	// Unlike [`aggregate_lean`] this reads one principal's own figure, which is not
+	// public, so only a canister controller or a principal a controller put on the
+	// equity readers list (`set_equity_readers`) may call it. An engine's app
+	// canister is added there to gate balance-based features on wallet plus
+	// clearing equity.
+	//
+	// Answers in the order the principals were supplied, once per distinct
+	// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
+	// reads `0`.
+	aggregate_total_equity : (AggregateTotalEquityParams) -> (
+		vec PrincipalEquity
+	) query;
 	// Appends a chunk of daily points to an open upload. Returns the upload's total point count.
 	append_history_chunk : (AppendHistoryChunkParams) -> (RiskCountResult);
 	// One-shot, idempotent backfill of `Settled` events for plans finalized
@@ -2004,6 +2038,11 @@ service : (Config) -> {
 	get_domain_policies : () -> (
 		vec record { BalanceDomain; DomainPolicy }
 	) query;
+	// Returns the principals allowed to call `aggregate_total_equity`, besides the
+	// controllers.
+	//
+	// This method is gated to canister controllers.
+	get_equity_readers : () -> (vec principal) query;
 	// Returns the current balances of the Insurance Fund and Treasury.
 	//
 	// This method is gated to canister controllers.
@@ -2228,6 +2267,11 @@ service : (Config) -> {
 	// Verifies the declared SHA-256 of an upload and proposes its activation through the timelock.
 	// Returns the pending action id.
 	seal_history_upload : (SealHistoryUploadParams) -> (RiskIdResult);
+	// Replaces the principals allowed to call `aggregate_total_equity`, which reads
+	// other principals' equity. An empty list leaves it to the controllers alone.
+	//
+	// This method is gated to canister controllers.
+	set_equity_readers : (vec principal) -> ();
 	// Raises the global multiplier immediately, or proposes lowering it through the timelock. Same
 	// roles as `set_risk_multiplier`.
 	set_global_risk_multiplier : (SetGlobalRiskMultiplierParams) -> (

@@ -1,7 +1,7 @@
 use candid::Principal;
 use ic_cdk::api::{is_controller, msg_caller};
 
-use crate::memory::RISK_STATE;
+use crate::memory::{EQUITY_READERS, RISK_STATE};
 
 /// Guard function to ensure the caller is not anonymous.
 pub fn caller_is_not_anonymous() -> Result<(), String> {
@@ -45,4 +45,20 @@ pub fn caller_is_risk_admin_or_controller() -> Result<(), String> {
     caller_is_risk_admin()
         .or_else(|_| caller_is_controller())
         .map_err(|_| "Caller is neither a risk administrator nor a controller.".to_owned())
+}
+
+/// Guard function to ensure the caller may read other principals' equity: a
+/// canister controller or a principal on the controller-set equity readers list.
+/// The anonymous principal never qualifies, even when listed or a controller.
+pub fn caller_is_equity_reader() -> Result<(), String> {
+    let caller = msg_caller();
+
+    if caller == Principal::anonymous() {
+        return Err("Caller is not an equity reader.".to_owned());
+    }
+    if is_controller(&caller) || EQUITY_READERS.with(|readers| readers.borrow().contains(&caller)) {
+        Ok(())
+    } else {
+        Err("Caller is not an equity reader.".to_owned())
+    }
 }

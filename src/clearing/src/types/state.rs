@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
@@ -109,6 +109,10 @@ pub struct StableState {
     /// Account reassignment plans. Optional so blobs written before account
     /// reassignment existed still decode (see `docs/ai/migrations.md`).
     pub reassignment_plans: Option<BTreeMap<ReassignmentKey, ReassignmentPlan>>,
+    /// Principals allowed to read other principals' equity through
+    /// `aggregate_total_equity`. Optional so blobs written before the list
+    /// existed still decode (see `docs/ai/migrations.md`).
+    pub equity_readers: Option<BTreeSet<Principal>>,
     /// Risk engine state. Optional so blobs written before the risk engine existed still decode
     /// (see `docs/ai/migrations.md`).
     pub risk: Option<RiskState>,

@@ -11,8 +11,11 @@ use shared::types::{BalanceDomain, CollateralAssetInfo, DomainPolicy, Series, Se
 use crate::{
     api::{
         account::{
-            params::{AggregateLeanParams, GetAccountStateParams, GetPositionParams},
-            results::{AggregateLean, GetAccountStateResult},
+            params::{
+                AggregateLeanParams, AggregateTotalEquityParams, GetAccountStateParams,
+                GetPositionParams,
+            },
+            results::{AggregateLean, GetAccountStateResult, PrincipalEquity},
         },
         admin::{
             params::{
