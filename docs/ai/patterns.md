@@ -12,17 +12,17 @@ An endpoint reads the caller and the global state, does the awaits it needs, the
 - `add_series` reads caller and time, then calls `add_series_impl`: `src/registry/src/api/series.rs:56`, core at `:82`.
 - `internal_execute_trade` awaits the series, then calls the synchronous `execute_trade_impl(&series, params)`: `src/clearing/src/trade/service.rs:25`, core at `:39`.
 
-Name the core `<endpoint>_impl` (or `<endpoint>_logic` where the file already does, as `mint_complete_set_logic` in `src/clearing/src/api/trade/api.rs:1016`). A core used by more than one endpoint moves to the domain module (`trade/`, `account/`, `payoffs/`); a domain service struct (`AccountService` in `src/clearing/src/account/service.rs:14`) exists only where it already does.
+Name the core `<endpoint>_impl` (or `<endpoint>_logic` where the file already does, as `mint_complete_set_logic` in `src/clearing/src/api/trade/api.rs:1001`). A core used by more than one endpoint moves to the domain module (`trade/`, `account/`, `payoffs/`); a domain service struct (`AccountService` in `src/clearing/src/account/service.rs:14`) exists only where it already does.
 
 ### Params, Result and Error types
 
 Each endpoint has its own types in the domain folder: `<Action>Params` in `params.rs`, `<Action>Result` in `results.rs`, `<Domain>Error` in `errors.rs`. Every one derives `CandidType, Serialize, Deserialize, Clone, Debug`.
 
-A result is a Candid-friendly `Ok`/`Err` enum built from a Rust `Result` through `From`, so the endpoint body works with `?` and ends with `result.into()`: `SubmitMatchedTradeResult` in `src/clearing/src/api/trade/results.rs:9`, used at `src/clearing/src/api/trade/api.rs:193`.
+A result is a Candid-friendly `Ok`/`Err` enum built from a Rust `Result` through `From`, so the endpoint body works with `?` and ends with `result.into()`. The `From` impl is one line, `impl_from_result!(<Result>, <Ok type or ()>, <Error>)` (`src/shared/src/types/result.rs`); write it by hand only when the value has to be transformed on the way, as `UpdateSeriesResult` boxes its series: `SubmitMatchedTradeResult` in `src/clearing/src/api/trade/results.rs:12`, used at `src/clearing/src/api/trade/api.rs:194`.
 
 ### Guards
 
-Authorization is declared on the endpoint, never checked ad hoc inside it (public discovery queries such as `list_series`, `src/clearing/src/api/general/api.rs:9`, carry no guard on purpose): `#[update(guard = "caller_is_not_anonymous")]` (`src/clearing/src/api/trade/api.rs:160`) or `guard = "caller_is_controller"` (`:365`). The guards live in each canister's `guards.rs` (`src/clearing/src/guards.rs:5`). Role checks that need arguments (engine roles, group membership) are functions such as `has_engine_role_on` in the registry's `guards.rs`, called first thing in the endpoint.
+Authorization is declared on the endpoint, never checked ad hoc inside it (public discovery queries such as `list_series`, `src/clearing/src/api/general/api.rs:9`, carry no guard on purpose): `#[update(guard = "caller_is_not_anonymous")]` (`src/clearing/src/api/trade/api.rs:161`) or `guard = "caller_is_controller"` (`:350`). The guards live in each canister's `guards.rs` (`src/clearing/src/guards.rs:5`). Role checks that need arguments (engine roles, group membership) are functions such as `has_engine_role_on` in the registry's `guards.rs`, called first thing in the endpoint.
 
 ## Errors
 
@@ -42,7 +42,7 @@ Authorization is declared on the endpoint, never checked ad hoc inside it (publi
 
 ### Validate, then mutate
 
-Do every await first (registry lookups, authorization), then validate and compute, then mutate, with no await in between. `submit_market_order` (`src/clearing/src/api/trade/api.rs:161`) awaits the series and the trading access, then calls the synchronous `submit_market_order_impl` (`:196`), which validates and mutates in one message.
+Do every await first (registry lookups, authorization), then validate and compute, then mutate, with no await in between. `submit_market_order` (`src/clearing/src/api/trade/api.rs:162`) awaits the series and the trading access, then calls the synchronous `submit_market_order_impl` (`:197`), which validates and mutates in one message.
 
 ### Plan, Execute, Finalise
 
@@ -52,7 +52,15 @@ Every ledger interaction runs through a durable plan stored in state, so a retry
 2. **Execute** (async, resumable): mark `Executing`, do the transfer, store the receipt.
 3. **Finalise** (no awaits, idempotent): apply the accounting once and mark `Finalised`.
 
-Reference implementation: `deposit_collateral` in `src/clearing/src/api/collateral/api.rs:82` (Phase A), `:96` (Phase B), `:135` (Phase C). Settlement, withdrawals, fund withdrawals, domain migration and reassignment use the same `PlanStatus` (`src/clearing/src/types/plans.rs:21`). Flows: [`docs/architecture/flows.md`](../architecture/flows.md).
+Reference implementation: `deposit_collateral` in `src/clearing/src/api/collateral/api.rs:82` (Phase A), `:96` (Phase B), `:135` (Phase C).
+
+A failed transfer is undone only when it provably moved nothing. A decoded ledger rejection proves it for that call (`AssetError::moved_nothing`); a call that failed in transit or could not be decoded does not, because the ledger may have executed it. A withdrawal plan counts each attempt as uncertain before it is sent and uncounts it when the ledger refuses it (`begin_transfer_attempt`, `moved_nothing_after` in `src/clearing/src/types/plans.rs`): only at zero is the reservation refunded and the plan restarted with a fresh idempotency key (`restart`). Otherwise the reservation stays and the plan stays `Executing`, so a retry resends the same transfer and the ledger deduplicates it.
+
+A plan that stays `Executing` does not wait for a person. Settlements re-drive themselves from `post_upgrade` and a heartbeat (`resume_pending_settlements`, `start_settlement_heartbeat` in `src/clearing/src/api/settlement/api.rs`); withdrawals do the same (`resume_due_withdrawals`, `start_withdrawal_heartbeat` in `src/clearing/src/api/admin/api.rs`), resending only plans that hold a reservation and no receipt, with an exponential backoff and a cap (`retry_decision` in `src/clearing/src/types/plans.rs`). A plan past the cap is listed by `list_stalled_withdrawals` for an operator. Each resend calls the same body as the endpoint (`withdraw_collateral_for`, `withdraw_fund_inner`), so it takes the same guards. A timer carries only the plan's key and checks, when it fires, that the plan still awaits its transfer (`pending_resend`, `resend_fund_withdrawal`): a call in between may have paid it or restarted it. A plan pins the `Asset` it pays out in when it reserves or deducts the amount, so a resend reaches the ledger that can deduplicate the first attempt whatever the asset's configuration says by then, and the checks that admit a new reservation (asset listed, domain allowed) are skipped for a plan that already holds one. Space the timers by `RESUME_STAGGER_STEP`. Settlement, withdrawals, fund withdrawals, domain migration and reassignment use the same `PlanStatus` (`src/clearing/src/types/plans.rs:21`). Flows: [`docs/architecture/flows.md`](../architecture/flows.md).
+
+### One call per key across awaits
+
+A durable plan makes a retry safe, but not two calls running at once: a second call that arrives while the first is suspended at its ledger transfer reads state the first is about to change, or drives the same plan twice. Every endpoint that moves custody takes an `OperationGuard` (`src/clearing/src/utils/operation_guard.rs`) before its first await and holds it until it returns; a second call on the same key gets an `OperationInProgress` error variant. Deposits and withdrawals key on `(user, asset)` (`OperationKey::UserAsset`), fund withdrawals and their cancellation on the request id (`OperationKey::FundWithdrawal`). The taken keys are volatile (`IN_FLIGHT_OPERATIONS` in `memory.rs`): an upgrade drops the suspended calls and their guards together.
 
 ### Inter-canister calls
 
@@ -62,7 +70,7 @@ Use `Call::bounded_wait(canister, "method").with_args(...)`, map transport and d
 
 Anything that re-keys a user's state (today account reassignment, `src/clearing/src/account/reassignment.rs`) survives two hazards that durable plans alone do not cover:
 
-- **In-flight user calls.** A call that passed its guard and is suspended at an await resumes after the re-key and would recreate state under the old principal. Every post-await mutation is guarded by a `ReassignmentGuard`: acquire it before the first await, revalidate it right before the mutation (`ReassignmentGuard::acquire`, `src/clearing/src/account/reassignment.rs:87`; `revalidate`, `:102`; in use at `src/clearing/src/api/trade/api.rs:181` and `:187`). It rejects a principal locked by a pending move, and one whose generation changed while the call was suspended.
+- **In-flight user calls.** A call that passed its guard and is suspended at an await resumes after the re-key and would recreate state under the old principal. Every post-await mutation is guarded by a `ReassignmentGuard`: acquire it before the first await, revalidate it right before the mutation (`ReassignmentGuard::acquire`, `src/clearing/src/account/reassignment.rs:87`; `revalidate`, `:102`; in use at `src/clearing/src/api/trade/api.rs:182` and `:188`). It rejects a principal locked by a pending move, and one whose generation changed while the call was suspended.
 - **On-ledger custody.** Internal balances are only half the account: collateral lives in a subaccount derived from the principal, so a re-key that does not drain it strands the funds. Re-key first, synchronously, in the same message prefix as the validation, then sweep each asset by re-reading the ledger balance and moving `balance - fee`. Deriving the amount from the ledger, never from internal accounting, is what makes a retry idempotent.
 
 ## Assets and networks
@@ -85,7 +93,6 @@ Do not copy these; fix one only in its own PR.
 - **God type file.** `src/shared/src/types/series.rs` (about 975 lines before its tests) holds the `Series` type, ids, params, results, errors, pagination and filters. New series-related types get their own module under `src/shared/src/types/`.
 - **Guards copied per canister.** `caller_is_not_anonymous` and `caller_is_controller` are the same code in `src/clearing/src/guards.rs:5`, `src/registry/src/guards.rs:8` and `src/minter/src/guards.rs:7`, including a hand-written "Update call error. RejectionCode..." string. `has_engine_role` and `has_engine_role_on` (`src/registry/src/guards.rs:30`, `:45`) repeat the same predicate.
 - **Registry call boilerplate.** `is_oracle_authorized` and `is_trading_authorized` (`src/clearing/src/utils/registry.rs:13`, `:48`) repeat the call-and-decode body, and `ensure_series_registered` inlines a third copy with a different error type (`src/clearing/src/utils/series.rs:81`).
-- **Hand-written `From<Result>` for every result enum** (25 of them, such as `src/clearing/src/api/trade/results.rs:15`).
-- **Panics in production paths.** `unwrap()` at `src/registry/src/api/engines.rs:107`, `src/clearing/src/api/trade/api.rs:336`, `src/clearing/src/api/admin/api.rs:207`, `src/clearing/src/api/collateral/api.rs:332`; `expect` at `src/clearing/src/types/leaderboard.rs:135`; `unreachable!()` at `src/clearing/src/payoffs/mod.rs:124`; `trap` on bad input in `canonical_id_part` (`src/registry/src/utils.rs:14`). The `expect` on `stable_save` and `stable_restore` in `pre_upgrade`/`post_upgrade` (`src/clearing/src/memory.rs:200`, `src/minter/src/lib.rs:30`) is the one accepted case: trapping there is the intended rollback.
+- **Panics in production paths.** `unwrap()` at `src/registry/src/api/engines.rs:107`, `src/clearing/src/api/admin/api.rs:210`, `src/clearing/src/api/collateral/api.rs:332`; `expect` at `src/clearing/src/types/leaderboard.rs:135`; `unreachable!()` at `src/clearing/src/payoffs/mod.rs:124`; `trap` on bad input in `canonical_id_part` (`src/registry/src/utils.rs:14`). The `expect` on `stable_save` and `stable_restore` in `pre_upgrade`/`post_upgrade` (`src/clearing/src/memory.rs:200`, `src/minter/src/lib.rs:30`) is the one accepted case: trapping there is the intended rollback.
 - **Dead code kept alive** with `#[expect(dead_code)]`: `get_internal_ledger_id` (which also panics, `src/clearing/src/utils/vusd.rs:20`), `src/clearing/src/types/account.rs:39`, `src/clearing/src/assets/evm/client.rs:50` and `:128`.
 - **Lower layers importing `api/`.** See [`structure.md`](structure.md#dependency-direction).

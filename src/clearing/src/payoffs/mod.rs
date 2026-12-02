@@ -426,6 +426,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         }
     }

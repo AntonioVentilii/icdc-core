@@ -1,6 +1,6 @@
 use candid::{CandidType, Deserialize};
 use serde::Serialize;
-use shared::types::{BalanceDomain, OutcomeId, Price, SeriesId};
+use shared::types::{BalanceDomain, DecimalValue, OutcomeId, Price, SeriesId};
 
 use crate::types::user::User;
 
@@ -62,4 +62,30 @@ pub struct LimitOrder {
     pub blocked_margin_usd: u128,
     /// The balance domain this order belongs to.
     pub balance_domain: BalanceDomain,
+    /// `Some(true)` when the order opened exposure on placement and passed the
+    /// series' trading rules for its whole quantity. Otherwise (no rules, or it
+    /// only reduced the maker's position then, or it was placed before the field
+    /// existed) each fill is checked against the rules and the maker's position
+    /// at fill time.
+    pub vetted_by_rules: Option<bool>,
+}
+
+/// Why an order broke the series' trading rules (see
+/// [`TradingRules`](shared::types::TradingRules)).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TradingRuleViolation {
+    /// The order's size is outside `[min, max]` or off the step.
+    OrderSizeOutOfBounds {
+        /// The smallest size allowed.
+        min: u128,
+        /// The largest size allowed.
+        max: u128,
+        /// The increment sizes come in.
+        step: u128,
+    },
+    /// The share cost is below the floor.
+    ShareCostBelowFloor {
+        /// The lowest share cost allowed.
+        min_share_cost: DecimalValue,
+    },
 }

@@ -11,20 +11,24 @@ use shared::types::{BalanceDomain, CollateralAssetInfo, DomainPolicy, Series, Se
 use crate::{
     api::{
         account::{
-            params::{AggregateLeanParams, GetAccountStateParams, GetPositionParams},
-            results::{AggregateLean, GetAccountStateResult},
+            params::{
+                AggregateLeanParams, AggregateTotalEquityParams, GetAccountStateParams,
+                GetPositionParams,
+            },
+            results::{AggregateLean, GetAccountStateResult, PrincipalEquity},
         },
         admin::{
             params::{
-                CancelFundWithdrawalParams, ReassignAccountParams, RefreshIcrcAssetMetadataParams,
-                RegisterIcrcAssetParams, UpdateAssetMetricsParams, UpdateAssetPriceParams,
-                UpdateCollateralAllowedDomainsParams, UpdateCollateralAssetParams,
-                UpdateDomainPolicyParams, WithdrawFundParams,
+                AdminCancelLimitOrdersParams, CancelFundWithdrawalParams, ReassignAccountParams,
+                RefreshIcrcAssetMetadataParams, RegisterIcrcAssetParams, UpdateAssetMetricsParams,
+                UpdateAssetPriceParams, UpdateCollateralAllowedDomainsParams,
+                UpdateCollateralAssetParams, UpdateDomainPolicyParams, WithdrawFundParams,
             },
             results::{
-                CancelFundWithdrawalResult, GetFundsResult, ReassignAccountResult,
-                RefreshIcrcAssetMetadataResult, RegisterIcrcAssetResult, UpdateAssetPriceResult,
-                UpdateCollateralAllowedDomainsResult, WithdrawFundResult,
+                AdminCancelLimitOrdersResult, CancelFundWithdrawalResult, GetFundsResult,
+                ReassignAccountResult, RefreshIcrcAssetMetadataResult, RegisterIcrcAssetResult,
+                StalledWithdrawals, UpdateAssetPriceResult, UpdateCollateralAllowedDomainsResult,
+                WithdrawFundResult,
             },
         },
         collateral::{
@@ -90,6 +94,7 @@ fn init(config: Config) {
         *c.borrow_mut() = config;
     });
     api::settlement::api::start_settlement_heartbeat();
+    api::admin::api::start_withdrawal_heartbeat();
 }
 
 #[pre_upgrade]
@@ -107,6 +112,10 @@ fn post_upgrade() {
     // Interval timers also do not survive an upgrade, so re-arm the heartbeat
     // that recovers any settlement whose self-resumption chain later breaks.
     api::settlement::api::start_settlement_heartbeat();
+    // The same holds for withdrawals whose transfer was in flight: resend them
+    // now, and keep sweeping for the ones that fail again.
+    api::admin::api::resume_due_withdrawals();
+    api::admin::api::start_withdrawal_heartbeat();
 }
 
 export_candid!();

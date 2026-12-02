@@ -614,6 +614,10 @@ mod tests {
                     receipt: None,
                     reserved_amount: None,
                     reserved_cash_usd: None,
+                    uncertain_attempts: Some(0),
+                    reserved_domain: None,
+                    transfer_retry: None,
+                    asset: None,
                 },
             );
         });
@@ -856,6 +860,7 @@ mod tests {
                     price: Price::new(500_000, 6),
                     blocked_margin_usd: 500_000,
                     balance_domain: BalanceDomain::Settlement,
+                    vetted_by_rules: None,
                 },
             );
         });

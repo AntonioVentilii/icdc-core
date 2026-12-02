@@ -14,8 +14,8 @@ use shared::{
             PaginationParams, Series, SeriesError, SeriesPage, SeriesStatus,
             UpdateSeriesMetadataParams, UpdateSeriesResult,
         },
-        BalanceDomain, EngineRole, NonMonetaryUnit, PayoffType, PayoutUnit, SeriesId,
-        SeriesIdParams, TradingAccess,
+        BalanceDomain, EngineId, EngineRole, NonMonetaryUnit, PayoffType, PayoutUnit, SeriesId,
+        SeriesIdParams, TradingAccess, TradingRules,
     },
 };
 
@@ -40,6 +40,18 @@ fn is_all_restricted(trading_access: &[TradingAccess]) -> bool {
         && trading_access
             .iter()
             .all(|ta| matches!(ta, TradingAccess::Restricted { .. }))
+}
+
+/// The trading rules a new series of `engine_id` is listed with: the engine's
+/// current ones, or none for a series without an engine.
+fn engine_trading_rules(engine_id: Option<&EngineId>) -> Option<TradingRules> {
+    let engine_id = engine_id?;
+    ENGINE_STORE.with(|store| {
+        store
+            .borrow()
+            .get(engine_id)
+            .and_then(|engine| engine.trading_rules.clone())
+    })
 }
 
 /// Adds a new derivative series to the registry.
@@ -246,6 +258,7 @@ fn add_series_impl(
         icon_url,
         banner_url,
         trading_access,
+        trading_rules: engine_trading_rules(engine_id.as_ref()),
         engine_id,
         forked_from: None,
         locale,
@@ -430,6 +443,7 @@ fn fork_series_impl(
             icon_url: source.icon_url,
             banner_url: source.banner_url,
             trading_access: params.trading_access,
+            trading_rules: engine_trading_rules(params.engine_id.as_ref()),
             engine_id: params.engine_id,
             forked_from: Some(source.series_id),
             locale,

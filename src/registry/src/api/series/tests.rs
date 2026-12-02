@@ -6,8 +6,9 @@ use shared::{
     types::{
         engine::{Engine, EngineId},
         groups::GroupId,
-        BalanceDomain, Description, FiatUnit, Group, NonMonetaryUnit, PayoffType, PayoutUnit,
-        Price, Resolution, SocialLimits, SocialReward, TradingAccess,
+        BalanceDomain, DecimalValue, Description, FiatUnit, Group, NonMonetaryUnit, OrderSizeRule,
+        PayoffType, PayoutUnit, Price, Resolution, SocialLimits, SocialReward, TradingAccess,
+        TradingRules,
     },
 };
 
@@ -940,6 +941,7 @@ fn engine_admin_can_update_metadata() {
         allowed_roles: BTreeSet::new(),
         role_grants: Vec::new(),
         social_limits: None,
+        trading_rules: None,
         created_at_ns: 0,
         updated_at_ns: 0,
         updated_by: creator,
@@ -1366,4 +1368,105 @@ fn fork_inherits_start_ns() {
         .with(|s| s.borrow().get(&fork_id).cloned())
         .expect("fork stored");
     assert_eq!(forked.start_ns, Some(1_000));
+}
+
+fn engine_with_rules(eid: &EngineId, creator: Principal, rules: Option<TradingRules>) {
+    let engine = Engine {
+        engine_id: eid.clone(),
+        name: "Rules Engine".to_owned(),
+        description: None,
+        icon_url: None,
+        creator,
+        admins: BTreeSet::new(),
+        allowed_roles: BTreeSet::new(),
+        role_grants: Vec::new(),
+        social_limits: None,
+        trading_rules: rules,
+        created_at_ns: 0,
+        updated_at_ns: 0,
+        updated_by: creator,
+    };
+    ENGINE_STORE.with(|s| s.borrow_mut().insert(eid.clone(), engine));
+}
+
+#[test]
+fn a_new_series_is_listed_with_its_engines_trading_rules() {
+    cleanup();
+    ENGINE_STORE.with(|s| s.borrow_mut().clear());
+    let creator = test_principal(1);
+    let with_rules = EngineId::from("eng_rules".to_owned());
+    let without_rules = EngineId::from("eng_plain".to_owned());
+    let rules = TradingRules {
+        order_size: Some(OrderSizeRule {
+            min: 10,
+            max: 200,
+            step: 10,
+        }),
+        min_share_cost: Some(DecimalValue::new(5, 2)),
+    };
+    engine_with_rules(&with_rules, creator, Some(rules.clone()));
+    engine_with_rules(&without_rules, creator, None);
+
+    let ruled = add_as_creator(
+        AddSeriesParams {
+            engine_id: Some(with_rules.clone()),
+            ..base_params()
+        },
+        creator,
+        0,
+    )
+    .expect_ok();
+    let plain = add_as_creator(
+        AddSeriesParams {
+            underlying: "ETH".to_owned(),
+            engine_id: Some(without_rules),
+            ..base_params()
+        },
+        creator,
+        0,
+    )
+    .expect_ok();
+    let no_engine = add_as_creator(
+        AddSeriesParams {
+            underlying: "BTC".to_owned(),
+            ..base_params()
+        },
+        creator,
+        0,
+    )
+    .expect_ok();
+    let fork = fork_as_creator(
+        ForkSeriesParams {
+            source_series_id: plain.clone(),
+            title: None,
+            description: None,
+            resolution: None,
+            trading_access: vec![],
+            engine_id: Some(with_rules),
+            locale: None,
+        },
+        creator,
+        0,
+    )
+    .expect_ok();
+
+    assert_eq!(fetch(&ruled).trading_rules, Some(rules.clone()));
+    assert_eq!(fetch(&plain).trading_rules, None);
+    assert_eq!(fetch(&no_engine).trading_rules, None);
+    assert_eq!(fetch(&fork).trading_rules, Some(rules));
+
+    ENGINE_STORE.with(|s| s.borrow_mut().clear());
+}
+
+trait ExpectOk {
+    fn expect_ok(self) -> SeriesId;
+}
+
+impl ExpectOk for AddSeriesResult {
+    fn expect_ok(self) -> SeriesId {
+        match self {
+            AddSeriesResult::Ok(id) => id,
+            AddSeriesResult::Err(e) => panic!("series creation failed: {e:?}"),
+        }
+    }
 }

@@ -26,7 +26,7 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
 
 - Start from a fixture in `src/clearing/tests/it/utils/test_environment.rs`: `TestSetup::default()` (no collateral ledgers), `TestSetup::with_icp()`, `TestSetup::with_all_ledgers()`. Users come from `test_user(id)`.
 - Call canisters through `PicCanisterTrait` (`update`, `query`, `src/clearing/tests/it/utils/pic_canister.rs:54`) and set up markets and collateral through `TradeHelperTrait` (`src/clearing/tests/it/utils/trade_helper.rs:55`).
-- Assert with `src/clearing/tests/it/utils/assertions.rs` (`assert_ok_value`, `assert_unauthorized`, `assert_err_msg`, `assert_decimal_eq`); take principals and asset IDs from `utils/constants.rs` and `utils/mock.rs`.
+- Assert with `src/clearing/tests/it/utils/assertions.rs` (`assert_ok_value`, `assert_unauthorized`, `assert_err_msg`, `assert_decimal_eq`) and read balances with `utils/balances.rs` (`settlement_equity`, `settlement_balance`, `ledger_balance`); take principals, asset IDs and ledger fees (`ICP_FEE`) from `utils/constants.rs` and `utils/mock.rs`.
 - Cover the end-to-end flow a change touches: deposit, trade, settlement, withdrawal. Check final balances against expected values, and that a failed step changed nothing (`atomicity.rs`).
 - Significant changes to an API or to state logic need an integration test, not only unit tests. So do cross-canister changes.
 
