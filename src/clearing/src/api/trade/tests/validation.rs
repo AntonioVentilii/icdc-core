@@ -87,6 +87,7 @@ fn categorical_arbitrage_validation() {
                 price: params_yes.price,
                 blocked_margin_usd: 60_000,
                 balance_domain: BalanceDomain::Settlement,
+                vetted_by_rules: None,
             },
         );
     });

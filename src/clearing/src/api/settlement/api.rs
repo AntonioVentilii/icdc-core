@@ -1578,6 +1578,7 @@ mod tests {
                         price: Price::new(50, 0),
                         blocked_margin_usd: *blocked,
                         balance_domain: BalanceDomain::Settlement,
+                        vetted_by_rules: None,
                     },
                 );
             }

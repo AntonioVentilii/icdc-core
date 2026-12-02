@@ -4,7 +4,11 @@ use shared::types::{DecimalValue, SeriesId};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
-    types::{errors::CommonError, trade::OrderId, user::User},
+    types::{
+        errors::CommonError,
+        trade::{OrderId, TradingRuleViolation},
+        user::User,
+    },
 };
 
 /// Errors occurring during trade submission or matching.
@@ -118,6 +122,19 @@ pub enum TradeError {
         /// The lowest share cost allowed, as a fraction of one payout unit.
         min_share_cost: DecimalValue,
     },
+}
+
+impl From<TradingRuleViolation> for TradeError {
+    fn from(violation: TradingRuleViolation) -> Self {
+        match violation {
+            TradingRuleViolation::OrderSizeOutOfBounds { min, max, step } => {
+                Self::OrderSizeOutOfBounds { min, max, step }
+            }
+            TradingRuleViolation::ShareCostBelowFloor { min_share_cost } => {
+                Self::ShareCostBelowFloor { min_share_cost }
+            }
+        }
+    }
 }
 
 impl From<ReassignmentConflict> for TradeError {

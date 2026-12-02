@@ -590,6 +590,12 @@ type LimitOrder = record {
 	blocked_margin_usd : nat;
 	series_id : text;
 	side : Side;
+	// `Some(true)` when the order opened exposure on placement and passed the
+	// series' trading rules for its whole quantity. Otherwise (no rules, or it
+	// only reduced the maker's position then, or it was placed before the field
+	// existed) each fill is checked against the rules and the maker's position
+	// at fill time.
+	vetted_by_rules : opt bool;
 	order_id : text;
 	// Limit price in the precision defined by the associated series (`series.price_precision`).
 	price : Price;

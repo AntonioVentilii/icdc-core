@@ -86,7 +86,7 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
 
         reassignment.revalidate()?;
 
-        check_trading_rules(
+        let vetted_by_rules = check_trading_rules(
             &series,
             caller,
             params.outcome_id.as_ref(),
@@ -150,6 +150,7 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
                         price,
                         blocked_margin_usd: required_margin_usd,
                         balance_domain: domain,
+                        vetted_by_rules: Some(vetted_by_rules),
                     },
                 );
             });
@@ -268,6 +269,20 @@ pub(crate) fn submit_market_order_impl(
         fill_qty,
         &order.price,
     )?;
+    // An order admitted without the rules (it only reduced the maker's position
+    // then) may open exposure now that the position has moved: check this fill
+    // against the maker's current position, leaving the order as it is if it
+    // breaks them.
+    if order.vetted_by_rules != Some(true) {
+        check_trading_rules(
+            series,
+            order.creator,
+            order.outcome_id.as_ref(),
+            order.side,
+            fill_qty,
+            &order.price,
+        )?;
+    }
 
     // Remaining blocked margin is recomputed with the same formula used when the limit
     // order was placed, so `blocked - remaining` releases exactly the filled share and
@@ -1279,6 +1294,7 @@ mod tests {
             price: Price::new(60_000_000, 6),
             blocked_margin_usd: 60_000_000,
             balance_domain: BalanceDomain::Settlement,
+            vetted_by_rules: None,
         }
     }
 

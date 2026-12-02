@@ -79,6 +79,7 @@ fn place_resting_order(
                 price: order_price(),
                 blocked_margin_usd,
                 balance_domain: BalanceDomain::Settlement,
+                vetted_by_rules: None,
             },
         );
     });

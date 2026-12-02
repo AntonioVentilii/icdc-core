@@ -7,7 +7,7 @@ use clearing::{
     },
     types::{
         margin::Position,
-        trade::{OrderId, Side, TradeId},
+        trade::{LimitOrder, OrderId, Side, TradeId},
         user::User,
     },
 };
@@ -173,8 +173,35 @@ fn engine_trading_rules_are_set_by_admins_and_validated() {
     assert_eq!(engine.unwrap().trading_rules, Some(eng_0_rules()));
 }
 
-#[test]
-fn opening_orders_on_an_engine_series_follow_its_rules() {
+fn matched_trade(
+    env: &TestSetup,
+    trade_id: &str,
+    series_id: &SeriesId,
+    buyer: Principal,
+    seller: Principal,
+    qty: i128,
+) -> SubmitMatchedTradeResult {
+    env.clearing
+        .update(
+            env.controller,
+            "submit_matched_trade",
+            (SubmitMatchedTradeParams {
+                trade_id: TradeId::from(trade_id.to_owned()),
+                series_id: series_id.clone(),
+                outcome_id: None,
+                buyer: User(buyer),
+                seller: User(seller),
+                qty,
+                price: Price::new(500_000, 6),
+                buyer_unblock_amount: None,
+                seller_unblock_amount: None,
+            },),
+        )
+        .unwrap()
+}
+
+/// A funded maker and taker, and a series of an engine with the `eng_0` rules.
+fn ruled_market() -> (TestSetup, Principal, Principal, SeriesId) {
     let env = TestSetup::with_icp();
     let maker = test_user(54);
     let taker = test_user(55);
@@ -194,6 +221,12 @@ fn opening_orders_on_an_engine_series_follow_its_rules() {
         EngineResult::Ok
     ));
     let series_id = add_engine_series(&env, &engine_id);
+    (env, maker, taker, series_id)
+}
+
+#[test]
+fn opening_orders_on_an_engine_series_follow_its_rules() {
+    let (env, maker, taker, series_id) = ruled_market();
 
     let limit = |order_id: &str, qty: i128, price: u128| {
         env.submit_limit_order(maker, order_id, series_id.clone(), Side::Buy, qty, price)
@@ -226,50 +259,74 @@ fn opening_orders_on_an_engine_series_follow_its_rules() {
     ));
     assert_eq!(net_qty(&env, maker), 20);
     assert_eq!(net_qty(&env, taker), -20);
+}
+
+#[test]
+fn matched_trades_check_only_the_sides_that_open_exposure() {
+    let (env, maker, taker, series_id) = ruled_market();
+    assert!(matches!(
+        matched_trade(&env, "open", &series_id, maker, taker, 20),
+        SubmitMatchedTradeResult::Ok(_)
+    ));
 
     // Closing part of a position opens nothing, so its size is not checked: the
     // maker sells 4 of its 20 shares back to the taker, who buys back 4 of its
     // short.
-    let close: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from("partial_close".to_owned()),
-                series_id: series_id.clone(),
-                outcome_id: None,
-                buyer: User(taker),
-                seller: User(maker),
-                qty: 4,
-                price: Price::new(500_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap();
-    assert!(matches!(close, SubmitMatchedTradeResult::Ok(_)));
+    assert!(matches!(
+        matched_trade(&env, "partial_close", &series_id, taker, maker, 4),
+        SubmitMatchedTradeResult::Ok(_)
+    ));
     assert_eq!(net_qty(&env, maker), 16);
 
     // A matched trade that adds to both positions is checked on both sides.
-    let add: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from("small_add".to_owned()),
-                series_id,
-                outcome_id: None,
-                buyer: User(maker),
-                seller: User(taker),
-                qty: 4,
-                price: Price::new(500_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap();
-    assert!(is_size_refusal(&add));
+    assert!(is_size_refusal(&matched_trade(
+        &env,
+        "small_add",
+        &series_id,
+        maker,
+        taker,
+        4
+    )));
     assert_eq!(net_qty(&env, maker), 16);
+}
+
+#[test]
+fn a_resting_order_admitted_as_a_close_is_checked_when_it_would_open() {
+    let (env, maker, taker, series_id) = ruled_market();
+    assert!(matches!(
+        matched_trade(&env, "open", &series_id, maker, taker, 20),
+        SubmitMatchedTradeResult::Ok(_)
+    ));
+
+    // An exit order passes unchecked while it only reduces the maker's long:
+    // selling at 0.97 costs the seller 0.03 a share, under the floor.
+    assert!(matches!(
+        env.submit_limit_order(maker, "exit", series_id.clone(), Side::Sell, 20, 970_000),
+        SubmitMatchedTradeResult::Ok(_)
+    ));
+    // The maker closes the long elsewhere, so a fill of the resting exit order
+    // would now open a short at that share cost.
+    assert!(matches!(
+        matched_trade(&env, "close_elsewhere", &series_id, taker, maker, 20),
+        SubmitMatchedTradeResult::Ok(_)
+    ));
+    assert_eq!(net_qty(&env, maker), 0);
+    assert_eq!(net_qty(&env, taker), 0);
+
+    // The taker's side passes (10 shares at 0.97 commit 9.70, a call of 10);
+    // the maker's does not, and the order stays on the book untouched.
+    assert!(is_floor_refusal(&market_order(
+        &env,
+        taker,
+        "exit_fill",
+        "exit",
+        Some(10)
+    )));
+    let orders: Vec<LimitOrder> = env.clearing.query(maker, "get_orders", ()).unwrap();
+    let exit = orders
+        .iter()
+        .find(|order| order.order_id == OrderId::from("exit".to_owned()))
+        .expect("the exit order is still resting");
+    assert_eq!(exit.qty, 20);
+    assert_eq!(net_qty(&env, maker), 0);
 }

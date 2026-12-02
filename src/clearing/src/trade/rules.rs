@@ -2,19 +2,28 @@
 //! [`TradingRules`]): checked on every order path, after the series and the
 //! caller's access are known and before any margin is reserved.
 
+use core::cmp::Ordering;
+
 use shared::types::{DecimalValue, OutcomeId, PayoffType, Price, Series, TradingRules};
 
 use crate::{
-    api::trade::errors::TradeError,
     memory::POSITIONS,
-    types::{trade::Side, user::User},
+    types::{
+        trade::{Side, TradingRuleViolation},
+        user::User,
+    },
 };
 
 /// Checks `user`'s order of `qty` shares on `side` at `price` against the
 /// series' trading rules, reading the user's current position from state.
 ///
+/// Returns whether the rules were applied: `true` when the order opens exposure
+/// on a series whose rules cover it and passed them, `false` when no rule
+/// applied (no rules, a payoff they do not cover, or an order that only reduces
+/// the position).
+///
 /// # Errors
-/// [`TradeError::ShareCostBelowFloor`] or [`TradeError::OrderSizeOutOfBounds`].
+/// The [`TradingRuleViolation`] the order commits.
 pub(crate) fn check_trading_rules(
     series: &Series,
     user: User,
@@ -22,9 +31,9 @@ pub(crate) fn check_trading_rules(
     side: Side,
     qty: i128,
     price: &Price,
-) -> Result<(), TradeError> {
+) -> Result<bool, TradingRuleViolation> {
     let Some(rules) = &series.trading_rules else {
-        return Ok(());
+        return Ok(false);
     };
     let net_qty = POSITIONS.with(|positions| {
         positions
@@ -35,7 +44,7 @@ pub(crate) fn check_trading_rules(
     check_order_against_rules(rules, &series.payoff_type, side, qty, price, net_qty)
 }
 
-/// Pure core of [`check_trading_rules`].
+/// Pure core of [`check_trading_rules`], with the same return value.
 ///
 /// An order that only reduces the position the caller already holds (opposite
 /// side, no larger than it) opens nothing and passes. So does any order on a
@@ -43,10 +52,10 @@ pub(crate) fn check_trading_rules(
 /// unit of the payout.
 ///
 /// # Errors
-/// [`TradeError::ShareCostBelowFloor`] when a share costs less than the floor;
-/// [`TradeError::OrderSizeOutOfBounds`] when the order's size, its notional
-/// rounded up to the next whole step, is outside `[min, max]` or more than one
-/// share above the notional.
+/// [`TradingRuleViolation::ShareCostBelowFloor`] when a share costs less than
+/// the floor; [`TradingRuleViolation::OrderSizeOutOfBounds`] when the order's
+/// size, its notional rounded up to the next whole step, is outside
+/// `[min, max]` or more than one share above the notional.
 pub(crate) fn check_order_against_rules(
     rules: &TradingRules,
     payoff_type: &PayoffType,
@@ -54,16 +63,16 @@ pub(crate) fn check_order_against_rules(
     qty: i128,
     price: &Price,
     net_qty: i128,
-) -> Result<(), TradeError> {
+) -> Result<bool, TradingRuleViolation> {
     if !matches!(payoff_type, PayoffType::Binary | PayoffType::Categorical) {
-        return Ok(());
+        return Ok(false);
     }
     let reduces = match side {
         Side::Buy => net_qty < 0 && qty <= -net_qty,
         Side::Sell => net_qty > 0 && qty <= net_qty,
     };
     if reduces {
-        return Ok(());
+        return Ok(false);
     }
 
     // One payout unit is `10^decimals` in the price's own fixed point.
@@ -75,7 +84,7 @@ pub(crate) fn check_order_against_rules(
 
     if let Some(floor) = &rules.min_share_cost {
         if !share_cost.is_some_and(|cost| at_least(cost, price.decimals(), floor)) {
-            return Err(TradeError::ShareCostBelowFloor {
+            return Err(TradingRuleViolation::ShareCostBelowFloor {
                 min_share_cost: floor.clone(),
             });
         }
@@ -96,7 +105,7 @@ pub(crate) fn check_order_against_rules(
             Some(rounded - notional < share_cost && min <= rounded && rounded <= max)
         })();
         if within != Some(true) {
-            return Err(TradeError::OrderSizeOutOfBounds {
+            return Err(TradingRuleViolation::OrderSizeOutOfBounds {
                 min: size.min,
                 max: size.max,
                 step: size.step,
@@ -104,23 +113,26 @@ pub(crate) fn check_order_against_rules(
         }
     }
 
-    Ok(())
+    Ok(true)
 }
 
 /// Whether `cost`, a fraction of one payout unit with `decimals` decimals, is at
-/// least `floor`. Compared at a common scale, so neither side is rounded.
+/// least `floor`. The side with fewer decimals is scaled up to the other's, so
+/// neither is rounded; when that scaling overflows, the scaled side exceeds
+/// anything the other can hold, which settles the comparison exactly.
 fn at_least(cost: u128, decimals: u8, floor: &DecimalValue) -> bool {
-    let scaled_cost = 10_u128
-        .checked_pow(u32::from(floor.decimals))
-        .and_then(|scale| cost.checked_mul(scale));
-    let scaled_floor = 10_u128
-        .checked_pow(u32::from(decimals))
-        .and_then(|scale| floor.value.checked_mul(scale));
-    match (scaled_cost, scaled_floor) {
-        (Some(cost), Some(floor)) => cost >= floor,
-        // A cost too large to scale is far above any floor below one unit.
-        (None, _) => true,
-        (Some(_), None) => false,
+    match decimals.cmp(&floor.decimals) {
+        Ordering::Equal => cost >= floor.value,
+        // The floor is scaled up: if that overflows, no cost reaches it.
+        Ordering::Greater => 10_u128
+            .checked_pow(u32::from(decimals - floor.decimals))
+            .and_then(|scale| floor.value.checked_mul(scale))
+            .is_some_and(|scaled_floor| cost >= scaled_floor),
+        // The cost is scaled up: if that overflows, it is above any floor.
+        Ordering::Less => 10_u128
+            .checked_pow(u32::from(floor.decimals - decimals))
+            .and_then(|scale| cost.checked_mul(scale))
+            .is_none_or(|scaled_cost| scaled_cost >= floor.value),
     }
 }
 
@@ -128,8 +140,8 @@ fn at_least(cost: u128, decimals: u8, floor: &DecimalValue) -> bool {
 mod tests {
     use shared::types::{DecimalValue, OrderSizeRule, PayoffType, Price, TradingRules};
 
-    use super::check_order_against_rules;
-    use crate::{api::trade::errors::TradeError, types::trade::Side};
+    use super::{at_least, check_order_against_rules};
+    use crate::types::trade::{Side, TradingRuleViolation};
 
     /// The values engine `eng_0` sets: sizes 10 to 200 in steps of 10, floor 0.05.
     fn eng_0_rules() -> TradingRules {
@@ -162,14 +174,19 @@ mod tests {
         Price::new(value, 4)
     }
 
-    fn check(rules: &TradingRules, side: Side, qty: i128, price: &Price) -> Result<(), TradeError> {
+    fn check(
+        rules: &TradingRules,
+        side: Side,
+        qty: i128,
+        price: &Price,
+    ) -> Result<bool, TradingRuleViolation> {
         check_order_against_rules(rules, &PayoffType::Binary, side, qty, price, 0)
     }
 
-    fn is_size_error(result: &Result<(), TradeError>) -> bool {
+    fn is_size_error(result: &Result<bool, TradingRuleViolation>) -> bool {
         matches!(
             result,
-            Err(TradeError::OrderSizeOutOfBounds {
+            Err(TradingRuleViolation::OrderSizeOutOfBounds {
                 min: 10,
                 max: 200,
                 step: 10
@@ -180,19 +197,19 @@ mod tests {
     #[test]
     fn sizes_on_the_steps_within_the_bounds_pass() {
         // 20 shares at 0.50 commit 10; 400 at 0.50 commit 200.
-        assert!(check(&size_only(), Side::Buy, 20, &bps(5_000)).is_ok());
-        assert!(check(&size_only(), Side::Buy, 400, &bps(5_000)).is_ok());
+        assert_eq!(check(&size_only(), Side::Buy, 20, &bps(5_000)), Ok(true));
+        assert_eq!(check(&size_only(), Side::Buy, 400, &bps(5_000)), Ok(true));
         // A sell commits the complement: 25 shares at 0.60 commit 25 * 0.40 = 10.
-        assert!(check(&size_only(), Side::Sell, 25, &bps(6_000)).is_ok());
+        assert_eq!(check(&size_only(), Side::Sell, 25, &bps(6_000)), Ok(true));
     }
 
     #[test]
     fn a_size_rounded_down_to_whole_shares_passes() {
         // 30 shares at 0.33 commit 9.90: the call of 10 sized down to whole
         // shares, less than one share (0.33) short of it.
-        assert!(check(&size_only(), Side::Buy, 30, &bps(3_300)).is_ok());
+        assert_eq!(check(&size_only(), Side::Buy, 30, &bps(3_300)), Ok(true));
         // 606 shares at 0.33 commit 199.98, a call of 200.
-        assert!(check(&size_only(), Side::Buy, 606, &bps(3_300)).is_ok());
+        assert_eq!(check(&size_only(), Side::Buy, 606, &bps(3_300)), Ok(true));
     }
 
     #[test]
@@ -237,10 +254,10 @@ mod tests {
 
     #[test]
     fn a_share_cost_under_the_floor_is_refused_on_either_side() {
-        let below = |result: Result<(), TradeError>| {
+        let below = |result: Result<bool, TradingRuleViolation>| {
             matches!(
                 result,
-                Err(TradeError::ShareCostBelowFloor { min_share_cost })
+                Err(TradingRuleViolation::ShareCostBelowFloor { min_share_cost })
                     if min_share_cost == DecimalValue::new(5, 2)
             )
         };
@@ -251,10 +268,27 @@ mod tests {
 
     #[test]
     fn a_share_cost_at_or_above_the_floor_passes() {
-        assert!(check(&floor_only(), Side::Buy, 100, &bps(500)).is_ok());
-        assert!(check(&floor_only(), Side::Sell, 100, &bps(9_500)).is_ok());
+        assert_eq!(check(&floor_only(), Side::Buy, 100, &bps(500)), Ok(true));
+        assert_eq!(check(&floor_only(), Side::Sell, 100, &bps(9_500)), Ok(true));
         // A price with fewer decimals than the floor is compared exactly.
-        assert!(check(&floor_only(), Side::Buy, 100, &Price::new(1, 1)).is_ok());
+        assert_eq!(
+            check(&floor_only(), Side::Buy, 100, &Price::new(1, 1)),
+            Ok(true)
+        );
+    }
+
+    #[test]
+    fn the_floor_compares_exactly_across_decimals_without_overflow() {
+        let floor = DecimalValue::new(5, 2);
+        // 0.01 at 39 decimals: scaling the cost up to the floor's 2 decimals
+        // is not needed, the floor is scaled to 39 decimals instead.
+        assert!(!at_least(10_u128.pow(37), 39, &floor));
+        assert!(at_least(5 * 10_u128.pow(37), 39, &floor));
+        // A floor that cannot be scaled to the cost's decimals is out of reach.
+        assert!(!at_least(u128::MAX, 60, &floor));
+        // The cost is scaled up to the floor's decimals.
+        assert!(at_least(1, 1, &DecimalValue::new(5, 18)));
+        assert!(!at_least(4, 2, &floor));
     }
 
     #[test]
@@ -266,9 +300,9 @@ mod tests {
             check_order_against_rules(&rules, &PayoffType::Binary, side, qty, &bps(price), net_qty)
         };
         // Selling 7 of a 50-share long.
-        assert!(check_with(Side::Sell, 7, 9_700, 50).is_ok());
+        assert_eq!(check_with(Side::Sell, 7, 9_700, 50), Ok(false));
         // Buying back 7 of a 50-share short.
-        assert!(check_with(Side::Buy, 7, 300, -50).is_ok());
+        assert_eq!(check_with(Side::Buy, 7, 300, -50), Ok(false));
         // Selling more than the long flips the position, so it is checked.
         assert!(check_with(Side::Sell, 51, 9_700, 50).is_err());
         // Adding to a position is checked.
@@ -288,9 +322,9 @@ mod tests {
             0
         )
         .is_err());
-        assert!(
-            check_order_against_rules(&rules, &PayoffType::Call, Side::Buy, 1, &long_shot, 0)
-                .is_ok()
+        assert_eq!(
+            check_order_against_rules(&rules, &PayoffType::Call, Side::Buy, 1, &long_shot, 0),
+            Ok(false)
         );
     }
 }
