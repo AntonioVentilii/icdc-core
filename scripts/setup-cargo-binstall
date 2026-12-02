@@ -34,9 +34,14 @@ else
   exit 1
 fi
 
-./cargo-binstall -y --force cargo-binstall
-
 CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}"
+
+# Copy the downloaded binary instead of letting it reinstall itself: the
+# self-install resolves the latest release through the GitHub API, which
+# ignores the pinned version and, unauthenticated on a shared runner IP, gets
+# rate limited (403) and retries for tens of minutes.
+mkdir -p "$CARGO_HOME/bin"
+install -m 755 cargo-binstall "$CARGO_HOME/bin/cargo-binstall"
 
 if ! [[ ":$PATH:" == *":$CARGO_HOME/bin:"* ]]; then
   if [ -n "${CI:-}" ] && [ -n "${GITHUB_PATH:-}" ]; then

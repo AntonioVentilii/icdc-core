@@ -53,6 +53,7 @@ jobs:
   format:
     name: Format
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     concurrency:
       group: checks-format-${{ github.ref }}
       cancel-in-progress: false
@@ -89,6 +90,7 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     concurrency:
       group: checks-lint-${{ github.ref }}
       cancel-in-progress: false
@@ -132,6 +134,7 @@ jobs:
   did:
     name: Candid
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     concurrency:
       group: checks-did-${{ github.ref }}
       cancel-in-progress: false
@@ -149,6 +152,9 @@ jobs:
 
       - name: Install candid-extractor
         run: scripts/setup candid-extractor
+        env:
+          # cargo-binstall queries the GitHub API; unauthenticated it is rate limited per runner IP.
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Restore cargo cache
         id: cache-did
