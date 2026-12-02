@@ -25,13 +25,14 @@ pub fn caller_is_controller() -> Result<(), String> {
 
 /// Guard function to ensure the caller may read other principals' equity: a
 /// canister controller or a principal on the controller-set equity readers list.
-/// The anonymous principal never qualifies, even when listed.
+/// The anonymous principal never qualifies, even when listed or a controller.
 pub fn caller_is_equity_reader() -> Result<(), String> {
     let caller = msg_caller();
 
-    let listed = caller != Principal::anonymous()
-        && EQUITY_READERS.with(|readers| readers.borrow().contains(&caller));
-    if is_controller(&caller) || listed {
+    if caller == Principal::anonymous() {
+        return Err("Caller is not an equity reader.".to_owned());
+    }
+    if is_controller(&caller) || EQUITY_READERS.with(|readers| readers.borrow().contains(&caller)) {
         Ok(())
     } else {
         Err("Caller is not an equity reader.".to_owned())

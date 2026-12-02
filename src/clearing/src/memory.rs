@@ -108,11 +108,11 @@ thread_local! {
     /// Keys held by an [`OperationGuard`](crate::utils::operation_guard::OperationGuard)
     /// of a call still in flight. **Not** persisted: an upgrade discards every
     /// suspended call, and the guards they held with them.
+    pub(crate) static IN_FLIGHT_OPERATIONS: RefCell<BTreeSet<OperationKey>> = const { RefCell::new(BTreeSet::new()) };
     /// Principals allowed to read other principals' equity through
     /// [`aggregate_total_equity`](crate::api::account::aggregate_total_equity),
-    /// set by a controller.
+    /// set by a controller. Persisted with the rest of the state.
     pub static EQUITY_READERS: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
-    pub(crate) static IN_FLIGHT_OPERATIONS: RefCell<BTreeSet<OperationKey>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Returns the cached transfer fee for `asset_id`, if one has been recorded.
