@@ -108,7 +108,7 @@ thread_local! {
     /// Keys held by an [`OperationGuard`](crate::utils::operation_guard::OperationGuard)
     /// of a call still in flight. **Not** persisted: an upgrade discards every
     /// suspended call, and the guards they held with them.
-    pub static IN_FLIGHT_OPERATIONS: RefCell<BTreeSet<OperationKey>> = const { RefCell::new(BTreeSet::new()) };
+    pub(crate) static IN_FLIGHT_OPERATIONS: RefCell<BTreeSet<OperationKey>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Returns the cached transfer fee for `asset_id`, if one has been recorded.
