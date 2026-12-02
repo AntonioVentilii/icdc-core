@@ -7,6 +7,8 @@ pub const VUSD_ASSET_ID: &str = "vUSD";
 
 /// Principal ID of the ICP Ledger canister (Tests)
 pub const ICP_LEDGER: &str = "ryjl3-tyaaa-aaaaa-aaaba-cai";
+/// The transfer fee the test ICP ledger is deployed with (e8s).
+pub const ICP_FEE: u128 = 10_000;
 /// Principal ID of the ckUSDC Ledger canister (Tests)
 pub const CKUSDC_LEDGER: &str = "yfumr-cyaaa-aaaar-qaela-cai";
 /// Principal ID of the ckUSDT Ledger canister (Tests)

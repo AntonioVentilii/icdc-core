@@ -4,8 +4,8 @@ use candid::{Nat, Principal};
 use ic_cdk::api::{is_controller, msg_caller, trap};
 use ic_cdk_macros::{query, update};
 use shared::types::{
-    AllowedBalanceDomains, Asset, AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig,
-    DomainPolicy,
+    asset::errors::AssetError, AllowedBalanceDomains, Asset, AssetId, AssetMetrics, BalanceDomain,
+    CollateralAssetConfig, DomainPolicy,
 };
 
 use super::{
@@ -183,6 +183,10 @@ pub async fn withdraw_fund(params: WithdrawFundParams) -> WithdrawFundResult {
                 let handler = get_handler(&asset)
                     .map_err(|e| WithdrawFundError::TransferFailed(format!("{e:?}")))?;
 
+                plan.begin_transfer_attempt();
+                FUND_WITHDRAWAL_PLANS
+                    .with(|m| m.borrow_mut().insert(request_id.clone(), plan.clone()));
+
                 let transfer_res = handler
                     .transfer(AssetTransferParams {
                         asset: &asset,
@@ -200,11 +204,9 @@ pub async fn withdraw_fund(params: WithdrawFundParams) -> WithdrawFundResult {
                         plan.status = PlanStatus::Finalised;
                     }
                     Err(e) => {
-                        // For fund withdrawals, keep state as Executing since deducting from the
-                        // internal fund (Phase B) already succeeded. This prevents a retry from
-                        // duplicating Phase B. Because the exact identical `idempotency_ns` will be
-                        // provided on retry, the ICRC ledger handler duplicate check makes retrying
-                        // entirely safe.
+                        settle_failed_fund_withdrawal_attempt(&mut plan, &e);
+                        FUND_WITHDRAWAL_PLANS
+                            .with(|m| m.borrow_mut().insert(request_id, plan.clone()));
                         return Err(WithdrawFundError::TransferFailed(format!("{e:?}")));
                     }
                 }
@@ -222,6 +224,36 @@ pub async fn withdraw_fund(params: WithdrawFundParams) -> WithdrawFundResult {
         .await;
 
     res.into()
+}
+
+/// Books a failed fund withdrawal transfer on `plan`.
+///
+/// When the ledger refused it and no earlier attempt can have moved funds, the
+/// amount goes back to the fund and the plan restarts with a fresh idempotency
+/// key, so a retry deducts and sends again. Otherwise the outcome is unknown:
+/// the plan stays `Executing` with the fund deducted, and a retry resends the
+/// same transfer for the ledger to deduplicate.
+fn settle_failed_fund_withdrawal_attempt(plan: &mut FundWithdrawalPlan, error: &AssetError) {
+    if !plan.moved_nothing_after(error) {
+        return;
+    }
+
+    refund_fund(plan);
+    plan.restart();
+}
+
+/// Credits a deducted fund withdrawal back to the fund it came from.
+fn refund_fund(plan: &FundWithdrawalPlan) {
+    let store = match plan.fund_type {
+        FundType::Insurance => &INSURANCE_FUND,
+        FundType::Treasury => &TREASURY,
+    };
+
+    store.with(|f| {
+        let mut f = f.borrow_mut();
+        let current = f.get(&plan.asset_id).copied().unwrap_or(0);
+        f.insert(plan.asset_id.clone(), current.saturating_add(plan.amount));
+    });
 }
 
 /// Cancels a stuck fund withdrawal and refunds the internal ledger balance.
@@ -257,17 +289,7 @@ pub fn cancel_fund_withdrawal(params: CancelFundWithdrawalParams) -> CancelFundW
         return Err(CancelFundWithdrawalError::InvalidPlanStatus).into();
     }
 
-    // Refund internally
-    let store = match plan.fund_type {
-        FundType::Insurance => &INSURANCE_FUND,
-        FundType::Treasury => &TREASURY,
-    };
-
-    store.with(|f| {
-        let mut f = f.borrow_mut();
-        let current = f.get(&plan.asset_id).copied().unwrap_or(0);
-        f.insert(plan.asset_id.clone(), current + plan.amount);
-    });
+    refund_fund(&plan);
 
     Ok(()).into()
 }
@@ -682,13 +704,13 @@ pub(crate) fn deduct_fund_balance_impl(
 #[cfg(test)]
 mod tests {
     use candid::Principal;
-    use shared::types::AssetId;
+    use shared::types::{asset::errors::AssetError, AssetId};
 
     use crate::{
         api::admin::{
             api::{
                 cancel_fund_withdrawal, deduct_fund_balance_impl, ensure_fund_withdrawable,
-                ensure_retry_matches_plan,
+                ensure_retry_matches_plan, settle_failed_fund_withdrawal_attempt,
             },
             errors::{CancelFundWithdrawalError, WithdrawFundError},
             params::{CancelFundWithdrawalParams, FundType},
@@ -709,6 +731,7 @@ mod tests {
             status,
             idempotency_ns: 0_u64.into(),
             receipt: None,
+            uncertain_attempts: Some(0),
         }
     }
 
@@ -848,6 +871,88 @@ mod tests {
         TREASURY.with(|f| {
             assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 90_000);
         });
+    }
+
+    fn rejected() -> AssetError {
+        AssetError::LedgerRejected {
+            method: "icrc1_transfer".to_owned(),
+            reason: "InsufficientFunds".to_owned(),
+        }
+    }
+
+    fn call_failed() -> AssetError {
+        AssetError::CallError {
+            method: "icrc1_transfer".to_owned(),
+            code: 6,
+            message: "deadline expired".to_owned(),
+        }
+    }
+
+    fn treasury_balance(asset_id: &AssetId) -> u128 {
+        TREASURY.with(|f| f.borrow().get(asset_id).copied().unwrap_or(0))
+    }
+
+    /// A deducted plan that has just sent its first transfer.
+    fn in_flight_treasury_plan(request_id: &str) -> FundWithdrawalPlan {
+        TREASURY.with(|f| {
+            let mut f = f.borrow_mut();
+            f.clear();
+            f.insert(AssetId::from("vUSD".to_owned()), 90_000);
+        });
+        let mut stored = plan(request_id, FundType::Treasury, PlanStatus::Executing);
+        stored.begin_transfer_attempt();
+        stored
+    }
+
+    #[test]
+    fn rejected_fund_transfer_refunds_and_restarts_the_plan() {
+        let mut stored = in_flight_treasury_plan("rejected");
+        let asset_id = stored.asset_id.clone();
+
+        settle_failed_fund_withdrawal_attempt(&mut stored, &rejected());
+
+        assert_eq!(treasury_balance(&asset_id), 100_000);
+        assert_eq!(stored.status, PlanStatus::Planned);
+        assert_eq!(stored.uncertain_attempts, Some(0));
+    }
+
+    #[test]
+    fn fund_transfer_with_unknown_outcome_keeps_the_deduction() {
+        let mut stored = in_flight_treasury_plan("unknown");
+        let asset_id = stored.asset_id.clone();
+
+        settle_failed_fund_withdrawal_attempt(&mut stored, &call_failed());
+
+        assert_eq!(treasury_balance(&asset_id), 90_000);
+        assert_eq!(stored.status, PlanStatus::Executing);
+        assert_eq!(stored.uncertain_attempts, Some(1));
+    }
+
+    #[test]
+    fn rejection_after_an_unknown_attempt_keeps_the_deduction() {
+        let mut stored = in_flight_treasury_plan("after-unknown");
+        let asset_id = stored.asset_id.clone();
+        settle_failed_fund_withdrawal_attempt(&mut stored, &call_failed());
+
+        // The retry is refused, but the first attempt may still have landed.
+        stored.begin_transfer_attempt();
+        settle_failed_fund_withdrawal_attempt(&mut stored, &rejected());
+
+        assert_eq!(treasury_balance(&asset_id), 90_000);
+        assert_eq!(stored.status, PlanStatus::Executing);
+        assert_eq!(stored.uncertain_attempts, Some(1));
+    }
+
+    #[test]
+    fn plan_saved_without_attempt_history_is_never_refunded_automatically() {
+        let mut stored = in_flight_treasury_plan("legacy-history");
+        stored.uncertain_attempts = None;
+        let asset_id = stored.asset_id.clone();
+
+        settle_failed_fund_withdrawal_attempt(&mut stored, &rejected());
+
+        assert_eq!(treasury_balance(&asset_id), 90_000);
+        assert_eq!(stored.status, PlanStatus::Executing);
     }
 
     #[test]
