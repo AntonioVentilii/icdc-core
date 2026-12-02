@@ -42,7 +42,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `traits.rs`: `ClearingAccountExt` on `User` (`clearing_subaccount`, `clearing_account`).
 - `registry.rs`: `is_oracle_authorized`, `is_trading_authorized` (bounded calls to the registry).
 - `series.rs`: `ensure_series_registered` (cache or fetch a series and apply the trading-window gates), `SeriesAccess`, `assert_series_started`, `assert_series_not_expired`, `assert_series_not_settled`.
-- `system.rs`: `now_ns`, `canister_id` (both safe off-chain).
+- `system.rs`: `now_ns`, `canister_id` (both safe off-chain), `RESUME_STAGGER_STEP` (the gap between timers that re-drive several plans).
 - `operation_guard.rs`: `OperationGuard` (`acquire`, released on drop), `OperationKey`, `OperationInProgress`: serialises calls on the same key across awaits.
 - `vusd.rs`: `is_internal_ledger`, `is_internal_asset`, `get_internal_asset_id`.
 
@@ -55,11 +55,12 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `assets/asset/handler.rs`: `get_handler`, `AssetHandler` (`balance_of`, `transfer`, `transfer_from`, `get_fee`); `assets/icrc/handler.rs`: `IcrcHandler` (also `get_symbol`, `get_decimals`, `get_metadata`), `IcrcMetadata`; `assets/evm/`: `EvmHandler`, the EVM RPC client.
 - `api/trade/api.rs`: `validate_no_arbitrage`, `mint_complete_set_logic`, `redeem_complete_set_logic`, `submit_market_order_impl`.
 - `api/settlement/api.rs`: `prepare_settlement_impl`, `apply_settlement_accounting_logic`, `settle_series_inner`, `resume_pending_settlements`, `start_settlement_heartbeat`.
+- `api/admin/api.rs`: `resume_due_withdrawals`, `start_withdrawal_heartbeat` (resend withdrawal transfers that failed in transit, collateral and Treasury), `list_stalled_withdrawals`.
 
 ### Types (`types/`)
 
 - `margin.rs`: `Position`, `PositionKey`, `PositionsMap`, `AccountState` (balance getters and setters per domain, `calculate_equity_usd`, `calculate_raw_equity_i128`, `get_available_margin_usd`).
-- `plans.rs`: `PlanStatus` and the durable plans `DepositPlan`, `WithdrawalPlan`, `SettlementPlan`, `FundWithdrawalPlan`, `MigrationPlan`, `ReassignmentPlan` (each with `get_or_create`), `SettlementStatusView`. The two withdrawal plans also track their transfer attempts (`begin_transfer_attempt`, `moved_nothing_after`, `restart`).
+- `plans.rs`: `PlanStatus` and the durable plans `DepositPlan`, `WithdrawalPlan`, `SettlementPlan`, `FundWithdrawalPlan`, `MigrationPlan`, `ReassignmentPlan` (each with `get_or_create`), `SettlementStatusView`. The two withdrawal plans also track their transfer attempts (`begin_transfer_attempt`, `moved_nothing_after`, `restart`, `TransferRetry`), and `retry_decision` turns those into the automatic retry schedule (`MAX_AUTOMATIC_TRANSFER_ATTEMPTS`, `TRANSFER_RETRY_BASE_DELAY_NS`).
 - `user.rs`: `User`, `DepositId`, `WithdrawalId`, `DepositKey`, `WithdrawalKey`. `payment.rs`: `PaymentIdempotency`, `PaymentReceipt`.
 - `event.rs`: `Event`, `EventType`, `SeriesTradePoint` (`notional_usd_base`), `SeriesVolumeAggregate` (`record`).
 - `leaderboard.rs`: `LeaderboardWindow` (`period_id`, `prior_period_id`), `PnlAggregate`. `price_history.rs`: `PriceHistoryInterval` (`bucket_ns`, `bucket_start`).

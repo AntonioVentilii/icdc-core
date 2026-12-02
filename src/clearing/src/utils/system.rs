@@ -1,6 +1,13 @@
+use core::time::Duration;
+
 use candid::Principal;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
 use ic_cdk::api::{canister_self, time};
+
+/// Gap between the timers that re-drive several durable plans after an upgrade
+/// or on a heartbeat, so a burst of callbacks does not spike work and cycles.
+/// It matches the 50ms cadence of the settlement self-resumption chain.
+pub const RESUME_STAGGER_STEP: Duration = Duration::from_millis(50);
 
 /// Returns the current time in nanoseconds.
 ///
