@@ -1,5 +1,5 @@
 use core::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use candid::Principal;
 use ic_cdk::{storage, trap};
@@ -23,7 +23,7 @@ use crate::{
         trade::{LimitOrder, OrderId, TradeId, TransferId},
         user::{DepositKey, User, WithdrawalKey},
     },
-    utils::system::now_ns,
+    utils::{operation_guard::OperationKey, system::now_ns},
     PositionProof,
 };
 
@@ -105,6 +105,10 @@ thread_local! {
     /// and generations restart from zero because no suspended call survives an
     /// upgrade to revalidate against them.
     pub static REASSIGNMENT_MARKS: RefCell<BTreeMap<User, ReassignmentMark>> = const { RefCell::new(BTreeMap::new()) };
+    /// Keys held by an [`OperationGuard`](crate::utils::operation_guard::OperationGuard)
+    /// of a call still in flight. **Not** persisted: an upgrade discards every
+    /// suspended call, and the guards they held with them.
+    pub static IN_FLIGHT_OPERATIONS: RefCell<BTreeSet<OperationKey>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Returns the cached transfer fee for `asset_id`, if one has been recorded.
