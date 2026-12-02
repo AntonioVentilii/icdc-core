@@ -55,6 +55,7 @@ fn categorical_arbitrage_validation() {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
     };
 
@@ -146,6 +147,7 @@ fn binary_arbitrage_validation() {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
     };
 
@@ -188,6 +190,7 @@ fn linear_order_price_cap_validation() {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
     };
 

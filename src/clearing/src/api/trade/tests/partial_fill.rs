@@ -45,6 +45,7 @@ fn binary_series(series_id: &SeriesId) -> Series {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
     }
 }

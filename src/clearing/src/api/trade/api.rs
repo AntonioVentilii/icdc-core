@@ -32,6 +32,7 @@ use crate::{
     payoffs::{get_required_margin, scale_price, RoundingMode},
     trade::{
         orders::cancel_resting_orders,
+        rules::check_trading_rules,
         service::{execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
     },
@@ -84,6 +85,15 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
         validate_no_arbitrage(&series, &params)?;
 
         reassignment.revalidate()?;
+
+        check_trading_rules(
+            &series,
+            caller,
+            params.outcome_id.as_ref(),
+            params.side,
+            params.qty,
+            &params.price,
+        )?;
 
         let SubmitLimitOrderParams {
             order_id,
@@ -243,6 +253,21 @@ pub(crate) fn submit_market_order_impl(
 
     let fill_qty = requested_qty.map_or(order.qty, |q| q.min(order.qty));
     let remaining_qty = order.qty - fill_qty;
+
+    // The maker passed the rules when the order was placed; the taker opens on
+    // the opposite side at the maker's price.
+    let taker_side = match order.side {
+        Side::Buy => Side::Sell,
+        Side::Sell => Side::Buy,
+    };
+    check_trading_rules(
+        series,
+        taker,
+        order.outcome_id.as_ref(),
+        taker_side,
+        fill_qty,
+        &order.price,
+    )?;
 
     // Remaining blocked margin is recomputed with the same formula used when the limit
     // order was placed, so `blocked - remaining` releases exactly the filled share and
@@ -1233,6 +1258,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         }
     }
