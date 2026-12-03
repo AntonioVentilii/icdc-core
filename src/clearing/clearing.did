@@ -119,6 +119,15 @@ type AggregateSettlementAccuracyParams = record {
 	// set; how it is chosen is entirely a consumer concern.
 	series_ids : opt vec text
 };
+// Input parameters for the `aggregate_total_equity` query.
+type AggregateTotalEquityParams = record {
+	// The principals whose equity is read. Scanned in full, so capped like the
+	// other aggregates: entries past the cap are dropped and duplicates are
+	// answered once.
+	principals : vec principal;
+	// The balance domain the equity is measured in.
+	balance_domain : BalanceDomain
+};
 // Represents a supported asset in the ICDC ecosystem.
 type Asset = variant {
 	// An ERC-20 token on an EVM-compatible chain.
@@ -590,6 +599,12 @@ type LimitOrder = record {
 	blocked_margin_usd : nat;
 	series_id : text;
 	side : Side;
+	// `Some(true)` when the order opened exposure on placement and passed the
+	// series' trading rules for its whole quantity. Otherwise (no rules, or it
+	// only reduced the maker's position then, or it was placed before the field
+	// existed) each fill is checked against the rules and the maker's position
+	// at fill time.
+	vetted_by_rules : opt bool;
 	order_id : text;
 	// Limit price in the precision defined by the associated series (`series.price_precision`).
 	price : Price;
@@ -709,6 +724,20 @@ type NativeEvmAsset = record {
 	chain_id : nat64
 };
 type NonMonetaryUnit = variant { Points; Social : SocialReward };
+// Bounds on the notional of an opening order, in whole units of the series'
+// payout: the quantity times what one share costs the caller.
+//
+// Orders are sized in whole shares, so a notional rarely lands on a multiple of
+// `step` exactly. It is read as the next multiple of `step` at or above it,
+// which must fall within `[min, max]` and be less than one share away.
+type OrderSizeRule = record {
+	// The largest size, a multiple of `step` not below `min`.
+	max : nat;
+	// The smallest size, a positive multiple of `step`.
+	min : nat;
+	// The increment sizes come in; positive.
+	step : nat
+};
 // Metadata for a specific outcome in a categorical market.
 type Outcome = record {
 	// The unique identifier of the outcome.
@@ -839,6 +868,15 @@ type PriceHistoryInterval = variant {
 	Day;
 	// One candle per UTC hour.
 	Hour
+};
+// One principal's total equity in a balance domain, as returned by
+// `aggregate_total_equity`.
+type PrincipalEquity = record {
+	// The principal the equity belongs to.
+	"principal" : principal;
+	// The same `total_equity_usd` that `get_account_state` reports to the
+	// account owner for this domain; `0` for a principal with no account.
+	total_equity_usd : nat
 };
 type ReassignAccountError = variant {
 	// `old_owner` has no clearing account to reassign.
@@ -1012,6 +1050,11 @@ type Series = record {
 	// - `[Restricted { groups }]` → only group members may trade.
 	// - Multiple policies can coexist (e.g. `[Open, Restricted { groups }]`).
 	trading_access : vec TradingAccess;
+	// The engine's [`TradingRules`] when the series was created, applied by the
+	// clearing to every order that opens exposure on it. `None` for a series
+	// whose engine set none, or with no engine. Metadata for the id: it does
+	// NOT participate in `series_id` hashing.
+	trading_rules : opt TradingRules;
 	// The canonical number of decimals used for prices and strikes in this series.
 	price_precision : nat8;
 	// The domain this market belongs to (e.g. Playground, Settlement).
@@ -1342,6 +1385,13 @@ type TradeError = variant {
 		// The submitted order price, scaled to USD base units.
 		price_usd : nat
 	};
+	// The order would open exposure at a share cost (the price on a buy, its
+	// complement on a sell) below the series' floor, so a winning share would
+	// return more than the rules allow.
+	ShareCostBelowFloor : record {
+		// The lowest share cost allowed, as a fraction of one payout unit.
+		min_share_cost : DecimalValue
+	};
 	// The series is scheduled and its trading window has not opened yet, so no
 	// trades, orders, or transfers can be initiated on it.
 	//
@@ -1398,6 +1448,12 @@ type TradeError = variant {
 		// The principal whose account is being, or has just been, reassigned.
 		user : principal
 	};
+	// The order would open exposure with a size outside the series' trading
+	// rules. The size is the order's notional (quantity times what one share
+	// costs the caller) rounded up to the next whole `step`; it must lie in
+	// `[min, max]` and be less than one share above the notional. All three
+	// bounds are in whole units of the series' payout.
+	OrderSizeOutOfBounds : OrderSizeRule;
 	// The specified series was not found in the registry.
 	SeriesNotFound : text;
 	// The series has an active or finalised settlement plan, so no new
@@ -1454,6 +1510,22 @@ type TradingAccess = variant {
 		// The group IDs whose members are allowed to trade.
 		groups : vec text
 	}
+};
+// Admission rules an engine applies to the orders that open exposure on its
+// series, on top of the margin check every order passes.
+//
+// Set on the [`Engine`](crate::types::Engine) by its admins and copied into each
+// [`Series`](crate::types::Series) the engine creates, so a series keeps the
+// rules it was listed with. They apply to `Binary` and `Categorical` series,
+// where one share pays one unit of the payout; other payoffs ignore them.
+// Every rule is optional and an engine that sets none trades as before.
+type TradingRules = record {
+	// The lowest share cost an opening order may pay (the price on a buy, its
+	// complement on a sell), as a fraction of one payout unit. A floor of
+	// `0.05` caps what a winning share returns at 20 times its cost.
+	min_share_cost : opt DecimalValue;
+	// Bounds on what an opening order commits.
+	order_size : opt OrderSizeRule
 };
 // How many transfer attempts a withdrawal plan has made, and when the last
 // one started.
@@ -1685,6 +1757,22 @@ service : (Config) -> {
 	aggregate_settlement_accuracy : (AggregateSettlementAccuracyParams) -> (
 		vec SettlementAccuracyEntry
 	) query;
+	// Returns, for each supplied principal, its total equity in a balance domain:
+	// the same `total_equity_usd` that `get_account_state` reports to the account
+	// owner.
+	//
+	// Unlike [`aggregate_lean`] this reads one principal's own figure, which is not
+	// public, so only a canister controller or a principal a controller put on the
+	// equity readers list (`set_equity_readers`) may call it. An engine's app
+	// canister is added there to gate balance-based features on wallet plus
+	// clearing equity.
+	//
+	// Answers in the order the principals were supplied, once per distinct
+	// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
+	// reads `0`.
+	aggregate_total_equity : (AggregateTotalEquityParams) -> (
+		vec PrincipalEquity
+	) query;
 	// One-shot, idempotent backfill of `Settled` events for plans finalized
 	// before per-user event emission was added to `apply_settlement_accounting_logic`.
 	//
@@ -1743,6 +1831,11 @@ service : (Config) -> {
 	get_domain_policies : () -> (
 		vec record { BalanceDomain; DomainPolicy }
 	) query;
+	// Returns the principals allowed to call `aggregate_total_equity`, besides the
+	// controllers.
+	//
+	// This method is gated to canister controllers.
+	get_equity_readers : () -> (vec principal) query;
 	// Returns the current balances of the Insurance Fund and Treasury.
 	//
 	// This method is gated to canister controllers.
@@ -1933,6 +2026,11 @@ service : (Config) -> {
 	// Admin function to manually resume a stuck settlement plan, e.g., if the timer was dropped during
 	// upgrade.
 	resume_settlement : (text) -> (SettleSeriesResult);
+	// Replaces the principals allowed to call `aggregate_total_equity`, which reads
+	// other principals' equity. An empty list leaves it to the controllers alone.
+	//
+	// This method is gated to canister controllers.
+	set_equity_readers : (vec principal) -> ();
 	// Sets the principal of the Series Registry canister.
 	//
 	// This principal is used to discover and validate derivative series.

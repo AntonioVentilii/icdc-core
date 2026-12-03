@@ -41,8 +41,8 @@ use crate::{
     },
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
-        ASSET_METRICS, COLLATERAL_ASSETS, CONFIG, DOMAIN_POLICIES, FUND_WITHDRAWAL_PLANS,
-        INSURANCE_FUND, REGISTRY_CANISTER, TREASURY,
+        ASSET_METRICS, COLLATERAL_ASSETS, CONFIG, DOMAIN_POLICIES, EQUITY_READERS,
+        FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, REGISTRY_CANISTER, TREASURY,
     },
     trade::orders::cancel_resting_orders,
     types::{
@@ -677,6 +677,25 @@ pub fn update_domain_policy(params: UpdateDomainPolicyParams) {
     DOMAIN_POLICIES.with(|p| {
         p.borrow_mut().insert(params.domain, params.policy);
     });
+}
+
+/// Returns the principals allowed to call `aggregate_total_equity`, besides the
+/// controllers.
+///
+/// This method is gated to canister controllers.
+#[query(guard = "caller_is_controller")]
+#[must_use]
+pub fn get_equity_readers() -> Vec<Principal> {
+    EQUITY_READERS.with(|readers| readers.borrow().iter().copied().collect())
+}
+
+/// Replaces the principals allowed to call `aggregate_total_equity`, which reads
+/// other principals' equity. An empty list leaves it to the controllers alone.
+///
+/// This method is gated to canister controllers.
+#[update(guard = "caller_is_controller")]
+pub fn set_equity_readers(readers: Vec<Principal>) {
+    EQUITY_READERS.with(|stored| *stored.borrow_mut() = readers.into_iter().collect());
 }
 
 /// Updates which balance domains may hold this collateral asset (deposits and withdrawals).

@@ -25,6 +25,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `asset/`: `Asset` (`as_icrc`, `as_evm`), `AssetError` (`moved_nothing`: only a decoded ledger rejection proves a transfer moved nothing), EVM types `Chain`, `ChainId`, `NativeEvmAsset`, `ErcToken`, `EvmAssetRef`.
 - `description.rs`: `Description` (`plain`, `markdown`, `all`). `resolution.rs`: `Resolution::new`.
 - `engine.rs`: `Engine`, `EngineId`, `EngineRole`, `RoleGrant`, their params, `EngineError`, `EngineResult`, `RegisterEngineResult`.
+- `trading_rules.rs`: `TradingRules` (`validate`), `OrderSizeRule`, `TradingRulesError`, `MAX_SHARE_COST_DECIMALS`: an engine's admission rules for opening orders, copied into each `Series` it creates.
 - `groups.rs`: `Group`, `GroupId`, `TradingAccess`, their params, `GroupError`, `GroupResult`, `CreateGroupResult`.
 - `oracle.rs`: `Oracle`, `OracleMetadata`, their params, `OracleError`, `OracleResult`.
 - `minter.rs`: minter `Config`, `MinterArg`, `UpgradeArg`, `MintParams`, `MintResult`, `ConfigResult`.
@@ -48,7 +49,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 ### Domain logic
 
-- `trade/service.rs`: `internal_execute_trade`, `execute_trade_impl` (the trade mutation); `trade/orders.rs`: `cancel_resting_orders` (takes matching limit orders off the book and releases their reserved margin; every cancellation path uses it); `trade/types.rs`: `ExecuteTradeParams`.
+- `trade/service.rs`: `internal_execute_trade`, `execute_trade_impl` (the trade mutation); `trade/orders.rs`: `cancel_resting_orders` (takes matching limit orders off the book and releases their reserved margin; every cancellation path uses it); `trade/types.rs`: `ExecuteTradeParams`; `trade/rules.rs`: `check_trading_rules` (an order against the series' `TradingRules`, reading the caller's position; returns whether the rules applied, which a limit order keeps as `vetted_by_rules`; called by the limit, market and matched-trade paths) and its pure core `check_order_against_rules`; violations are `TradingRuleViolation` in `types/trade.rs`, converted into `TradeError`.
 - `account/service.rs`: `AccountService::build_account_state_response`.
 - `account/reassignment.rs`: `ReassignmentGuard` (`acquire`, `revalidate`), `ReassignmentMark`, `ReassignmentConflict`, `reassign_account`.
 - `payoffs/mod.rs`: `get_unit_payoff`, `get_settlement_value`, `get_required_margin`, `PayoffError`; `payoffs/fees.rs`: `calculate_settlement_fee`; `payoffs/utils.rs`: `scale_price`; `payoffs/types.rs`: `RoundingMode`.
@@ -75,6 +76,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 ### Guards (`guards.rs`)
 
 - `caller_is_not_anonymous`, `caller_is_controller`.
+- `caller_is_equity_reader`: a controller, or a principal on `EQUITY_READERS` (set by `set_equity_readers`); guards `aggregate_total_equity`, the one query that returns another principal's own figure.
 
 ## Registry (`src/registry/src/`)
 

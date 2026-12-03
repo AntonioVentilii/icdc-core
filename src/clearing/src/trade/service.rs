@@ -9,11 +9,12 @@ use crate::{
         EXECUTED_TRADES, NEXT_EVENT_ID, POSITIONS,
     },
     payoffs::get_required_margin,
-    trade::types::ExecuteTradeParams,
+    trade::{rules::check_trading_rules, types::ExecuteTradeParams},
     types::{
         errors::CommonError,
         event::{Event, EventType, SeriesTradePoint},
         margin::{AccountState, Position, PositionsMap},
+        trade::Side,
     },
     utils::{
         series::{ensure_series_registered, SeriesAccess},
@@ -26,6 +27,22 @@ pub(crate) async fn internal_execute_trade(params: ExecuteTradeParams) -> Result
     let series_id = params.series_id.clone();
 
     let series = ensure_series_registered(&series_id, SeriesAccess::OpenExposure).await?;
+
+    // A retry of a trade that already executed is answered by
+    // `execute_trade_impl`; checking it against the positions it created would
+    // refuse it.
+    if !EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id)) {
+        for (user, side) in [(params.buyer, Side::Buy), (params.seller, Side::Sell)] {
+            check_trading_rules(
+                &series,
+                user,
+                params.outcome_id.as_ref(),
+                side,
+                params.qty,
+                &params.price,
+            )?;
+        }
+    }
 
     execute_trade_impl(&series, params)
 }
@@ -393,6 +410,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
 
@@ -477,6 +495,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
 

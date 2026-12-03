@@ -18,5 +18,6 @@ mod settlement;
 mod settlement_exhaustive;
 mod setup;
 mod trade;
+mod trading_rules;
 mod utils;
 mod vusd;

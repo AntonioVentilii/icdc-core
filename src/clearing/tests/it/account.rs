@@ -1,16 +1,19 @@
-use candid::Principal;
+use candid::{Nat, Principal};
 use clearing::{
     api::account::{
-        params::{AggregateLeanParams, GetPositionParams},
-        results::{AggregateLean, GetAccountStateResult},
+        params::{AggregateLeanParams, AggregateTotalEquityParams, GetPositionParams},
+        results::{AggregateLean, GetAccountStateResult, PrincipalEquity},
     },
     types::{event::Event, margin::Position},
 };
+use shared::types::BalanceDomain;
 
 use crate::utils::{
     assertions::{assert_ok_value, assert_unauthorized},
+    balances::settlement_equity,
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
+    trade_helper::TradeHelperTrait as _,
 };
 
 #[test]
@@ -128,4 +131,71 @@ fn aggregate_lean_rejects_anonymous() {
             .query::<AggregateLean, _>(Principal::anonymous(), "aggregate_lean", (params,));
 
     assert_unauthorized(&result);
+}
+
+fn total_equity(
+    env: &TestSetup,
+    caller: Principal,
+    principals: Vec<Principal>,
+) -> Result<Vec<PrincipalEquity>, String> {
+    env.clearing.query::<Vec<PrincipalEquity>, _>(
+        caller,
+        "aggregate_total_equity",
+        (AggregateTotalEquityParams {
+            principals,
+            balance_domain: BalanceDomain::Settlement,
+        },),
+    )
+}
+
+fn set_equity_readers(env: &TestSetup, readers: Vec<Principal>) {
+    env.clearing
+        .update::<(), _>(env.controller, "set_equity_readers", (readers,))
+        .unwrap();
+}
+
+#[test]
+fn aggregate_total_equity_is_readable_only_by_listed_readers() {
+    let env = TestSetup::with_icp();
+    let depositor = test_user(56);
+    let without_account = test_user(61);
+    let reader = test_user(62);
+    env.deposit_collateral(depositor, "ICP", Nat::from(10_000_000_000_u128), None);
+    env.pic.tick();
+
+    assert_unauthorized(&total_equity(&env, reader, vec![depositor]));
+    assert_unauthorized(&total_equity(&env, Principal::anonymous(), vec![depositor]));
+
+    set_equity_readers(&env, vec![reader]);
+    let listed: Vec<Principal> = env
+        .clearing
+        .query(env.controller, "get_equity_readers", ())
+        .unwrap();
+    assert_eq!(listed, vec![reader]);
+
+    let GetAccountStateResult::Ok(owner_view) = settlement_equity(&env, depositor) else {
+        panic!("the depositor has an account");
+    };
+    assert!(owner_view.total_equity_usd > 0);
+    let expected = vec![
+        PrincipalEquity {
+            principal: depositor,
+            total_equity_usd: owner_view.total_equity_usd,
+        },
+        PrincipalEquity {
+            principal: without_account,
+            total_equity_usd: 0,
+        },
+    ];
+    assert_eq!(
+        total_equity(&env, reader, vec![depositor, without_account]).unwrap(),
+        expected
+    );
+    assert_eq!(
+        total_equity(&env, env.controller, vec![depositor, without_account]).unwrap(),
+        expected
+    );
+
+    set_equity_readers(&env, vec![]);
+    assert_unauthorized(&total_equity(&env, reader, vec![depositor]));
 }
