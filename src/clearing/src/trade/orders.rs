@@ -84,6 +84,7 @@ mod tests {
             price: Price::new(1, 2),
             blocked_margin_usd,
             balance_domain: BalanceDomain::Settlement,
+            vetted_by_rules: None,
         }
     }
 

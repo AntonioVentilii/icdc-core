@@ -85,6 +85,7 @@ fn migrate_v3_to_engines(
         allowed_roles: BTreeSet::from([EngineRole::Creator]),
         role_grants,
         social_limits: None,
+        trading_rules: None,
         created_at_ns: 0,
         updated_at_ns: 0,
         updated_by: Principal::management_canister(),

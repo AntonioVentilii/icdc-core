@@ -100,6 +100,7 @@ pub fn into_current(legacy: LegacyStableState) -> StableState {
         domain_policies: legacy.domain_policies,
         migration_plans: legacy.migration_plans,
         reassignment_plans: None,
+        equity_readers: None,
     }
 }
 
