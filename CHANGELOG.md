@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.12](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.11...v0.1.12) (2026-12-03)
+
+
+### Miscellaneous Chores
+
+* **github-actions:** bump actions/create-github-app-token from 3.2.0 to 3.3.0 ([#173](https://github.com/AntonioVentilii/icdc-core/issues/173)) ([7944ebd](https://github.com/AntonioVentilii/icdc-core/commit/7944ebdfea565bcac02ddf87231c8f9662af5e90))
+
 ## [0.1.11](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.10...v0.1.11) (2026-12-03)
 
 
