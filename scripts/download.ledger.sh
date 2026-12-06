@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Download ICRC-1 ledger and index canisters (used for vUSD)
 
