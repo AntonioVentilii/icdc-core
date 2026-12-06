@@ -7,12 +7,35 @@ use core::cmp::Ordering;
 use shared::types::{DecimalValue, OutcomeId, PayoffType, Price, Series, TradingRules};
 
 use crate::{
-    memory::POSITIONS,
+    memory::{POSITIONS, RISK_STATE},
     types::{
-        trade::{Side, TradingRuleViolation},
+        trade::{DeleveragingOnly, Side, TradingRuleViolation},
         user::User,
     },
 };
+
+/// Rejects changes of position that increase exposure on a series in deleveraging-only mode.
+/// Each change is a position `(before, after)`; one that does not grow in absolute size is always
+/// accepted, so positions can still be reduced or closed while the index is stale.
+///
+/// # Errors
+/// [`DeleveragingOnly`] when a change increases exposure and the series depends on a stale index.
+pub(crate) fn check_deleveraging_only(
+    series: &Series,
+    changes: &[(i128, i128)],
+    now_ns: u64,
+) -> Result<(), DeleveragingOnly> {
+    let increases = changes
+        .iter()
+        .any(|&(before, after)| after.unsigned_abs() > before.unsigned_abs());
+    if !increases {
+        return Ok(());
+    }
+    match RISK_STATE.with(|s| s.borrow().deleveraging_only_series(series, now_ns)) {
+        Some(underlying) => Err(DeleveragingOnly { underlying }),
+        None => Ok(()),
+    }
+}
 
 /// Checks `user`'s order of `qty` shares on `side` at `price` against the
 /// series' trading rules, reading the user's current position from state.

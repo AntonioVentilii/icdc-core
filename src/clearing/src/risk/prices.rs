@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use candid::Principal;
-use shared::types::AssetId;
+use shared::types::{AssetId, PayoffType, Series};
 
 use crate::{
     api::risk::errors::RiskError,
@@ -15,8 +15,8 @@ use crate::{
         fixed::Fixed,
         history::PricePoint,
         index::{
-            IndexAttempt, IndexAttemptOutcome, IndexParams, IndexStatus, IndexValue, PriceState,
-            UnderlyingIndex,
+            index_underlying_of, IndexAttempt, IndexAttemptOutcome, IndexParams, IndexStatus,
+            IndexValue, PriceState, UnderlyingIndex,
         },
         params::{
             DAILY_SAMPLE_WINDOW_NS, MULTIPLIER_BOUNDS, XRC_INDEX_INTERVAL_MAX_NS,
@@ -362,6 +362,60 @@ impl RiskState {
         })
     }
 
+    /// Whether an underlying is in deleveraging-only mode (section 5.4 of the design): its index
+    /// has had a value and is stale now. An index that never had a value gates nothing, so
+    /// configuring one cannot freeze its series before the first rate arrives.
+    #[must_use]
+    pub fn is_deleveraging_only(&self, underlying: &str, now_ns: u64) -> bool {
+        self.price_state()
+            .indices
+            .get(underlying)
+            .is_some_and(|i| i.is_established() && i.status(now_ns) == IndexStatus::Stale)
+    }
+
+    /// `stale_multiplier` while the underlying is in deleveraging-only mode, 1 otherwise. Part of
+    /// `k_eff` (section 3 of the design); consumed from phase 6.
+    #[must_use]
+    pub fn stale_factor(&self, underlying: &str, now_ns: u64) -> Fixed {
+        if self.is_deleveraging_only(underlying, now_ns) {
+            self.price_state().stale_multiplier
+        } else {
+            Fixed::ONE
+        }
+    }
+
+    /// The underlying in deleveraging-only mode that a series depends on, if any. Binary and
+    /// Categorical series never depend on one: their loss is bounded by their collateral.
+    #[must_use]
+    pub fn deleveraging_only_series(&self, series: &Series, now_ns: u64) -> Option<String> {
+        self.deleveraging_only_payoff(&series.payoff_type, &series.underlying, now_ns)
+    }
+
+    fn deleveraging_only_payoff(
+        &self,
+        payoff_type: &PayoffType,
+        series_underlying: &str,
+        now_ns: u64,
+    ) -> Option<String> {
+        if matches!(payoff_type, PayoffType::Binary | PayoffType::Categorical) {
+            return None;
+        }
+        index_underlying_of(series_underlying)
+            .filter(|underlying| self.is_deleveraging_only(underlying, now_ns))
+    }
+
+    /// The underlying in deleveraging-only mode whose index prices a collateral asset, if any.
+    #[must_use]
+    pub fn deleveraging_only_asset(&self, asset_id: &AssetId, now_ns: u64) -> Option<String> {
+        self.underlyings
+            .iter()
+            .find(|(underlying, params)| {
+                params.oracle_asset_id.as_ref() == Some(asset_id)
+                    && self.is_deleveraging_only(underlying, now_ns)
+            })
+            .map(|(underlying, _)| underlying.clone())
+    }
+
     /// The status of an underlying's index, or `None` when it has no index.
     #[must_use]
     pub fn index_status(&self, underlying: &str, now_ns: u64) -> Option<IndexStatus> {
@@ -377,7 +431,7 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use candid::{decode_one, encode_one, CandidType, Principal};
-    use shared::types::AssetId;
+    use shared::types::{AssetId, PayoffType};
 
     use crate::{
         api::risk::errors::RiskError,
@@ -642,6 +696,59 @@ mod tests {
         state.record_index_rate("BTC", 0, rate(100, MINUTE), me(), MIDNIGHT);
         assert!(state.is_priced_by_index(&asset));
         assert_eq!(state.collateral_priced_by("BTC"), Some(asset));
+    }
+
+    #[test]
+    fn a_stale_established_index_puts_its_series_and_collateral_in_deleveraging_only() {
+        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE;
+        let mut state = state();
+        let asset = AssetId::from("ckBTC".to_owned());
+        state
+            .set_index_params("BTC", params(), admin(), MIDNIGHT)
+            .unwrap();
+        let late = NOON + 16 * MINUTE + 1;
+        assert!(
+            !state.is_deleveraging_only("BTC", late),
+            "an index that never had a value gates nothing"
+        );
+
+        state.record_index_rate("BTC", 0, rate(100, NOON), me(), NOON);
+        assert!(!state.is_deleveraging_only("BTC", NOON + 15 * MINUTE));
+        assert_eq!(state.stale_factor("BTC", NOON), Fixed::ONE);
+        assert!(state.is_deleveraging_only("BTC", late));
+        assert_eq!(
+            state.stale_factor("BTC", late),
+            Fixed::from_raw(1_500_000_000_000)
+        );
+
+        for (payoff, underlying, gated) in [
+            (PayoffType::Linear, "BTC", true),
+            (PayoffType::Call, "btc/usd", true),
+            (PayoffType::Put, "BTC/EUR", false),
+            (PayoffType::Linear, "ETH", false),
+            (PayoffType::Binary, "BTC", false),
+            (PayoffType::Categorical, "BTC", false),
+        ] {
+            assert_eq!(
+                state.deleveraging_only_payoff(&payoff, underlying, late),
+                gated.then(|| "BTC".to_owned()),
+                "{payoff:?} on {underlying}"
+            );
+        }
+        assert_eq!(
+            state.deleveraging_only_asset(&asset, late),
+            Some("BTC".to_owned())
+        );
+        assert_eq!(
+            state.deleveraging_only_asset(&AssetId::from("ckETH".to_owned()), late),
+            None
+        );
+
+        state.record_index_rate("BTC", 0, rate(101, late), me(), late);
+        assert!(
+            !state.is_deleveraging_only("BTC", late),
+            "a fresh value lifts it"
+        );
     }
 
     #[test]

@@ -5,4 +5,4 @@ globs: ["**/*"]
 
 # Overview
 
-Read [AGENTS.md](../../AGENTS.md) before any task. It links the universal code standard and every page under [docs/ai/](../../docs/ai/README.md), and it holds the truth hierarchy. This file only points there.
+Read [AGENTS.md](../../AGENTS.md) before any task. It links the code standard and every page under [docs/ai/](../../docs/ai/README.md), and it holds the truth hierarchy. This file only points there.
