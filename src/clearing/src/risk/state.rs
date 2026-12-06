@@ -958,7 +958,8 @@ mod tests {
         risk::{
             calendar::NS_PER_DAY,
             fixed::Fixed,
-            history::{canonical_sha256, PricePoint, UploadStatus},
+            history::{canonical_sha256, PriceHistory, PricePoint, UploadStatus},
+            index::{IndexParams, IndexValue},
             params::{DEFAULT_TIMELOCK_DURATION_NS, TIMELOCK_DURATION_MAX_NS},
             timelock::{TimelockedAction, MAX_PENDING_ACTIONS},
         },
@@ -1278,6 +1279,49 @@ mod tests {
             Err(RiskError::PendingActionNotFound(action_id))
         );
         assert_eq!(state.underlyings["BTC"].k, Fixed::from_int(2));
+    }
+
+    /// While an established index is stale the published `k_effective` is
+    /// `k x global_k x stale_multiplier`; before that it is `k x global_k`.
+    #[test]
+    fn a_stale_index_raises_the_published_k_effective() {
+        const MINUTE: u64 = 60 * 1_000_000_000;
+        let observed = NOW + 120 * MINUTE;
+        let mut state = state_with_btc();
+        state
+            .histories
+            .insert("BTC".to_owned(), PriceHistory { points: points(60) });
+        state
+            .set_k("BTC", Fixed::from_int(2), ADMIN, admin(), NOW)
+            .unwrap();
+        state
+            .set_global_k(Fixed::from_raw(1_200_000_000_000), ADMIN, admin(), NOW)
+            .unwrap();
+        let index = IndexParams {
+            xrc_symbol: "BTC".to_owned(),
+            min_sources: 3,
+            jump_limit: Fixed::from_raw(100_000_000_000),
+            stale_after_ns: 15 * MINUTE,
+        };
+        state.set_index_params("BTC", index, admin(), NOW).unwrap();
+        let value = IndexValue {
+            price: Fixed::from_int(100),
+            observed_at_ns: observed,
+            sources: 5,
+        };
+        assert!(state
+            .record_index_rate("BTC", 0, Ok(value), admin(), observed)
+            .is_some());
+
+        let live = Fixed::from_raw(2_400_000_000_000);
+        let fresh = state.volatility("BTC", observed + MINUTE).unwrap();
+        assert_eq!(fresh.k_effective, live);
+        let stale = state.volatility("BTC", observed + 16 * MINUTE).unwrap();
+        assert_eq!(
+            stale.k_effective,
+            live.checked_mul(Fixed::from_raw(1_500_000_000_000))
+                .unwrap()
+        );
     }
 
     fn points(count: u32) -> Vec<PricePoint> {

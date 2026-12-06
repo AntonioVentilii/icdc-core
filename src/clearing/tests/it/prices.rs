@@ -465,6 +465,15 @@ fn trade(
 }
 
 fn withdraw(env: &TestSetup, user: Principal, id: &str) -> WithdrawCollateralResult {
+    withdraw_from(env, user, id, BalanceDomain::Settlement)
+}
+
+fn withdraw_from(
+    env: &TestSetup,
+    user: Principal,
+    id: &str,
+    domain: BalanceDomain,
+) -> WithdrawCollateralResult {
     env.clearing
         .update(
             user,
@@ -473,7 +482,7 @@ fn withdraw(env: &TestSetup, user: Principal, id: &str) -> WithdrawCollateralRes
                 amount: Nat::from(100_000_000_u64),
                 asset_id: "ICP".to_owned(),
                 withdrawal_id: WithdrawalId(id.to_owned()),
-                domain: Some(BalanceDomain::Settlement),
+                domain: Some(domain),
             },),
         )
         .unwrap()
@@ -572,6 +581,19 @@ fn only_unexposed_accounts_withdraw(env: &TestSetup, parties: &Parties) {
     assert!(
         matches!(unexposed, WithdrawCollateralResult::Ok),
         "an account without BTC exposure withdraws"
+    );
+    env.deposit_collateral(
+        parties.long,
+        "ICP",
+        Nat::from(1_000_000_000_u128),
+        Some(BalanceDomain::Playground),
+    );
+    assert!(
+        matches!(
+            withdraw_from(env, parties.long, "w-playground", BalanceDomain::Playground),
+            WithdrawCollateralResult::Ok
+        ),
+        "exposure in Settlement does not block a Playground withdrawal"
     );
 }
 

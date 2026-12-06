@@ -238,8 +238,9 @@ async fn withdraw_collateral_for(
     let admission = if holds_reservation {
         None
     } else {
-        ensure_not_exposed_to_a_stale_index(user, now_ns())?;
-        Some(admit_new_reservation(&asset_id, domain)?)
+        let admission = admit_new_reservation(&asset_id, domain)?;
+        ensure_not_exposed_to_a_stale_index(user, admission.balance_domain, now_ns())?;
+        Some(admission)
     };
 
     // ---------- Phase A: Build plan (durable, no awaits) ----------
@@ -438,14 +439,15 @@ struct ReservationAdmission {
     balance_domain: BalanceDomain,
 }
 
-/// Admits a new reservation of `asset_id` in `domain` (Settlement when
-/// `None`): the asset must be listed and priced, and allowed in that domain.
-/// Rejects a new withdrawal while the account depends on a stale price index (deleveraging-only
-/// mode, `docs/risk/margin-model.md` section 5.4): through collateral the index prices, or through
-/// a position on a series of its underlying. A withdrawal that already holds a reservation is not
-/// checked: it is only being paid out or refunded.
+/// Rejects a new withdrawal from `domain` while the account depends there on a stale price index
+/// (deleveraging-only mode, `docs/risk/margin-model.md` section 5.4): through collateral of that
+/// domain the index prices, or through a position on a series of that domain on its underlying.
+/// Domains are isolated (`docs/architecture/balance-domains.md`), so exposure in another domain
+/// does not block it. A withdrawal that already holds a reservation is not checked: it is only
+/// being paid out or refunded.
 fn ensure_not_exposed_to_a_stale_index(
     user: User,
+    domain: BalanceDomain,
     now: u64,
 ) -> Result<(), WithdrawCollateralError> {
     let stale = RISK_STATE.with(|risk| {
@@ -454,8 +456,8 @@ fn ensure_not_exposed_to_a_stale_index(
             accounts.borrow().get(&user).and_then(|account| {
                 account
                     .balances
-                    .values()
-                    .flat_map(|assets| assets.iter())
+                    .get(&domain)?
+                    .iter()
                     .filter(|(_, amount)| **amount > 0)
                     .find_map(|(asset_id, _)| risk.deleveraging_only_asset(asset_id, now))
             })
@@ -472,6 +474,7 @@ fn ensure_not_exposed_to_a_stale_index(
                         .find_map(|((_, series_id, _), _)| {
                             series
                                 .get(series_id)
+                                .filter(|s| s.balance_domain == domain)
                                 .and_then(|s| risk.deleveraging_only_series(s, now))
                         })
                 })
@@ -484,6 +487,8 @@ fn ensure_not_exposed_to_a_stale_index(
     }
 }
 
+/// Admits a new reservation of `asset_id` in `domain` (Settlement when
+/// `None`): the asset must be listed and priced, and allowed in that domain.
 fn admit_new_reservation(
     asset_id: &AssetId,
     domain: Option<BalanceDomain>,
