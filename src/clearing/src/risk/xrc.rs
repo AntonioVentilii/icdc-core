@@ -75,6 +75,12 @@ pub fn index_value_from(
         .map_err(|_| rejected(format!("{} decimals", rate.metadata.decimals)))?;
     let price = Fixed::from_decimal(&DecimalValue::new(u128::from(rate.rate), decimals))
         .map_err(|e| rejected(e.to_string()))?;
+    if price <= Fixed::ZERO {
+        return Err(rejected(format!(
+            "rate {} with {decimals} decimals is zero at 12 decimals",
+            rate.rate
+        )));
+    }
     let observed_at_ns = rate
         .timestamp
         .checked_mul(NS_PER_SECOND)
@@ -100,11 +106,12 @@ async fn fetch(xrc: Principal, symbol: &str) -> Result<IndexValue, IndexAttemptO
 }
 
 /// Records a rate and, when the index moved, prices the collateral asset mapped to it.
-fn apply(underlying: &str, rate: Result<IndexValue, IndexAttemptOutcome>) {
+fn apply(underlying: &str, source_generation: u64, rate: Result<IndexValue, IndexAttemptOutcome>) {
     let now = now_ns();
     let (accepted, asset) = RISK_STATE.with(|s| {
         let mut state = s.borrow_mut();
-        let accepted = state.record_index_rate(underlying, rate, canister_id(), now);
+        let accepted =
+            state.record_index_rate(underlying, source_generation, rate, canister_id(), now);
         (accepted, state.collateral_priced_by(underlying))
     });
     let (Some(value), Some(asset)) = (accepted, asset) else {
@@ -122,13 +129,13 @@ fn apply(underlying: &str, rate: Result<IndexValue, IndexAttemptOutcome>) {
 }
 
 async fn run_round() {
-    let (xrc, symbols) = RISK_STATE.with(|s| {
+    let (xrc, sources) = RISK_STATE.with(|s| {
         let state = s.borrow();
-        (state.price_state().xrc_canister, state.index_symbols())
+        (state.price_state().xrc_canister, state.index_sources())
     });
-    for (underlying, symbol) in symbols {
+    for (underlying, symbol, source_generation) in sources {
         let rate = fetch(xrc, &symbol).await;
-        apply(&underlying, rate);
+        apply(&underlying, source_generation, rate);
     }
 }
 
@@ -223,6 +230,14 @@ mod tests {
             "BTC",
             NOW
         )));
+        assert!(
+            rejected(index_value_from(
+                &answer("BTC", 1, 13, 1_800_000_000),
+                "BTC",
+                NOW
+            )),
+            "a positive rate that truncates to zero"
+        );
         assert!(rejected(index_value_from(
             &GetExchangeRateResult::Err(ExchangeRateError::CryptoBaseAssetNotFound),
             "BTC",

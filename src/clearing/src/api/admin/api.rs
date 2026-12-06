@@ -7,7 +7,7 @@ use ic_cdk_macros::{query, update};
 use ic_cdk_timers::{set_timer, set_timer_interval};
 use shared::types::{
     asset::errors::AssetError, AllowedBalanceDomains, Asset, AssetId, AssetMetrics, BalanceDomain,
-    CollateralAssetConfig, DomainPolicy,
+    CollateralAssetConfig, DecimalValue, DomainPolicy,
 };
 
 use super::{
@@ -653,11 +653,24 @@ async fn update_asset_price_impl(
         }
     }
 
+    write_oracle_price(&params.asset_id, &params.price.decimal, now_ns())
+}
+
+/// Writes an oracle price, unless an index has started pricing the asset meanwhile: the
+/// authorization above awaits the registry, and the index timer may have run during that call.
+fn write_oracle_price(
+    asset_id: &AssetId,
+    price: &DecimalValue,
+    now: u64,
+) -> Result<(), UpdateAssetPriceError> {
+    if RISK_STATE.with(|s| s.borrow().is_priced_by_index(asset_id)) {
+        return Err(UpdateAssetPriceError::PricedByIndex);
+    }
     ASSET_METRICS.with(|m| {
         let mut m = m.borrow_mut();
-        if let Some(metrics) = m.get_mut(&params.asset_id) {
-            metrics.price_usd = params.price.decimal.clone();
-            metrics.last_updated_ns = Some(now_ns());
+        if let Some(metrics) = m.get_mut(asset_id) {
+            metrics.price_usd = price.clone();
+            metrics.last_updated_ns = Some(now);
             Ok(())
         } else {
             Err(UpdateAssetPriceError::AssetMetricsNotInitialized)
@@ -864,23 +877,103 @@ pub(crate) fn deduct_fund_balance_impl(
 #[cfg(test)]
 mod tests {
     use candid::Principal;
-    use shared::types::{asset::errors::AssetError, AssetId};
+    use shared::types::{asset::errors::AssetError, AssetId, AssetMetrics, DecimalValue};
 
     use crate::{
         api::admin::{
             api::{
                 cancel_fund_withdrawal, deduct_fund_balance_impl, ensure_fund_withdrawable,
                 ensure_retry_matches_plan, fund_withdrawals_due_for_retry,
-                settle_failed_fund_withdrawal_attempt,
+                settle_failed_fund_withdrawal_attempt, write_oracle_price,
             },
-            errors::{CancelFundWithdrawalError, WithdrawFundError},
+            errors::{CancelFundWithdrawalError, UpdateAssetPriceError, WithdrawFundError},
             params::{CancelFundWithdrawalParams, FundType},
             results::CancelFundWithdrawalResult,
         },
-        memory::{FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, TREASURY},
+        memory::{ASSET_METRICS, FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, RISK_STATE, TREASURY},
+        risk::{
+            fixed::Fixed,
+            index::{IndexParams, IndexValue},
+            state::{RiskState, UnderlyingParamsInput},
+        },
         types::plans::{FundWithdrawalPlan, PlanStatus},
         utils::operation_guard::{OperationGuard, OperationKey},
     };
+
+    /// An oracle price that arrives after the index started pricing the asset (the index timer
+    /// ran while the oracle's authorization was awaited) is refused and leaves the price as is.
+    #[test]
+    fn an_oracle_price_is_refused_once_an_index_prices_the_asset() {
+        const MINUTE: u64 = 60 * 1_000_000_000;
+        let indexed = AssetId::from("ckBTC".to_owned());
+        let other = AssetId::from("ckETH".to_owned());
+        let metrics = AssetMetrics {
+            price_usd: DecimalValue::new(1, 0),
+            haircut_bps: 0,
+            latest_transfer_fee: None,
+            insurance_fee_ratio: None,
+            protocol_fee_ratio: None,
+            last_updated_ns: None,
+        };
+        ASSET_METRICS.with(|m| {
+            let mut m = m.borrow_mut();
+            m.insert(indexed.clone(), metrics.clone());
+            m.insert(other.clone(), metrics);
+        });
+        let admin = Principal::from_slice(&[1]);
+        let mut state = RiskState::default();
+        state
+            .set_underlying_params(
+                "BTC",
+                UnderlyingParamsInput {
+                    lambda: Fixed::from_raw(940_000_000_000),
+                    weekend_weight: Fixed::ONE,
+                    floor_ratio: Fixed::from_raw(750_000_000_000),
+                    mpor_days: 5,
+                    oracle_asset_id: Some(indexed.clone()),
+                },
+                admin,
+                0,
+            )
+            .unwrap();
+        state
+            .set_index_params(
+                "BTC",
+                IndexParams {
+                    xrc_symbol: "BTC".to_owned(),
+                    min_sources: 1,
+                    jump_limit: Fixed::from_raw(100_000_000_000),
+                    stale_after_ns: 15 * MINUTE,
+                },
+                admin,
+                0,
+            )
+            .unwrap();
+        state.record_index_rate(
+            "BTC",
+            0,
+            Ok(IndexValue {
+                price: Fixed::from_int(100_000),
+                observed_at_ns: MINUTE,
+                sources: 5,
+            }),
+            admin,
+            MINUTE,
+        );
+        RISK_STATE.with(|s| *s.borrow_mut() = state);
+
+        let price = DecimalValue::new(95_000, 0);
+        assert!(matches!(
+            write_oracle_price(&indexed, &price, MINUTE),
+            Err(UpdateAssetPriceError::PricedByIndex)
+        ));
+        assert!(write_oracle_price(&other, &price, MINUTE).is_ok());
+        ASSET_METRICS.with(|m| {
+            let m = m.borrow();
+            assert_eq!(m[&indexed].price_usd, DecimalValue::new(1, 0));
+            assert_eq!(m[&other].price_usd, price);
+        });
+    }
 
     fn plan(request_id: &str, fund_type: FundType, status: PlanStatus) -> FundWithdrawalPlan {
         FundWithdrawalPlan {

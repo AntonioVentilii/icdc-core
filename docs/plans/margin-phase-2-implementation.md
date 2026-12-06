@@ -34,7 +34,8 @@ For each configured underlying, each round:
 2. **Validate**: `Ok` result; base and quote as requested; `rate > 0`; the rate's timestamp not more than a minute ahead of the canister's clock (further ahead it would hold back every later rate) and later than the current index's (an older or repeated answer changes nothing, rule 15); `base_asset_num_received_rates >= min_sources`. The rate is converted from XRC's `metadata.decimals` to `Fixed`.
 3. **Jump limit**: if there is no current value, the candidate is accepted. If the candidate is within `jump_limit` of the current value, it is accepted and any pending jump is cleared. Otherwise, if a pending jump exists, the candidate is later than it and within `jump_limit` of it (the market stayed at the new level), the jump is confirmed and the candidate accepted. Otherwise the candidate becomes (or replaces) the pending jump.
 4. **Accepted**: the index takes the candidate (price, XRC timestamp, sources). In the same step the collateral asset mapped to the underlying (`UnderlyingRiskParams::oracle_asset_id`, which phase 1 holds; its documentation changes from "sampler source" to "collateral asset priced by this index") gets the new `price_usd` and `last_updated_ns`, and the daily point is appended when due (decision 7).
-5. **Recorded**: every round stores the last attempt and its outcome (`Accepted`, `JumpPending`, `TooFewSources`, `Rejected`, `CallFailed`), so a failing source is visible.
+5. **Source generation**: a change of source (the symbol, through the timelock, or the XRC canister) starts the index over: value and pending jump are cleared, since neither may anchor or confirm a rate from another source, and the index's `source_generation` moves on. A round hands back the generation it fetched under, and a rate from an older one, still in flight when the source changed, is discarded.
+6. **Recorded**: every round stores the last attempt and its outcome (`Accepted`, `JumpPending`, `TooFewSources`, `Rejected`, `CallFailed`), so a failing source is visible.
 
 **Staleness** is a pure function of the state and the clock, evaluated where it matters (the gates, the queries), so no timer flips it: an index is stale when it has never been accepted or when its value is older than `stale_after`. A jump held unconfirmed does not refresh the value, so a disputed price goes stale like a missing one and cannot hide behind the last good value.
 
@@ -42,7 +43,7 @@ Audit: transitions only (first value, jump pending, jump confirmed), never each 
 
 ### 2.2 Collateral on the index (doc section 7.5)
 
-- Accepted values write `ASSET_METRICS[asset].price_usd` (12 decimals) and `last_updated_ns`.
+- Accepted values write `ASSET_METRICS[asset].price_usd` (12 decimals) and `last_updated_ns`. An asset is mapped to at most one underlying, so its price never depends on the order in which indices are updated.
 - `update_asset_price` on such an asset returns the new error `PricedByIndex`. A new variant in a returned Candid type is an incompatible change for clients that decode it strictly, so the PR carries the breaking-change marker.
 
 ### 2.3 Deleveraging-only mode (doc section 5.4)

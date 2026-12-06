@@ -268,6 +268,16 @@ impl RiskState {
         now_ns: u64,
     ) -> Result<(), RiskError> {
         let underlying = canonical_underlying(raw_underlying)?;
+        if let Some(asset) = &input.oracle_asset_id {
+            if let Some(other) = self.underlyings.iter().find_map(|(u, p)| {
+                (u != &underlying && p.oracle_asset_id.as_ref() == Some(asset)).then_some(u)
+            }) {
+                return Err(RiskError::InvalidParameter {
+                    parameter: "oracle_asset_id".to_owned(),
+                    reason: format!("{asset} is already priced by {other}"),
+                });
+            }
+        }
         let k = self
             .underlyings
             .get(&underlying)

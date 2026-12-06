@@ -135,6 +135,9 @@ impl RiskState {
                 "the {underlying} index parameters changed after the proposal"
             )));
         }
+        if to.xrc_symbol != from.xrc_symbol {
+            index.change_source();
+        }
         index.params = to.clone();
         Ok(())
     }
@@ -227,7 +230,12 @@ impl RiskState {
         }
         let current = self.price_state().xrc_canister;
         if canister_id != current {
-            self.price_state_mut().xrc_canister = canister_id;
+            let state = self.price_state_mut();
+            state.xrc_canister = canister_id;
+            state
+                .indices
+                .values_mut()
+                .for_each(UnderlyingIndex::change_source);
             self.audit(
                 caller,
                 now_ns,
@@ -237,27 +245,34 @@ impl RiskState {
         Ok(())
     }
 
-    /// The underlyings with an index and their symbol at the Exchange Rate Canister.
+    /// The underlyings with an index, their symbol at the Exchange Rate Canister and the
+    /// generation of that source, which a round hands back with the rate it fetched.
     #[must_use]
-    pub fn index_symbols(&self) -> Vec<(String, String)> {
+    pub fn index_sources(&self) -> Vec<(String, String, u64)> {
         self.price_state()
             .indices
             .iter()
-            .map(|(u, i)| (u.clone(), i.params.xrc_symbol.clone()))
+            .map(|(u, i)| (u.clone(), i.params.xrc_symbol.clone(), i.source_generation))
             .collect()
     }
 
     /// Records one round's rate for an underlying: offers it to the index, keeps the outcome,
     /// audits transitions and appends the daily point. Returns the new value when the index
-    /// moved.
+    /// moved. A rate fetched under another `source_generation` comes from a source that has
+    /// since changed and is discarded without a trace.
     pub fn record_index_rate(
         &mut self,
         underlying: &str,
+        source_generation: u64,
         rate: Result<IndexValue, IndexAttemptOutcome>,
         caller: Principal,
         now_ns: u64,
     ) -> Option<IndexValue> {
-        let index = self.price_state_mut().indices.get_mut(underlying)?;
+        let index = self
+            .price_state_mut()
+            .indices
+            .get_mut(underlying)
+            .filter(|i| i.source_generation == source_generation)?;
         let was_established = index.is_established();
         let was_pending = index.pending_jump.is_some();
         let outcome = match rate {
@@ -551,16 +566,16 @@ mod tests {
             .set_index_params("BTC", params(), admin(), MIDNIGHT)
             .unwrap();
         let audited = state.audit.len();
-        let first = state.record_index_rate("BTC", rate(100, NOON), me(), MIDNIGHT);
+        let first = state.record_index_rate("BTC", 0, rate(100, NOON), me(), MIDNIGHT);
         assert_eq!(first, state.price_state().indices["BTC"].value);
         assert_eq!(state.audit.len(), audited + 1, "the first value is audited");
-        state.record_index_rate("BTC", rate(101, NOON + MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(101, NOON + MINUTE), me(), MIDNIGHT);
         assert_eq!(state.audit.len(), audited + 1, "an ordinary update is not");
         assert!(state
-            .record_index_rate("BTC", rate(150, NOON + 2 * MINUTE), me(), MIDNIGHT)
+            .record_index_rate("BTC", 0, rate(150, NOON + 2 * MINUTE), me(), MIDNIGHT)
             .is_none());
         assert!(state
-            .record_index_rate("BTC", rate(151, NOON + 3 * MINUTE), me(), MIDNIGHT)
+            .record_index_rate("BTC", 0, rate(151, NOON + 3 * MINUTE), me(), MIDNIGHT)
             .is_some());
         assert_eq!(
             state.audit.len(),
@@ -570,7 +585,7 @@ mod tests {
 
         let failure = Err(IndexAttemptOutcome::CallFailed("timeout".to_owned()));
         assert!(state
-            .record_index_rate("BTC", failure.clone(), me(), MIDNIGHT)
+            .record_index_rate("BTC", 0, failure.clone(), me(), MIDNIGHT)
             .is_none());
         assert_eq!(
             state.price_state().indices["BTC"]
@@ -580,7 +595,7 @@ mod tests {
             failure.err()
         );
         assert!(state
-            .record_index_rate("ETH", rate(1, NOON), me(), MIDNIGHT)
+            .record_index_rate("ETH", 0, rate(1, NOON), me(), MIDNIGHT)
             .is_none());
     }
 
@@ -590,16 +605,17 @@ mod tests {
         state
             .set_index_params("BTC", params(), admin(), MIDNIGHT)
             .unwrap();
-        state.record_index_rate("BTC", rate(100, MIDNIGHT - MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(100, MIDNIGHT - MINUTE), me(), MIDNIGHT);
         assert!(!state.histories.contains_key("BTC"), "not in the window");
-        state.record_index_rate("BTC", rate(101, MIDNIGHT + 5 * MINUTE), me(), MIDNIGHT);
-        state.record_index_rate("BTC", rate(102, MIDNIGHT + 10 * MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(101, MIDNIGHT + 5 * MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(102, MIDNIGHT + 10 * MINUTE), me(), MIDNIGHT);
         let points = &state.histories["BTC"].points;
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].date, 20_765);
         assert_eq!(points[0].price, Fixed::from_int(101));
         state.record_index_rate(
             "BTC",
+            0,
             rate(103, MIDNIGHT + NS_PER_DAY + 2 * 60 * MINUTE),
             me(),
             MIDNIGHT,
@@ -623,9 +639,95 @@ mod tests {
             !state.is_priced_by_index(&asset),
             "not before a first value"
         );
-        state.record_index_rate("BTC", rate(100, MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(100, MINUTE), me(), MIDNIGHT);
         assert!(state.is_priced_by_index(&asset));
         assert_eq!(state.collateral_priced_by("BTC"), Some(asset));
+    }
+
+    #[test]
+    fn a_source_change_starts_the_index_over_and_drops_rates_in_flight() {
+        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE;
+        let mut state = state();
+        state
+            .set_index_params("BTC", params(), admin(), MIDNIGHT)
+            .unwrap();
+        state.record_index_rate("BTC", 0, rate(100, NOON), me(), NOON);
+        assert!(state
+            .record_index_rate("BTC", 0, rate(130, NOON + MINUTE), me(), NOON)
+            .is_none());
+        assert!(state.price_state().indices["BTC"].pending_jump.is_some());
+
+        // A new symbol, through the timelock, resets the value and the pending jump.
+        let mut other_source = params();
+        other_source.xrc_symbol = "WBTC".to_owned();
+        let Ok(RiskChangeOutcome::Pending { action_id, .. }) =
+            state.set_index_params("BTC", other_source, admin(), NOON)
+        else {
+            panic!("a change of source must wait");
+        };
+        state
+            .execute_action(
+                action_id,
+                &|_| false,
+                admin(),
+                NOON + DEFAULT_TIMELOCK_DURATION_NS,
+            )
+            .unwrap();
+        let index = &state.price_state().indices["BTC"];
+        assert_eq!((index.value, index.pending_jump), (None, None));
+        assert_eq!(index.source_generation, 1);
+        assert_eq!(
+            state.index_sources(),
+            vec![("BTC".to_owned(), "WBTC".to_owned(), 1)]
+        );
+
+        // A rate fetched from the old source is dropped; one from the new source is a first value.
+        assert!(state
+            .record_index_rate("BTC", 0, rate(131, NOON + 2 * MINUTE), me(), NOON)
+            .is_none());
+        assert_eq!(state.price_state().indices["BTC"].value, None);
+        assert!(state
+            .record_index_rate("BTC", 1, rate(131, NOON + 2 * MINUTE), me(), NOON)
+            .is_some());
+
+        // So does a new Exchange Rate Canister, for every index.
+        state
+            .set_xrc_canister(Principal::from_slice(&[8]), admin(), NOON)
+            .unwrap();
+        let index = &state.price_state().indices["BTC"];
+        assert_eq!((index.value, index.source_generation), (None, 2));
+        let audited = state.audit.len();
+        state
+            .set_xrc_canister(Principal::from_slice(&[8]), admin(), NOON)
+            .unwrap();
+        assert_eq!(state.price_state().indices["BTC"].source_generation, 2);
+        assert_eq!(
+            state.audit.len(),
+            audited,
+            "setting the same canister changes nothing"
+        );
+    }
+
+    #[test]
+    fn a_collateral_asset_is_priced_by_one_underlying_only() {
+        let mut state = state();
+        let input = |asset: &str| UnderlyingParamsInput {
+            lambda: Fixed::from_raw(940_000_000_000),
+            weekend_weight: Fixed::ONE,
+            floor_ratio: Fixed::from_raw(750_000_000_000),
+            mpor_days: 5,
+            oracle_asset_id: Some(AssetId::from(asset.to_owned())),
+        };
+        assert!(matches!(
+            state.set_underlying_params("ETH", input("ckBTC"), admin(), MIDNIGHT),
+            Err(RiskError::InvalidParameter { .. })
+        ));
+        state
+            .set_underlying_params("ETH", input("ckETH"), admin(), MIDNIGHT)
+            .unwrap();
+        state
+            .set_underlying_params("BTC", input("ckBTC"), admin(), MIDNIGHT)
+            .unwrap();
     }
 
     #[test]
