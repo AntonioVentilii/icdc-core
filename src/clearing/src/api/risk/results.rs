@@ -189,7 +189,8 @@ pub struct VolatilityView {
     pub mpor_days: u32,
     /// Volatility time over the next `mpor_days` days, including weekends and calendar events.
     pub mpor_volatility_time: DecimalValue,
-    /// `k x global_k`.
+    /// `k x global_k x stale_factor`, the last being `stale_multiplier` while the underlying's
+    /// index is stale.
     pub k_effective: DecimalValue,
 }
 

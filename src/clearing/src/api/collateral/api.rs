@@ -6,7 +6,7 @@ use shared::{
     constants::{BPS_BASE, USD_DECIMALS},
     types::{
         asset::errors::AssetError, Asset, AssetId, AssetMetrics, BalanceDomain,
-        CollateralAssetConfig, CollateralAssetInfo,
+        CollateralAssetConfig, CollateralAssetInfo, SeriesId,
     },
 };
 
@@ -25,7 +25,10 @@ use crate::{
         types::AssetAmount,
     },
     guards::caller_is_not_anonymous,
-    memory::{ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, DEPOSIT_PLANS, WITHDRAWAL_PLANS},
+    memory::{
+        ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, DEPOSIT_PLANS, POSITIONS, RISK_STATE,
+        SERIES, WITHDRAWAL_PLANS,
+    },
     types::{
         account::AssetAccount,
         margin::AccountState,
@@ -37,7 +40,7 @@ use crate::{
     },
     utils::{
         operation_guard::{OperationGuard, OperationKey},
-        system::RESUME_STAGGER_STEP,
+        system::{now_ns, RESUME_STAGGER_STEP},
         vusd::is_internal_asset,
     },
 };
@@ -235,6 +238,7 @@ async fn withdraw_collateral_for(
     let admission = if holds_reservation {
         None
     } else {
+        ensure_not_exposed_to_a_stale_index(user, now_ns())?;
         Some(admit_new_reservation(&asset_id, domain)?)
     };
 
@@ -436,6 +440,50 @@ struct ReservationAdmission {
 
 /// Admits a new reservation of `asset_id` in `domain` (Settlement when
 /// `None`): the asset must be listed and priced, and allowed in that domain.
+/// Rejects a new withdrawal while the account depends on a stale price index (deleveraging-only
+/// mode, `docs/risk/margin-model.md` section 5.4): through collateral the index prices, or through
+/// a position on a series of its underlying. A withdrawal that already holds a reservation is not
+/// checked: it is only being paid out or refunded.
+fn ensure_not_exposed_to_a_stale_index(
+    user: User,
+    now: u64,
+) -> Result<(), WithdrawCollateralError> {
+    let stale = RISK_STATE.with(|risk| {
+        let risk = risk.borrow();
+        let from_collateral = ACCOUNT_STATES.with(|accounts| {
+            accounts.borrow().get(&user).and_then(|account| {
+                account
+                    .balances
+                    .values()
+                    .flat_map(|assets| assets.iter())
+                    .filter(|(_, amount)| **amount > 0)
+                    .find_map(|(asset_id, _)| risk.deleveraging_only_asset(asset_id, now))
+            })
+        });
+        from_collateral.or_else(|| {
+            POSITIONS.with(|positions| {
+                SERIES.with(|series| {
+                    let series = series.borrow();
+                    positions
+                        .borrow()
+                        .range((user, SeriesId::from(String::new()), None)..)
+                        .take_while(|((owner, _, _), _)| *owner == user)
+                        .filter(|(_, position)| position.net_qty != 0)
+                        .find_map(|((_, series_id, _), _)| {
+                            series
+                                .get(series_id)
+                                .and_then(|s| risk.deleveraging_only_series(s, now))
+                        })
+                })
+            })
+        })
+    });
+    match stale {
+        Some(underlying) => Err(WithdrawCollateralError::DeleveragingOnly { underlying }),
+        None => Ok(()),
+    }
+}
+
 fn admit_new_reservation(
     asset_id: &AssetId,
     domain: Option<BalanceDomain>,

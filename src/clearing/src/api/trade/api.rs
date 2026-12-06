@@ -32,7 +32,7 @@ use crate::{
     payoffs::{get_required_margin, scale_price, RoundingMode},
     trade::{
         orders::cancel_resting_orders,
-        rules::check_trading_rules,
+        rules::{check_deleveraging_only, check_trading_rules},
         service::{execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
     },
@@ -48,6 +48,7 @@ use crate::{
     utils::{
         registry::is_trading_authorized,
         series::{ensure_series_registered, SeriesAccess},
+        system::now_ns,
     },
 };
 
@@ -94,6 +95,19 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
             params.qty,
             &params.price,
         )?;
+
+        let position_before = POSITIONS.with(|positions| {
+            positions
+                .borrow()
+                .get(&(caller, params.series_id.clone(), params.outcome_id.clone()))
+                .map_or(0, |p| p.net_qty)
+        });
+        let position_after = if params.side == Side::Buy {
+            position_before.saturating_add(params.qty)
+        } else {
+            position_before.saturating_sub(params.qty)
+        };
+        check_deleveraging_only(&series, &[(position_before, position_after)], now_ns())?;
 
         let SubmitLimitOrderParams {
             order_id,

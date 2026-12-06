@@ -930,7 +930,9 @@ impl RiskState {
                 params.weekend_weight,
                 events,
             )?,
-            k_effective: effective_multiplier(params.k, self.global.global_k)?,
+            k_effective: self
+                .stale_factor(&underlying, now_ns)
+                .checked_mul(effective_multiplier(params.k, self.global.global_k)?)?,
         })
     }
 }
