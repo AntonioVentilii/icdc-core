@@ -1,5 +1,5 @@
 use core::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use candid::Principal;
 use ic_cdk::{storage, trap};
@@ -23,7 +23,7 @@ use crate::{
         trade::{LimitOrder, OrderId, TradeId, TransferId},
         user::{DepositKey, User, WithdrawalKey},
     },
-    utils::system::now_ns,
+    utils::{operation_guard::OperationKey, system::now_ns},
     PositionProof,
 };
 
@@ -105,6 +105,14 @@ thread_local! {
     /// and generations restart from zero because no suspended call survives an
     /// upgrade to revalidate against them.
     pub static REASSIGNMENT_MARKS: RefCell<BTreeMap<User, ReassignmentMark>> = const { RefCell::new(BTreeMap::new()) };
+    /// Keys held by an [`OperationGuard`](crate::utils::operation_guard::OperationGuard)
+    /// of a call still in flight. **Not** persisted: an upgrade discards every
+    /// suspended call, and the guards they held with them.
+    pub(crate) static IN_FLIGHT_OPERATIONS: RefCell<BTreeSet<OperationKey>> = const { RefCell::new(BTreeSet::new()) };
+    /// Principals allowed to read other principals' equity through
+    /// [`aggregate_total_equity`](crate::api::account::aggregate_total_equity),
+    /// set by a controller. Persisted with the rest of the state.
+    pub static EQUITY_READERS: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Returns the cached transfer fee for `asset_id`, if one has been recorded.
@@ -171,6 +179,7 @@ pub fn save_state() {
         MIGRATION_PLANS.with(|f| f.borrow().clone());
     let reassignment_plans: BTreeMap<ReassignmentKey, ReassignmentPlan> =
         REASSIGNMENT_PLANS.with(|f| f.borrow().clone());
+    let equity_readers: BTreeSet<Principal> = EQUITY_READERS.with(|f| f.borrow().clone());
     let state = StableState {
         config,
         positions,
@@ -195,6 +204,7 @@ pub fn save_state() {
         domain_policies,
         migration_plans,
         reassignment_plans: Some(reassignment_plans),
+        equity_readers: Some(equity_readers),
     };
 
     #[expect(
@@ -245,6 +255,7 @@ pub fn restore_state() {
         domain_policies,
         migration_plans,
         reassignment_plans,
+        equity_readers,
     } = state;
 
     POSITIONS.with(|p: &RefCell<PositionsMap>| {
@@ -281,6 +292,7 @@ pub fn restore_state() {
     DOMAIN_POLICIES.with(|f| *f.borrow_mut() = domain_policies);
     MIGRATION_PLANS.with(|f| *f.borrow_mut() = migration_plans);
     REASSIGNMENT_PLANS.with(|f| *f.borrow_mut() = reassignment_plans.unwrap_or_default());
+    EQUITY_READERS.with(|f| *f.borrow_mut() = equity_readers.unwrap_or_default());
     rebuild_reassignment_marks();
 }
 

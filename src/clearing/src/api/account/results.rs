@@ -1,6 +1,9 @@
-use candid::{CandidType, Deserialize};
+use candid::{CandidType, Deserialize, Principal};
 use serde::Serialize;
-use shared::types::{AssetId, OutcomeId, SeriesId};
+use shared::{
+    impl_from_result,
+    types::{AssetId, OutcomeId, SeriesId},
+};
 
 use super::errors::AccountStateError;
 use crate::types::margin::AccountState;
@@ -41,14 +44,11 @@ pub enum GetAccountStateResult {
     /// Failed to retrieve the account state.
     Err(AccountStateError),
 }
-impl From<Result<AccountStateResponse, AccountStateError>> for GetAccountStateResult {
-    fn from(value: Result<AccountStateResponse, AccountStateError>) -> Self {
-        match value {
-            Ok(v) => GetAccountStateResult::Ok(v),
-            Err(e) => GetAccountStateResult::Err(e),
-        }
-    }
-}
+impl_from_result!(
+    GetAccountStateResult,
+    AccountStateResponse,
+    AccountStateError
+);
 
 /// Aggregate lean of the supplied principal set on a single outcome of a
 /// series.
@@ -85,4 +85,15 @@ pub struct AggregateLean {
     /// Number of distinct supplied principals holding a non-flat position
     /// anywhere on the series (a principal long on two outcomes counts once).
     pub total: u64,
+}
+
+/// One principal's total equity in a balance domain, as returned by
+/// `aggregate_total_equity`.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PrincipalEquity {
+    /// The principal the equity belongs to.
+    pub principal: Principal,
+    /// The same `total_equity_usd` that `get_account_state` reports to the
+    /// account owner for this domain; `0` for a principal with no account.
+    pub total_equity_usd: u128,
 }

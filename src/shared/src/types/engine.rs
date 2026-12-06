@@ -4,7 +4,10 @@ use std::collections::BTreeSet;
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
-use crate::types::series::SocialLimits;
+use crate::{
+    impl_from_result,
+    types::{series::SocialLimits, TradingRules, TradingRulesError},
+};
 
 /// A unique, opaque identifier for an Engine.
 ///
@@ -100,6 +103,10 @@ pub struct Engine {
     pub role_grants: Vec<RoleGrant>,
     /// Optional per-engine override for social market rate limits.
     pub social_limits: Option<SocialLimits>,
+    /// Admission rules for the orders that open exposure on this engine's
+    /// series. Copied into each series the engine creates from then on; `None`
+    /// sets no rule.
+    pub trading_rules: Option<TradingRules>,
     /// Timestamp of engine creation in nanoseconds since UNIX epoch.
     pub created_at_ns: u64,
     /// Timestamp of the last mutation in nanoseconds since UNIX epoch.
@@ -149,6 +156,18 @@ pub struct UpdateEngineAllowedRolesParams {
     pub engine_id: EngineId,
     /// The new set of allowed roles. Replaces the existing set entirely.
     pub allowed_roles: Vec<EngineRole>,
+}
+
+/// Input parameters for setting an Engine's trading rules.
+///
+/// Only Engine admins or canister controllers may set them.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct SetEngineTradingRulesParams {
+    /// The Engine to update.
+    pub engine_id: EngineId,
+    /// The new rules, replacing the current ones; `None` clears them. They
+    /// apply to the series the engine creates from now on.
+    pub trading_rules: Option<TradingRules>,
 }
 
 /// Input parameters for granting a role within an Engine.
@@ -205,6 +224,8 @@ pub enum EngineError {
     RoleNotGranted,
     /// Cannot remove the Engine creator as an admin.
     CannotRemoveCreator,
+    /// The trading rules are not coherent.
+    InvalidTradingRules(TradingRulesError),
 }
 
 /// The result of a `register_engine` operation.
@@ -214,14 +235,7 @@ pub enum RegisterEngineResult {
     Err(EngineError),
 }
 
-impl From<Result<EngineId, EngineError>> for RegisterEngineResult {
-    fn from(value: Result<EngineId, EngineError>) -> Self {
-        match value {
-            Ok(v) => RegisterEngineResult::Ok(v),
-            Err(e) => RegisterEngineResult::Err(e),
-        }
-    }
-}
+impl_from_result!(RegisterEngineResult, EngineId, EngineError);
 
 /// The result of an Engine mutation operation.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -230,11 +244,4 @@ pub enum EngineResult {
     Err(EngineError),
 }
 
-impl From<Result<(), EngineError>> for EngineResult {
-    fn from(value: Result<(), EngineError>) -> Self {
-        match value {
-            Ok(()) => EngineResult::Ok,
-            Err(e) => EngineResult::Err(e),
-        }
-    }
-}
+impl_from_result!(EngineResult, (), EngineError);

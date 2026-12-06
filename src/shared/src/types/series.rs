@@ -5,9 +5,10 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     constants::{DEFAULT_SOCIAL_MAX_PER_HOUR, DEFAULT_SOCIAL_MAX_PER_USER, MAX_LOCALE_LEN},
+    impl_from_result,
     types::{
         description::Description, domain::BalanceDomain, engine::EngineId, groups::TradingAccess,
-        payout::PayoutUnit, price::Price, resolution::Resolution,
+        payout::PayoutUnit, price::Price, resolution::Resolution, trading_rules::TradingRules,
     },
 };
 
@@ -178,6 +179,11 @@ pub struct Series {
     /// The Engine that created this series, if any.
     /// `None` for series created directly by a canister controller.
     pub engine_id: Option<EngineId>,
+    /// The engine's [`TradingRules`] when the series was created, applied by the
+    /// clearing to every order that opens exposure on it. `None` for a series
+    /// whose engine set none, or with no engine. Metadata for the id: it does
+    /// NOT participate in `series_id` hashing.
+    pub trading_rules: Option<TradingRules>,
     /// If this series was forked from another, the source series ID.
     pub forked_from: Option<SeriesId>,
     /// Optional [BCP 47](https://www.rfc-editor.org/info/bcp47) language tag
@@ -883,14 +889,7 @@ pub enum AddSeriesResult {
     Err(SeriesError),
 }
 
-impl From<Result<SeriesId, SeriesError>> for AddSeriesResult {
-    fn from(value: Result<SeriesId, SeriesError>) -> Self {
-        match value {
-            Ok(v) => AddSeriesResult::Ok(v),
-            Err(e) => AddSeriesResult::Err(e),
-        }
-    }
-}
+impl_from_result!(AddSeriesResult, SeriesId, SeriesError);
 
 /// Input parameters for [`update_series_metadata`](../../registry/index.html).
 ///
@@ -1008,6 +1007,7 @@ mod tests {
             trading_access: vec![TradingAccess::Open],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         }
     }
@@ -1528,6 +1528,7 @@ mod tests {
             trading_access: vec![TradingAccess::Open],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
 
@@ -1588,6 +1589,7 @@ mod tests {
             trading_access: vec![TradingAccess::Open],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: Some("en".to_owned()),
         };
 

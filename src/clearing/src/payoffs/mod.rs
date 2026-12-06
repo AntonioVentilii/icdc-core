@@ -60,15 +60,21 @@ pub fn get_unit_payoff(
 
             match series.payoff_type {
                 PayoffType::Binary => {
-                    // Binary Payoff: Pays 1 unit if resolved price > 0, else 0.
-                    // We use Floor for system safety (never payout more than 1 unit due to
-                    // rounding).
+                    // Binary Payoff: the per-unit LONG payout is the resolved
+                    // price, between 0 and 1 unit. Floor for system safety
+                    // (never pay out more than 1 unit due to rounding), and
+                    // clamp to 1 unit: the short's payout is derived as
+                    // `1 - unit` in `get_settlement_value`, which saturates at
+                    // zero, so an oracle price above 1 would otherwise pay the
+                    // long more than the two legs reserved between them.
+                    let unit = 10_u128.pow(asset_decimals);
                     Ok(scale_price(
                         price_value,
                         asset_decimals,
                         source_precision,
                         RoundingMode::Floor,
-                    ))
+                    )
+                    .min(unit))
                 }
 
                 PayoffType::Call => {
@@ -189,6 +195,13 @@ pub fn get_settlement_value(
     position: &Position,
     settlement: &SettlementInput,
 ) -> Result<u128, PayoffError> {
+    // A Social series moves no cash on either leg. `get_unit_payoff` already
+    // returns zero for it, but the short's payout below is `1 - unit`, which
+    // would turn that zero into a full unit for every short contract.
+    if series.balance_domain == BalanceDomain::Social {
+        return Ok(0);
+    }
+
     let qty = position.net_qty;
     let abs_qty = qty.unsigned_abs();
     let asset_decimals = u32::from(USD_DECIMALS);
@@ -426,6 +439,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         }
     }
@@ -460,6 +474,41 @@ mod tests {
             get_settlement_value(&series, &pos_short, &settlement).unwrap(),
             40_000
         );
+    }
+
+    /// A Binary settlement price above one unit must not pay the long more
+    /// than one unit: long plus short stays exactly one unit per contract,
+    /// whatever the oracle submits.
+    #[test]
+    fn binary_settlement_clamps_above_one_unit() {
+        let series = mock_series(PayoffType::Binary, None, 8, PayoutUnit::usd());
+        let position = |net_qty: i128| Position {
+            user: Principal::anonymous().into(),
+            series_id: series.series_id.clone(),
+            outcome_id: None,
+            net_qty,
+            reserved_margin_usd: 0,
+        };
+
+        for value in [100_000_001_u128, 200_000_000, 5_000_000_000] {
+            let settlement = SettlementInput::Price(Price::new(value, 8));
+            assert_eq!(
+                get_unit_payoff(&series, &None, &settlement).unwrap(),
+                10_000,
+                "unit payoff for price {value}"
+            );
+            let long = get_settlement_value(&series, &position(10), &settlement).unwrap();
+            let short = get_settlement_value(&series, &position(-10), &settlement).unwrap();
+            assert_eq!(long, 100_000);
+            assert_eq!(short, 0);
+            assert_eq!(long + short, 10 * 10_000);
+        }
+
+        // Exactly one unit and anything below it are untouched.
+        let at_one = SettlementInput::Price(Price::new(100_000_000, 8));
+        assert_eq!(get_unit_payoff(&series, &None, &at_one).unwrap(), 10_000);
+        let below = SettlementInput::Price(Price::new(99_990_000, 8));
+        assert_eq!(get_unit_payoff(&series, &None, &below).unwrap(), 9_999);
     }
 
     #[test]

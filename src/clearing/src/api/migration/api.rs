@@ -309,6 +309,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
         SERIES.with(|s| s.borrow_mut().insert(series_id.clone(), series));
@@ -468,6 +469,7 @@ mod tests {
                     price: Price::new(500_000, 6),
                     blocked_margin_usd: 500_000,
                     balance_domain: BalanceDomain::Settlement,
+                    vetted_by_rules: None,
                 },
             );
         });

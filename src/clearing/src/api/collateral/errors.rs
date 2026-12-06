@@ -2,7 +2,11 @@ use candid::CandidType;
 use serde::{Deserialize, Serialize};
 use shared::types::{asset::errors::AssetError, AssetId, BalanceDomain};
 
-use crate::{account::reassignment::ReassignmentConflict, types::user::User};
+use crate::{
+    account::reassignment::ReassignmentConflict,
+    types::user::{User, WithdrawalId},
+    utils::operation_guard::OperationInProgress,
+};
 
 /// Errors occurring during collateral deposit.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -22,6 +26,9 @@ pub enum DepositCollateralError {
         /// The principal whose account is being reassigned.
         user: User,
     },
+    /// Another deposit or withdrawal of the same asset by the caller is still
+    /// in flight; retry once it has returned.
+    OperationInProgress,
 }
 
 impl From<ReassignmentConflict> for DepositCollateralError {
@@ -29,6 +36,12 @@ impl From<ReassignmentConflict> for DepositCollateralError {
         Self::AccountUnderReassignment {
             user: conflict.user,
         }
+    }
+}
+
+impl From<OperationInProgress> for DepositCollateralError {
+    fn from(_: OperationInProgress) -> Self {
+        Self::OperationInProgress
     }
 }
 
@@ -57,6 +70,15 @@ pub enum WithdrawCollateralError {
         /// The principal whose account is being reassigned.
         user: User,
     },
+    /// Another deposit or withdrawal of the same asset by the caller is still
+    /// in flight; retry once it has returned.
+    OperationInProgress,
+    /// The withdrawal id already names a withdrawal of another asset or
+    /// amount; a retry must repeat the original request.
+    WithdrawalIdInUse {
+        /// The reused withdrawal id.
+        withdrawal_id: WithdrawalId,
+    },
 }
 
 impl From<ReassignmentConflict> for WithdrawCollateralError {
@@ -64,6 +86,12 @@ impl From<ReassignmentConflict> for WithdrawCollateralError {
         Self::AccountUnderReassignment {
             user: conflict.user,
         }
+    }
+}
+
+impl From<OperationInProgress> for WithdrawCollateralError {
+    fn from(_: OperationInProgress) -> Self {
+        Self::OperationInProgress
     }
 }
 
