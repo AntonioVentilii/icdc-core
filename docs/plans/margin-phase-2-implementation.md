@@ -52,7 +52,7 @@ While an index is stale, for every series whose underlying maps to it (`BASE` or
 
 1. A trade is rejected if it increases the absolute position of either side (`TradeError::DeleveragingOnly`); a trade that only reduces is accepted. Placing a limit order is checked the same way, against the position the order would lead to.
 2. A collateral withdrawal is rejected if the account holds collateral priced by a stale index or a position on a series mapped to one: its equity rests on a price nobody is confirming.
-3. `k_eff` gains its `stale_factor` (`stale_multiplier` while stale) in the published reading; nothing consumes `k_eff` before phase 6.
+3. `k_eff` gains its `stale_factor` (`stale_multiplier` while the underlying is in deleveraging-only mode, that is stale after a first value: an index that never had one gates nothing and multiplies nothing) in the published reading; nothing consumes `k_eff` before phase 6.
 
 The gates apply only to an underlying whose index has been accepted at least once, so configuring an index cannot freeze its series before XRC first answers, and the deploy itself changes nothing until an index is configured.
 

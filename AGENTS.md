@@ -32,7 +32,7 @@ The full list of gates and the CI jobs that enforce them: [`docs/ai/pr-and-ci.md
 
 ## The standard
 
-Every change follows the universal code standard: **[officina `standards/code.md`](https://github.com/AntonioVentilii/officina/blob/main/standards/code.md)**. It is the only copy of those rules; this repository never restates them. Cite a rule by number and name ("rule 5, one value, one place").
+Every change follows the code standard: **[`docs/ai/code-standard.md`](./docs/ai/code-standard.md)**. Cite a rule by number and name ("rule 5, one value, one place").
 
 What `icdc-core` adds on top of it:
 
@@ -70,7 +70,7 @@ When two sources disagree, the higher one wins:
 2. CI (`.github/workflows/`): the checks that must pass.
 3. [`.github/CODEOWNERS`](.github/CODEOWNERS): who reviews what.
 4. [`docs/ai/**`](docs/ai/README.md).
-5. This file and the [universal standard](https://github.com/AntonioVentilii/officina/blob/main/standards/code.md).
+5. This file and the [code standard](./docs/ai/code-standard.md).
 6. Tool layers: `CLAUDE.md`, `.cursor/rules/`, `.github/copilot-instructions.md`.
 
 Explicit instructions from the owner in the conversation override all of them for that task. A contradiction is a bug in the lower source: do not pick a side silently, stop and ask, or fix the lower source in its own change.

@@ -12,7 +12,10 @@ use crate::{
         EXECUTED_TRADES, NEXT_EVENT_ID, POSITIONS,
     },
     payoffs::{get_required_margin, scale_price, RoundingMode},
-    trade::{rules::check_trading_rules, types::ExecuteTradeParams},
+    trade::{
+        rules::{check_deleveraging_only, check_trading_rules},
+        types::ExecuteTradeParams,
+    },
     types::{
         errors::CommonError,
         event::{Event, EventType, SeriesTradePoint},
@@ -50,6 +53,37 @@ pub(crate) async fn internal_execute_trade(params: ExecuteTradeParams) -> Result
     }
 
     execute_trade_impl(&series, params)
+}
+
+/// Executes a trade: [`apply_trade`], behind the deleveraging-only gate
+/// (`docs/risk/margin-model.md`, section 5.4). The gate runs after the checks
+/// that answer a replayed trade and refuse a self-trade, so both keep their
+/// answer.
+pub(crate) fn execute_trade_impl(
+    series: &Series,
+    params: ExecuteTradeParams,
+) -> Result<bool, TradeError> {
+    let replay = EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id));
+    if !replay && params.buyer != params.seller {
+        let (buyer_before, seller_before) = POSITIONS.with(|positions| {
+            let positions = positions.borrow();
+            let net_qty = |user| {
+                positions
+                    .get(&(user, params.series_id.clone(), params.outcome_id.clone()))
+                    .map_or(0, |p| p.net_qty)
+            };
+            (net_qty(params.buyer), net_qty(params.seller))
+        });
+        check_deleveraging_only(
+            series,
+            &[
+                (buyer_before, buyer_before.saturating_add(params.qty)),
+                (seller_before, seller_before.saturating_sub(params.qty)),
+            ],
+            now_ns(),
+        )?;
+    }
+    apply_trade(series, params)
 }
 
 /// Checks that an account can carry the reserved margin a trade leaves it with.
@@ -154,10 +188,7 @@ pub(crate) fn ensure_price_within_payoff_bound(
 /// 2. Validates solvency for both parties.
 /// 3. Atomically updates account balances and positions.
 /// 4. Emits execution events.
-pub(crate) fn execute_trade_impl(
-    series: &Series,
-    params: ExecuteTradeParams,
-) -> Result<bool, TradeError> {
+fn apply_trade(series: &Series, params: ExecuteTradeParams) -> Result<bool, TradeError> {
     if EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id)) {
         return Ok(true);
     }

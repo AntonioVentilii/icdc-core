@@ -16,9 +16,9 @@ use crate::{
     risk::{
         fixed::{Fixed, FixedError},
         params::{
-            DEFAULT_STALE_MULTIPLIER, DEFAULT_XRC_INDEX_INTERVAL_NS, JUMP_LIMIT_BOUNDS,
-            MAX_XRC_SYMBOL_LEN, MIN_SOURCES_MAX, MIN_SOURCES_MIN, STALE_AFTER_MAX_NS,
-            STALE_AFTER_MIN_NS, XRC_CANISTER_ID,
+            canonical_underlying, DEFAULT_STALE_MULTIPLIER, DEFAULT_XRC_INDEX_INTERVAL_NS,
+            JUMP_LIMIT_BOUNDS, MAX_XRC_SYMBOL_LEN, MIN_SOURCES_MAX, MIN_SOURCES_MIN,
+            STALE_AFTER_MAX_NS, STALE_AFTER_MIN_NS, XRC_CANISTER_ID,
         },
     },
 };
@@ -240,6 +240,19 @@ impl UnderlyingIndex {
     }
 }
 
+/// The underlying whose index prices a series' underlying: `BASE` or `BASE/USD` maps to `BASE`.
+/// Any other quote has no index in this phase, so the series is not tied to one.
+#[must_use]
+pub fn index_underlying_of(series_underlying: &str) -> Option<String> {
+    let canonical = series_underlying.trim().to_ascii_uppercase();
+    let base = match canonical.split_once('/') {
+        None => canonical.as_str(),
+        Some((base, "USD")) => base,
+        Some(_) => return None,
+    };
+    canonical_underlying(base).ok()
+}
+
 /// Everything the price index persists. Stored as the optional `prices` field of `RiskState`, so
 /// a phase-1 blob decodes without it.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -268,7 +281,8 @@ impl Default for PriceState {
 #[cfg(test)]
 mod tests {
     use super::{
-        IndexAttemptOutcome, IndexParams, IndexStatus, IndexValue, PriceState, UnderlyingIndex,
+        index_underlying_of, IndexAttemptOutcome, IndexParams, IndexStatus, IndexValue, PriceState,
+        UnderlyingIndex,
     };
     use crate::risk::fixed::Fixed;
 
@@ -433,5 +447,15 @@ mod tests {
             PriceState::default().xrc_canister.to_text(),
             "uf6dk-hyaaa-aaaaq-qaaaq-cai"
         );
+    }
+
+    #[test]
+    fn series_underlyings_map_to_usd_indices() {
+        assert_eq!(index_underlying_of("BTC"), Some("BTC".to_owned()));
+        assert_eq!(index_underlying_of(" btc/usd "), Some("BTC".to_owned()));
+        assert_eq!(index_underlying_of("EUR/JPY"), None);
+        assert_eq!(index_underlying_of("USD/JPY"), None);
+        assert_eq!(index_underlying_of("RULES"), Some("RULES".to_owned()));
+        assert_eq!(index_underlying_of("not an underlying"), None);
     }
 }

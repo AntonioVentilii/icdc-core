@@ -1699,6 +1699,9 @@ type TradeError = variant {
 	};
 	// Failed to communicate with the registry canister.
 	RegistryError : text;
+	// The price index of the series' underlying is stale: only trades and orders that reduce
+	// a position are accepted until it is fresh again.
+	DeleveragingOnly : UnderlyingParams;
 	// The series' trading window has closed, so no new exposure can be opened
 	// on it.
 	//
@@ -1882,7 +1885,8 @@ type VolatilityView = record {
 	// `max(sigma_ewma, floor_ratio x sigma_long_run)`. Absent while the estimate is provisional.
 	sigma_used : opt DecimalValue;
 	mpor_days : nat32;
-	// `k x global_k`.
+	// `k x global_k x stale_factor`, the last being `stale_multiplier` while the underlying's
+	// index is stale.
 	k_effective : DecimalValue;
 	last_date : nat32;
 	returns : nat32
@@ -1900,6 +1904,10 @@ type WithdrawCollateralError = variant {
 	DomainNotAllowed : record { domain : BalanceDomain; asset_id : text };
 	// Overflow during collateral calculation.
 	MathOverflow;
+	// The account holds collateral priced by, or a position on a series of, an underlying whose
+	// price index is stale: its equity rests on a price nobody is confirming. Retry once the
+	// index is fresh.
+	DeleveragingOnly : UnderlyingParams;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
 	// The withdrawal id already names a withdrawal of another asset or
