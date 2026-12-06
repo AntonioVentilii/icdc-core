@@ -11,7 +11,8 @@ pub use shared::types::{
     engine::{
         Engine, EngineError, EngineId, EngineResult, EngineRole, GrantEngineRoleParams,
         RegisterEngineParams, RegisterEngineResult, RevokeEngineRoleParams, RoleGrant,
-        UpdateEngineAdminsParams, UpdateEngineAllowedRolesParams, UpdateEngineParams,
+        SetEngineTradingRulesParams, UpdateEngineAdminsParams, UpdateEngineAllowedRolesParams,
+        UpdateEngineParams,
     },
     groups::{
         CreateGroupParams, CreateGroupResult, Group, GroupError, GroupId, GroupResult,

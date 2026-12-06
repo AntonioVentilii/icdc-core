@@ -1,6 +1,12 @@
 use candid::{CandidType, Nat, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{AssetId, BalanceDomain, OutcomeId, SeriesId, SettlementInput};
+use shared::{
+    constants::{HOUR_NS, MINUTE_NS},
+    types::{
+        asset::errors::AssetError, Asset, AssetId, BalanceDomain, OutcomeId, SeriesId,
+        SettlementInput,
+    },
+};
 
 use crate::{
     api::admin::params::FundType,
@@ -163,6 +169,23 @@ pub struct WithdrawalPlan {
     pub reserved_amount: Option<u128>,
     /// Sum of internal cash (USD) reserved for withdrawal (internal units).
     pub reserved_cash_usd: Option<i128>,
+    /// Transfer attempts not yet proven to have moved nothing: counted when an
+    /// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+    /// saved before this field existed, whose history is unknown, so it is
+    /// never refunded automatically.
+    pub uncertain_attempts: Option<u32>,
+    /// The balance domain `reserved_amount` was debited from, so a refund goes
+    /// back there whatever domain a retry names. `None` on a plan saved before
+    /// this field existed.
+    pub reserved_domain: Option<BalanceDomain>,
+    /// Attempts made so far and when the last one started, for the retry
+    /// schedule of [`retry_decision`]. `None` until the first attempt.
+    pub transfer_retry: Option<TransferRetry>,
+    /// The asset (network and ledger) the transfer is paid in, pinned when
+    /// the amount is reserved or deducted, so a resend reaches the ledger that
+    /// can deduplicate an earlier attempt even if the asset's configuration
+    /// changes. `None` before that, and on plans saved before this field existed.
+    pub asset: Option<Asset>,
 }
 impl WithdrawalPlan {
     /// Retrieves an existing withdrawal plan or creates a new one if it doesn't exist.
@@ -198,11 +221,41 @@ impl WithdrawalPlan {
                 receipt: None,
                 reserved_amount: None,
                 reserved_cash_usd: None,
+                uncertain_attempts: Some(0),
+                reserved_domain: None,
+                transfer_retry: None,
+                asset: None,
             };
 
             m.insert(key, plan.clone());
             plan
         })
+    }
+
+    /// Counts a transfer attempt as uncertain before it is sent, so an attempt
+    /// cut short by an upgrade stays counted.
+    pub fn begin_transfer_attempt(&mut self) {
+        begin_transfer_attempt(&mut self.uncertain_attempts, &mut self.transfer_retry);
+    }
+
+    /// Records the error of a failed attempt and returns whether no attempt of
+    /// this plan can have moved funds, the only case in which a refund is safe.
+    pub fn moved_nothing_after(&mut self, error: &AssetError) -> bool {
+        moved_nothing_after(&mut self.uncertain_attempts, error)
+    }
+
+    /// Returns the plan to [`PlanStatus::Planned`] with a fresh idempotency
+    /// key, after a refund. Call only when [`Self::moved_nothing_after`] holds:
+    /// the new key would not deduplicate an earlier transfer.
+    pub fn restart(&mut self) {
+        self.status = PlanStatus::Planned;
+        self.idempotency_ns = now_ns().into();
+        self.reserved_amount = None;
+        self.reserved_cash_usd = None;
+        self.reserved_domain = None;
+        self.uncertain_attempts = Some(0);
+        self.transfer_retry = None;
+        self.asset = None;
     }
 }
 
@@ -304,6 +357,19 @@ pub struct FundWithdrawalPlan {
     pub status: PlanStatus,
     pub idempotency_ns: PaymentIdempotency,
     pub receipt: Option<PaymentReceipt>,
+    /// Transfer attempts not yet proven to have moved nothing: counted when an
+    /// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+    /// saved before this field existed, whose history is unknown, so it is
+    /// never refunded automatically.
+    pub uncertain_attempts: Option<u32>,
+    /// Attempts made so far and when the last one started, for the retry
+    /// schedule of [`retry_decision`]. `None` until the first attempt.
+    pub transfer_retry: Option<TransferRetry>,
+    /// The asset (network and ledger) the transfer is paid in, pinned when
+    /// the amount is reserved or deducted, so a resend reaches the ledger that
+    /// can deduplicate an earlier attempt even if the asset's configuration
+    /// changes. `None` before that, and on plans saved before this field existed.
+    pub asset: Option<Asset>,
 }
 
 impl FundWithdrawalPlan {
@@ -328,12 +394,119 @@ impl FundWithdrawalPlan {
                 status: PlanStatus::Planned,
                 idempotency_ns,
                 receipt: None,
+                uncertain_attempts: Some(0),
+                transfer_retry: None,
+                asset: None,
             };
 
             m.insert(params.request_id, plan.clone());
             plan
         })
     }
+
+    /// See [`WithdrawalPlan::begin_transfer_attempt`].
+    pub fn begin_transfer_attempt(&mut self) {
+        begin_transfer_attempt(&mut self.uncertain_attempts, &mut self.transfer_retry);
+    }
+
+    /// See [`WithdrawalPlan::moved_nothing_after`].
+    pub fn moved_nothing_after(&mut self, error: &AssetError) -> bool {
+        moved_nothing_after(&mut self.uncertain_attempts, error)
+    }
+
+    /// Returns the plan to [`PlanStatus::Planned`] with a fresh idempotency
+    /// key, after the fund was refunded. Same precondition as
+    /// [`WithdrawalPlan::restart`].
+    pub fn restart(&mut self) {
+        self.status = PlanStatus::Planned;
+        self.idempotency_ns = now_ns().into();
+        self.uncertain_attempts = Some(0);
+        self.transfer_retry = None;
+        self.asset = None;
+    }
+}
+
+/// Automatic transfer attempts a withdrawal plan gets before it is left to an
+/// operator (see `list_stalled_withdrawals`). Calls by the owner still retry.
+pub const MAX_AUTOMATIC_TRANSFER_ATTEMPTS: u32 = 10;
+
+/// Wait after the first failed attempt; it doubles with each further attempt.
+pub const TRANSFER_RETRY_BASE_DELAY_NS: u64 = 5 * MINUTE_NS;
+
+/// The longest wait between two automatic attempts.
+const TRANSFER_RETRY_MAX_DELAY_NS: u64 = 4 * HOUR_NS;
+
+/// How many transfer attempts a withdrawal plan has made, and when the last
+/// one started.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct TransferRetry {
+    /// Attempts started, by the owner or by the automatic resume.
+    pub attempts: u32,
+    /// Start of the last attempt, in nanoseconds since the epoch.
+    pub last_attempt_ns: u64,
+}
+
+/// What the automatic resume does with a withdrawal plan whose transfer has
+/// not landed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetryDecision {
+    /// Resend the transfer now.
+    Due,
+    /// Not yet: the backoff since the last attempt has not elapsed.
+    Wait,
+    /// The automatic attempts are used up; an operator has to look at it.
+    GiveUp,
+}
+
+/// Exponential backoff with a ceiling and a cap on the number of attempts.
+#[must_use]
+pub fn retry_decision(retry: Option<&TransferRetry>, now: u64) -> RetryDecision {
+    let Some(retry) = retry else {
+        return RetryDecision::Due;
+    };
+    if retry.attempts >= MAX_AUTOMATIC_TRANSFER_ATTEMPTS {
+        return RetryDecision::GiveUp;
+    }
+
+    let doublings = retry.attempts.saturating_sub(1);
+    let delay = 2_u64
+        .checked_pow(doublings)
+        .and_then(|factor| factor.checked_mul(TRANSFER_RETRY_BASE_DELAY_NS))
+        .map_or(TRANSFER_RETRY_MAX_DELAY_NS, |delay| {
+            delay.min(TRANSFER_RETRY_MAX_DELAY_NS)
+        });
+
+    if now >= retry.last_attempt_ns.saturating_add(delay) {
+        RetryDecision::Due
+    } else {
+        RetryDecision::Wait
+    }
+}
+
+fn begin_transfer_attempt(
+    uncertain_attempts: &mut Option<u32>,
+    transfer_retry: &mut Option<TransferRetry>,
+) {
+    if let Some(count) = uncertain_attempts {
+        *count = count.saturating_add(1);
+    }
+    let attempts = transfer_retry
+        .as_ref()
+        .map_or(0, |retry| retry.attempts)
+        .saturating_add(1);
+    *transfer_retry = Some(TransferRetry {
+        attempts,
+        last_attempt_ns: now_ns(),
+    });
+}
+
+fn moved_nothing_after(uncertain_attempts: &mut Option<u32>, error: &AssetError) -> bool {
+    if error.moved_nothing() {
+        if let Some(count) = uncertain_attempts {
+            *count = count.saturating_sub(1);
+        }
+    }
+    *uncertain_attempts == Some(0)
 }
 
 /// Unique key for a migration plan.
@@ -541,5 +714,59 @@ impl ReassignmentPlan {
             m.insert(key, plan.clone());
             plan
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use shared::constants::{HOUR_NS, MINUTE_NS};
+
+    use super::{retry_decision, RetryDecision, TransferRetry, MAX_AUTOMATIC_TRANSFER_ATTEMPTS};
+
+    fn after(attempts: u32, last_attempt_ns: u64) -> Option<TransferRetry> {
+        Some(TransferRetry {
+            attempts,
+            last_attempt_ns,
+        })
+    }
+
+    #[test]
+    fn a_plan_that_never_tried_is_due() {
+        assert_eq!(retry_decision(None, 0), RetryDecision::Due);
+    }
+
+    #[test]
+    fn the_wait_doubles_with_each_attempt() {
+        let start = 1_000 * HOUR_NS;
+        for (attempts, wait) in [(1, 5 * MINUTE_NS), (2, 10 * MINUTE_NS), (3, 20 * MINUTE_NS)] {
+            let retry = after(attempts, start);
+            assert_eq!(
+                retry_decision(retry.as_ref(), start + wait - 1),
+                RetryDecision::Wait
+            );
+            assert_eq!(
+                retry_decision(retry.as_ref(), start + wait),
+                RetryDecision::Due
+            );
+        }
+    }
+
+    #[test]
+    fn the_wait_never_exceeds_four_hours() {
+        let start = 1_000 * HOUR_NS;
+        let retry = after(MAX_AUTOMATIC_TRANSFER_ATTEMPTS - 1, start);
+        assert_eq!(
+            retry_decision(retry.as_ref(), start + 4 * HOUR_NS),
+            RetryDecision::Due
+        );
+    }
+
+    #[test]
+    fn automatic_attempts_are_capped() {
+        let retry = after(MAX_AUTOMATIC_TRANSFER_ATTEMPTS, 0);
+        assert_eq!(
+            retry_decision(retry.as_ref(), u64::MAX),
+            RetryDecision::GiveUp
+        );
     }
 }

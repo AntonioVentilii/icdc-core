@@ -150,10 +150,13 @@ One logical change per PR. If you catch yourself writing
 | "Refactor 5 modules into shared `Foo`"      | PR 1: introduce `Foo` + migrate 1 caller. PR 2..N: migrate the others. |
 | "Speed up tests via CI cache + lazy WASMs"  | One PR per layer (CI infra; in-process fixture cache).                 |
 
-This is rule 2 of the
+This is rule 2 (scoped) of the
 [universal standard](https://github.com/AntonioVentilii/officina/blob/main/standards/code.md)
 and part of the review step in
-[`governance.md`](governance.md#plan-implement-review).
+[`governance.md`](governance.md#plan-implement-review). Rule 3 of the
+same standard (parallel, not stacked) is why every PR starts from
+`main` ([§3](#3-base-branch--draft-state)): a PR waits for another only
+when it needs the other's code.
 
 When a wave of dependent PRs is genuinely needed, follow the base
 branch + draft rule in [§3](#3-base-branch--draft-state); atomicity
@@ -223,6 +226,10 @@ build/download scripts for integration), never on `github.sha`, and
 are saved from `main` only. Branches restore `main`'s entry; saving
 per commit or per branch fills the 10 GB repo quota and evicts it.
 
+The `tests.yml` jobs cancel a run on any branch but `main` when a newer
+push to the same branch starts, so only the latest commit spends a
+runner.
+
 ### Ratchets
 
 The `lint` job also enforces quality gates whose thresholds are the
@@ -230,13 +237,13 @@ baseline measured when they were added. They pass today and may only
 get stricter: lower a threshold (or shrink a baseline list) in the PR
 that improves the code, never raise it.
 
-| Gate                                                          | Where                                                                                                          | Baseline                                                                                                                       |
-| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| No `unwrap`, `expect`, `panic!`, `unreachable!` outside tests | `[workspace.lints.clippy]` in `Cargo.toml`; tests allowed by `clippy.toml` and `src/clearing/tests/it/main.rs` | 10 existing sites marked `#[expect(..., reason = "baseline of the quality gate: ...")]`; remove the attribute when you fix one |
-| Function length (`too_many_lines`)                            | `too-many-lines-threshold` in `clippy.toml`                                                                    | 238 lines (`execute_trade_impl`)                                                                                               |
-| Cognitive complexity (`cognitive_complexity`)                 | `cognitive-complexity-threshold` in `clippy.toml`                                                              | 21 (`add_series_impl`)                                                                                                         |
-| Duplicated Rust code (`jscpd`)                                | `.jscpd.json`, run by `scripts/lint.duplication.sh`                                                            | 7.0% of lines (6.99% measured); list the clones with `npx jscpd --reporters console`                                           |
-| Lower layers of the clearing importing `api/`                 | `scripts/lint.layering.sh`                                                                                     | 5 files in its `BASELINE`; the script fails when one is clean and still listed                                                 |
+| Gate                                                          | Where                                                                                                          | Baseline                                                                                                                      |
+| ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| No `unwrap`, `expect`, `panic!`, `unreachable!` outside tests | `[workspace.lints.clippy]` in `Cargo.toml`; tests allowed by `clippy.toml` and `src/clearing/tests/it/main.rs` | 9 existing sites marked `#[expect(..., reason = "baseline of the quality gate: ...")]`; remove the attribute when you fix one |
+| Function length (`too_many_lines`)                            | `too-many-lines-threshold` in `clippy.toml`                                                                    | 238 lines (`execute_trade_impl`)                                                                                              |
+| Cognitive complexity (`cognitive_complexity`)                 | `cognitive-complexity-threshold` in `clippy.toml`                                                              | 21 (`add_series_impl`)                                                                                                        |
+| Duplicated Rust code (`jscpd`)                                | `.jscpd.json`, run by `scripts/lint.duplication.sh`                                                            | 7.0% of lines (6.99% measured); list the clones with `npx jscpd --reporters console`                                          |
+| Lower layers of the clearing importing `api/`                 | `scripts/lint.layering.sh`                                                                                     | 5 files in its `BASELINE`; the script fails when one is clean and still listed                                                |
 
 ## 7. After CI fails
 
@@ -244,7 +251,9 @@ that improves the code, never raise it.
   build whenever it produces a diff. Run `npm run format` locally and
   push the result.
 - **`lint` failed** → run `npm run lint:rust` (auto-fixes clippy where
-  possible). Never silence a lint: `allow_attributes` is denied, and the
+  possible). Clippy runs on every crate of the Cargo workspace, the
+  three canisters and `shared`, for the wasm target, the tests, the
+  examples and the benches (`scripts/lint.rust.sh`). Never silence a lint: `allow_attributes` is denied, and the
   rare justified exception is `#[expect(clippy::…, reason = "…")]`
   agreed in review. Pre-existing
   `pedantic = { level = "deny", priority = -1 }` is intentional.
