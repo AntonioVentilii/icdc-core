@@ -1,6 +1,6 @@
 # Governance
 
-What an agent may touch in `icdc-core`, what it must ask about first, and which page to update for which kind of change. The universal rules are in the [standard](https://github.com/AntonioVentilii/officina/blob/main/standards/code.md); the truth hierarchy is in [`AGENTS.md`](../../AGENTS.md#truth-hierarchy).
+What an agent may touch in `icdc-core`, what it must ask about first, and which page to update for which kind of change. The rules are in the [standard](./code-standard.md); the truth hierarchy is in [`AGENTS.md`](../../AGENTS.md#truth-hierarchy).
 
 ## Generated paths: never edit by hand
 
