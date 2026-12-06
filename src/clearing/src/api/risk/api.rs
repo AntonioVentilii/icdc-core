@@ -2,46 +2,54 @@
 //! of `docs/risk/margin-model.md`). Every query is public; every update is authorized by its guard
 //! and audited.
 
+use std::collections::BTreeMap;
+
 use ic_cdk::api::{is_controller, msg_caller};
 use ic_cdk_macros::{query, update};
-use shared::types::{AssetId, DecimalValue};
+use shared::types::{AssetId, DecimalValue, Series, SeriesId};
 
 use super::{
-    errors::RiskError,
+    errors::{MarkError, RiskError},
     params::{
         AddCalendarEventsParams, AppendHistoryChunkParams, BeginHistoryUploadParams,
-        GetHistoryUploadPointsParams, GetPriceHistoryParams, HistoryUploadParams,
-        ListRiskAuditParams, PendingActionParams, ProposeHistoryRemovalParams,
+        GetHistoryUploadPointsParams, GetMarksParams, GetPriceHistoryParams, HistoryUploadParams,
+        ListRiskAuditParams, MoneyMarketRate, PendingActionParams, ProposeHistoryRemovalParams,
         RemoveCalendarEventParams, RiskAdminParams, SealHistoryUploadParams,
-        SetGlobalRiskMultiplierParams, SetIndexParamsParams, SetRiskMultiplierParams,
-        SetStaleMultiplierParams, SetTimelockDurationParams, SetUnderlyingRiskParamsParams,
-        SetXrcCanisterParams, SetXrcIndexIntervalParams, UnderlyingParams,
+        SetGlobalRiskMultiplierParams, SetIndexParamsParams, SetMarkParamsParams,
+        SetRiskMultiplierParams, SetStaleMultiplierParams, SetTimelockDurationParams,
+        SetUnderlyingRiskParamsParams, SetXrcCanisterParams, SetXrcIndexIntervalParams,
+        SignedDecimalValue, UnderlyingParams,
     },
     results::{
         CalendarEventView, CalendarEventsResult, HistoryUploadStatusView, HistoryUploadView,
         IndexParamsView, IndexResult, IndexStatusView, IndexValueView, IndexView, IndicesResult,
-        PendingActionKindView, PendingActionView, PendingActionsResult, PriceHistoryResult,
-        PriceParamsResult, PriceParamsView, PricePointView, RiskAuditEntryView, RiskChangeResult,
-        RiskChangeView, RiskCountResult, RiskGovernanceResult, RiskGovernanceView, RiskIdResult,
-        RiskIdsResult, RiskUnitResult, UnderlyingRiskParamsResult, UnderlyingRiskParamsView,
-        VolatilityResult, VolatilityView,
+        MarkDetailView, MarkParamsView, MarkResult, MarkSettingsResult, MarkSettingsView,
+        MarkSourceView, MarkView, MarksResult, PendingActionKindView, PendingActionView,
+        PendingActionsResult, PriceHistoryResult, PriceParamsResult, PriceParamsView,
+        PricePointView, RiskAuditEntryView, RiskChangeResult, RiskChangeView, RiskCountResult,
+        RiskGovernanceResult, RiskGovernanceView, RiskIdResult, RiskIdsResult, RiskUnitResult,
+        SeriesMarkView, UnderlyingMarkParamsView, UnderlyingRiskParamsResult,
+        UnderlyingRiskParamsView, VolatilityResult, VolatilityView,
     },
 };
 use crate::{
     guards::{caller_is_controller, caller_is_risk_admin, caller_is_risk_admin_or_controller},
-    memory::RISK_STATE,
+    memory::{LIMIT_ORDERS, RISK_STATE, SERIES},
     risk::{
-        fixed::Fixed,
+        fixed::{Fixed, DECIMALS},
         history::{PricePoint, UploadStatus},
         index::{IndexParams, IndexStatus, IndexValue, UnderlyingIndex},
+        marks::{Mark, MarkDetail, MarkParams, MarkSource, Marker},
         params::canonical_underlying,
-        state::{MultiplierCaller, NewEvent, RiskChangeOutcome, UnderlyingParamsInput},
+        state::{MultiplierCaller, NewEvent, RiskChangeOutcome, RiskState, UnderlyingParamsInput},
         timelock::TimelockedAction,
     },
+    types::trade::{LimitOrder, OrderId},
     utils::system::now_ns,
 };
 
 const DEFAULT_HISTORY_LIMIT: u32 = 1_000;
+const MAX_MARKS_PER_QUERY: usize = 100;
 const MAX_HISTORY_LIMIT: u32 = 5_000;
 const DEFAULT_AUDIT_LIMIT: u32 = 100;
 const MAX_AUDIT_LIMIT: u32 = 1_000;
@@ -75,6 +83,13 @@ fn decimal(value: Fixed) -> Result<DecimalValue, RiskError> {
     value
         .to_decimal()
         .map_err(|e| RiskError::ArithmeticError(format!("{value}: {e}")))
+}
+
+fn signed(value: Fixed) -> SignedDecimalValue {
+    SignedDecimalValue {
+        value: value.raw(),
+        decimals: DECIMALS,
+    }
 }
 
 fn points_view(points: &[PricePoint], limit: usize) -> Result<Vec<PricePointView>, RiskError> {
@@ -527,6 +542,22 @@ fn pending_kind_view(action: &TimelockedAction) -> Result<PendingActionKindView,
                 to_ns: *to_ns,
             }
         }
+        TimelockedAction::ChangeMoneyMarketRate { currency, from, to } => {
+            PendingActionKindView::ChangeMoneyMarketRate {
+                currency: currency.clone(),
+                from: signed(*from),
+                to: signed(*to),
+            }
+        }
+        TimelockedAction::ChangeMarkParams {
+            underlying,
+            from,
+            to,
+        } => PendingActionKindView::ChangeMarkParams {
+            underlying: underlying.clone(),
+            from: mark_params_view(from)?,
+            to: mark_params_view(to)?,
+        },
     })
 }
 
@@ -845,4 +876,241 @@ pub fn get_price_params() -> PriceParamsResult {
             })
         })
         .into()
+}
+
+// ----- Marks -----
+
+fn mark_params_view(params: &MarkParams) -> Result<MarkParamsView, RiskError> {
+    Ok(MarkParamsView {
+        mark_band: decimal(params.mark_band)?,
+        iv_band: decimal(params.iv_band)?,
+        impact_notional_usd: decimal(params.impact_notional)?,
+        basis_time_constant_ns: params.basis_time_constant_ns,
+    })
+}
+
+fn mark_view(mark: &Mark, now_ns: u64) -> Result<MarkView, RiskError> {
+    Ok(MarkView {
+        time_ns: now_ns,
+        index: decimal(mark.index)?,
+        index_stale: mark.index_stale,
+        forward: decimal(mark.forward)?,
+        mark: decimal(mark.mark)?,
+        source: match mark.source {
+            MarkSource::Model => MarkSourceView::Model,
+            MarkSource::Book => MarkSourceView::Book,
+            MarkSource::BookImplied => MarkSourceView::BookImplied,
+        },
+        impact_bid: mark.quotes.bid.map(decimal).transpose()?,
+        impact_ask: mark.quotes.ask.map(decimal).transpose()?,
+        detail: match mark.detail {
+            MarkDetail::Linear {
+                liquidation_mark,
+                basis_average,
+            } => MarkDetailView::Linear {
+                liquidation_mark: decimal(liquidation_mark)?,
+                basis_average: signed(basis_average),
+            },
+            MarkDetail::Option {
+                volatility,
+                volatility_time,
+                discount,
+            } => MarkDetailView::Option {
+                volatility: decimal(volatility)?,
+                volatility_time: decimal(volatility_time)?,
+                discount: decimal(discount)?,
+            },
+        },
+    })
+}
+
+/// The mark of each series of `series_ids`, in order, or the reason it has none. Fails as a
+/// whole only when more than [`MAX_MARKS_PER_QUERY`] series are asked for.
+fn get_marks_impl(
+    state: &RiskState,
+    series: &BTreeMap<SeriesId, Series>,
+    orders: &BTreeMap<OrderId, LimitOrder>,
+    series_ids: Vec<SeriesId>,
+    now_ns: u64,
+) -> Result<Vec<SeriesMarkView>, RiskError> {
+    if series_ids.len() > MAX_MARKS_PER_QUERY {
+        return Err(RiskError::LimitReached(format!(
+            "at most {MAX_MARKS_PER_QUERY} series per call"
+        )));
+    }
+    let mut marker = Marker::new(state, orders, now_ns);
+    Ok(series_ids
+        .into_iter()
+        .map(|series_id| {
+            let mark = series
+                .get(&series_id)
+                .ok_or(MarkError::UnknownSeries)
+                .and_then(|series| marker.mark(series))
+                .and_then(|mark| {
+                    mark_view(&mark, now_ns)
+                        .map_err(|e| MarkError::ArithmeticError(format!("{e:?}")))
+                });
+            SeriesMarkView {
+                series_id,
+                mark: match mark {
+                    Ok(view) => MarkResult::Ok(Box::new(view)),
+                    Err(error) => MarkResult::Err(error),
+                },
+            }
+        })
+        .collect())
+}
+
+/// Sets the annual simple money-market rate of a currency, which the forward of every series
+/// quoted in or on it carries. The first rate of a currency applies at once; every later change
+/// waits behind the timelock, whatever its sign. Bounded to -5% to 100%.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn set_money_market_rate(params: MoneyMarketRate) -> RiskChangeResult {
+    let MoneyMarketRate { currency, rate } = params;
+    Fixed::from_scaled(rate.value, rate.decimals)
+        .map_err(|e| RiskError::InvalidParameter {
+            parameter: "rate".to_owned(),
+            reason: e.to_string(),
+        })
+        .and_then(|rate| {
+            RISK_STATE.with(|s| {
+                s.borrow_mut()
+                    .set_money_market_rate(&currency, rate, msg_caller(), now_ns())
+            })
+        })
+        .map(change_view)
+        .into()
+}
+
+/// Sets how the book of an underlying's series may move their marks. A change that only tightens
+/// the parameters in force applies at once; any loosening waits behind the timelock.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn set_mark_params(params: SetMarkParamsParams) -> RiskChangeResult {
+    let SetMarkParamsParams {
+        underlying,
+        mark_band,
+        iv_band,
+        impact_notional_usd,
+        basis_time_constant_ns,
+    } = params;
+    let parsed = || {
+        Ok(MarkParams {
+            mark_band: fixed("mark_band", &mark_band)?,
+            iv_band: fixed("iv_band", &iv_band)?,
+            impact_notional: fixed("impact_notional_usd", &impact_notional_usd)?,
+            basis_time_constant_ns,
+        })
+    };
+    parsed()
+        .and_then(|params| {
+            RISK_STATE.with(|s| {
+                s.borrow_mut()
+                    .set_mark_params(&underlying, params, msg_caller(), now_ns())
+            })
+        })
+        .map(change_view)
+        .into()
+}
+
+/// The mark of each series asked for, in order: its price for margin, profit and loss, and
+/// liquidation, or the reason it has none. One series failing does not fail the others. Marks
+/// are published and not yet consumed. At most 100 series per call.
+#[query]
+#[must_use]
+pub fn get_marks(params: GetMarksParams) -> MarksResult {
+    let GetMarksParams { series: series_ids } = params;
+    RISK_STATE
+        .with(|state| {
+            SERIES.with(|series| {
+                LIMIT_ORDERS.with(|orders| {
+                    get_marks_impl(
+                        &state.borrow(),
+                        &series.borrow(),
+                        &orders.borrow(),
+                        series_ids,
+                        now_ns(),
+                    )
+                })
+            })
+        })
+        .into()
+}
+
+/// The money-market rate of every currency that has one and the mark parameters in force for
+/// every underlying.
+#[query]
+#[must_use]
+pub fn get_mark_params() -> MarkSettingsResult {
+    RISK_STATE
+        .with(|s| {
+            let state = s.borrow();
+            let rates = state
+                .mark_state()
+                .rates
+                .iter()
+                .map(|(currency, rate)| MoneyMarketRate {
+                    currency: currency.clone(),
+                    rate: signed(*rate),
+                })
+                .collect();
+            let underlyings = state
+                .underlyings
+                .keys()
+                .map(|underlying| {
+                    Ok(UnderlyingMarkParamsView {
+                        underlying: underlying.clone(),
+                        params: mark_params_view(&state.mark_params(underlying))?,
+                    })
+                })
+                .collect::<Result<Vec<_>, RiskError>>()?;
+            Ok(MarkSettingsView { rates, underlyings })
+        })
+        .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use shared::types::SeriesId;
+
+    use super::{get_marks_impl, MAX_MARKS_PER_QUERY};
+    use crate::{
+        api::risk::{
+            errors::{MarkError, RiskError},
+            results::MarkResult,
+        },
+        risk::state::RiskState,
+    };
+
+    fn ids(count: usize) -> Vec<SeriesId> {
+        (0..count)
+            .map(|i| SeriesId::from(format!("series-{i}")))
+            .collect()
+    }
+
+    #[test]
+    fn get_marks_answers_for_each_series_in_order_and_caps_the_request() {
+        let state = RiskState::default();
+        let (series, orders) = (BTreeMap::new(), BTreeMap::new());
+
+        let marks = get_marks_impl(&state, &series, &orders, ids(MAX_MARKS_PER_QUERY), 0).unwrap();
+        assert_eq!(marks.len(), MAX_MARKS_PER_QUERY);
+        for (entry, id) in marks.iter().zip(ids(MAX_MARKS_PER_QUERY)) {
+            assert_eq!(entry.series_id, id);
+            assert!(matches!(
+                entry.mark,
+                MarkResult::Err(MarkError::UnknownSeries)
+            ));
+        }
+        assert!(get_marks_impl(&state, &series, &orders, vec![], 0)
+            .unwrap()
+            .is_empty());
+        assert!(matches!(
+            get_marks_impl(&state, &series, &orders, ids(MAX_MARKS_PER_QUERY + 1), 0),
+            Err(RiskError::LimitReached(_))
+        ));
+    }
 }

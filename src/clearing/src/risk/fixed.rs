@@ -116,7 +116,13 @@ impl Fixed {
     /// Converts a [`DecimalValue`], truncating digits beyond 12 decimals.
     pub fn from_decimal(value: &DecimalValue) -> Result<Self, FixedError> {
         let mantissa = i128::try_from(value.value).map_err(|_| FixedError::Overflow)?;
-        let decimals = u32::from(value.decimals);
+        Self::from_scaled(mantissa, value.decimals)
+    }
+
+    /// `mantissa / 10^decimals`, which may be negative, truncating digits beyond 12 decimals
+    /// toward zero.
+    pub fn from_scaled(mantissa: i128, decimals: u8) -> Result<Self, FixedError> {
+        let decimals = u32::from(decimals);
         let own = u32::from(DECIMALS);
         if decimals <= own {
             let factor = 10_i128
@@ -343,6 +349,18 @@ mod tests {
             DecimalValue::new(1_500_000_000_000, 12)
         );
         assert_eq!(Fixed::from_int(-1).to_decimal(), Err(FixedError::Negative));
+    }
+
+    #[test]
+    fn scaled_values_keep_their_sign() {
+        assert_eq!(
+            Fixed::from_scaled(-25, 3).unwrap(),
+            Fixed::from_raw(-25_000_000_000)
+        );
+        assert_eq!(Fixed::from_scaled(4, 0).unwrap(), Fixed::from_int(4));
+        // Digits beyond 12 decimals are truncated toward zero.
+        assert_eq!(Fixed::from_scaled(-1_999, 15).unwrap().raw(), -1);
+        assert_eq!(Fixed::from_scaled(i128::MAX, 0), Err(FixedError::Overflow));
     }
 
     #[test]

@@ -73,7 +73,7 @@ A put is priced from its own formula, not from the call by parity, so parity is 
 
 ### 3.2 The book
 
-One pass over `LIMIT_ORDERS` for the series gives the bids from the highest price down and the asks from the lowest up; the impact price of a side is the price of the order at which the cumulative `qty x F` reaches `impact_notional`. A side whose resting size is smaller has no impact price. This reads the book the clearing already keeps; nothing new is stored. Orders are keyed by id, so the pass is linear in the number of resting orders of the canister: acceptable for a query and for one pass per index round, and replaced by a per-series index of the book if the measured budget of phase 6 asks for it.
+One pass over `LIMIT_ORDERS` gives, for every series, the bids from the highest price down and the asks from the lowest up; the impact price of a side is the price of the order at which the cumulative `qty x F` reaches `impact_notional`. A side whose resting size is smaller has no impact price. This reads the book the clearing already keeps; nothing new is stored. Orders are keyed by id, so the pass is linear in the number of resting orders of the canister, once per query and once per index round whatever the number of series: acceptable today, and replaced by a per-series index of the book if the measured budget of phase 6 asks for it.
 
 ### 3.3 `Linear`
 
@@ -81,7 +81,7 @@ Decision 8. The average of the basis is updated in the index round (`risk/xrc.rs
 
 ### 3.4 `Call`, `Put`
 
-Decisions 9 to 11, on `risk/black76.rs`. The strike comes from `Series::strike`; a series without one answers with an error. The view carries the price, the volatility used (daily, per unit of volatility time), the volatility time to expiry, the forward, the discount and the source (`BookImplied` or `Model`).
+Decisions 9 to 11, on `risk/black76.rs`. The strike comes from `Series::strike`; a series without one answers with an error. The view carries the price, the volatility used (daily, per unit of volatility time), the volatility time to expiry, the forward, the discount and the source (`BookImplied` or `Model`). Volatility time is measured up to ten years ahead; an option expiring later answers with an arithmetic error instead of a loop over every day to its expiry.
 
 ### 3.5 Governance
 
@@ -89,11 +89,10 @@ Decisions 9 to 11, on `risk/black76.rs`. The strike comes from `Series::strike`;
 | ---------------------------------------------------------------------------------------- | ----------------------------------------------------- |
 | First rate of a currency                                                                 | Immediate                                             |
 | Any later change of a rate                                                               | Timelocked (`ChangeMoneyMarketRate`, `from` and `to`) |
-| First mark parameters of an underlying                                                   | Immediate                                             |
 | Narrow `mark_band` or `iv_band`, raise `impact_notional`, lengthen `basis_time_constant` | Immediate                                             |
 | Any loosening of the mark parameters                                                     | Timelocked (`ChangeMarkParams`, `from` and `to`)      |
 
-A pending change records the value it changes from and is rejected at execution if that value moved; an immediate tightening withdraws a pending change on the same key (phase 1's rules). Every change is audited.
+A pending change records the value it changes from and is rejected at execution if that value moved; an immediate tightening withdraws a pending change on the same key (phase 1's rules). Every change is audited. An underlying that never had mark parameters set is on the defaults of section 4, and the same rule holds against them: its first setting applies at once only if it loosens none of them.
 
 ## 4. Parameters
 
@@ -114,7 +113,7 @@ Per underlying (`MarkParams`):
 
 `mark_band` and `iv_band` are the design's (section 13). `impact_notional` and `basis_time_constant` are new: the design says "liquid" and "exponential average" without a number (approved on 6 December 2026, with their defaults).
 
-Constants in `risk/params.rs`: the 365-day year of the carry. Constants of the maths (the switch at 2, the 60 levels, the tolerances, the cap of 100 iterations, the search bound of 8) live next to the function that owns them, in D1.
+Constants in `risk/params.rs`: the 365-day year of the carry, and `USD`, the quote of every index, which `index.rs` and `xrc.rs` each spelled out before. Constants of the maths (the switch at 2, the 60 levels, the tolerances, the cap of 100 iterations, the search bound of 8) live next to the function that owns them, in D1.
 
 ## 5. Pull requests
 
@@ -138,17 +137,18 @@ D1:
 
 D2:
 
-| File                                                       | Content                                                                          |
-| ---------------------------------------------------------- | -------------------------------------------------------------------------------- |
-| `src/clearing/src/risk/marks.rs`                           | `MarkState`, `MarkParams`, the forward, the impact prices, the marks (pure)      |
-| `src/clearing/src/risk/volatility.rs`                      | Volatility time from now to a time, sharing the day weights of `volatility_time` |
-| `src/clearing/src/risk/params.rs`                          | Bounds and defaults of section 4                                                 |
-| `src/clearing/src/risk/timelock.rs`, `risk/state.rs`       | `ChangeMoneyMarketRate`, `ChangeMarkParams`, their execution                     |
-| `src/clearing/src/risk/xrc.rs`                             | The update of the basis averages at the end of an index round                    |
-| `src/clearing/src/api/risk/{api,params,results,errors}.rs` | The endpoints of section 7                                                       |
-| `src/clearing/src/lib.rs`, `src/clearing/clearing.did`     | The new types in scope of `export_candid!`, the regenerated Candid               |
-| `src/clearing/tests/it/marks.rs`                           | Integration tests                                                                |
-| `docs/ai/{patterns,reusability,domain}.md`                 | The mark as the price of a series, its sources, the new shared functions         |
+| File                                                          | Content                                                                                   |
+| ------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `src/clearing/src/risk/marks.rs`                              | `MarkState`, `MarkParams`, the forward, the impact prices, the marks (pure)               |
+| `src/clearing/src/risk/volatility.rs`                         | Volatility time from now to a time, sharing the day weights of `volatility_time`          |
+| `src/clearing/src/risk/params.rs`                             | Bounds and defaults of section 4                                                          |
+| `src/clearing/src/risk/fixed.rs`                              | `Fixed::from_scaled`, the conversion of a signed decimal, which `from_decimal` now shares |
+| `src/clearing/src/risk/timelock.rs`, `risk/state.rs`          | `ChangeMoneyMarketRate`, `ChangeMarkParams`, their execution                              |
+| `src/clearing/src/risk/xrc.rs`                                | The update of the basis averages at the end of an index round                             |
+| `src/clearing/src/api/risk/{api,params,results,errors}.rs`    | The endpoints of section 7                                                                |
+| `src/clearing/src/lib.rs`, `src/clearing/clearing.did`        | The new types in scope of `export_candid!`, the regenerated Candid                        |
+| `src/clearing/tests/it/marks.rs`, `tests/it/{prices,risk}.rs` | Integration tests; the index and backfill helpers they share                              |
+| `docs/ai/{patterns,reusability,domain}.md`                    | The mark as the price of a series, its sources, the new shared functions                  |
 
 ## 7. Endpoints (D2)
 
@@ -161,10 +161,12 @@ Updates:
 
 Queries, public:
 
-- `get_marks { series_ids }`, at most 100 ids: one entry per id, in order, each either a mark or the reason there is none (unknown series, payoff without a mark, no index, a rate not set, provisional volatility, an arithmetic error). One series failing does not fail the others, and no failure is replaced by a figure. A single series is a list of one, so there is no second endpoint for it.
-- `get_mark_params`: the rates and the mark parameters of every underlying.
+- `get_marks { series }`, at most 100 ids (the field is not `series_ids`, because a record of that one field already exists under two other names and Candid, which names types by their shape, would have renamed those): one entry per id, in order, each either a mark or the reason there is none (unknown series, payoff without a mark, no index, a rate not set, provisional volatility, an arithmetic error). One series failing does not fail the others, and no failure is replaced by a figure. A single series is a list of one, so there is no second endpoint for it.
+- `get_mark_params`: the rate of every currency that has one, and the mark parameters in force for every underlying (its own, or the defaults).
 
 A mark entry: the series, the time, the index value and whether it is stale, the forward, `mark` and its source; for `Linear` the `liquidation_mark` and the basis average; for options the fields of section 3.4. Both impact prices are returned when they exist, so a reader can see why a book was or was not used.
+
+A rate and the basis average can be negative, and `DecimalValue` cannot: they travel as `SignedDecimalValue` (`value`, an integer with its sign, and `decimals`), a new type of the risk API. The argument of `set_money_market_rate` and an entry of the rates `get_mark_params` lists are one type, `MoneyMarketRate`, for the same reason `get_marks` avoids `series_ids`.
 
 The new variants of `PendingActionKindView` change a type that existing queries return, so D2 carries the breaking-change marker.
 
@@ -198,6 +200,7 @@ D2, integration (PocketIC, `xrc_mock`): rates and parameters set through the tim
 - **"Liquid" is defined by impact prices and the band** (decision 7), with one new parameter, `impact_notional`; the average of the basis has another, `basis_time_constant`.
 - **A discount factor on options** (decision 11).
 - **Rates change only through the timelock after their first setting**, in both directions (decision 5).
+- **The first mark parameters of an underlying are immediate only when they loosen none of the defaults** (section 3.5). The approved plan made any first setting immediate; since the defaults are in force until then, that would have let one loosening per underlying skip the timelock.
 - **No option mark while the volatility is provisional** (decision 9), and no mark at all without both rates (decision 4).
 - **Marks are published, not consumed**, and section 5.3 waits for the phase that consumes them (decision 12).
 - **The option's forward is the model forward**, also when a `Linear` series of the same expiry has a liquid book: one input fewer that a book can move.

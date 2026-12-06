@@ -96,6 +96,33 @@ pub const DEFAULT_STALE_MULTIPLIER: Fixed = Fixed::from_raw(1_500_000_000_000);
 /// history, as the Coinbase daily candles of the crypto backfill do.
 pub const DAILY_SAMPLE_WINDOW_NS: u64 = HOUR_NS;
 
+/// The currency every index and every series priced by one is quoted in.
+pub const USD: &str = "USD";
+/// The year a forward's carry accrues over: 365 days, whatever the calendar year.
+pub const YEAR_NS: u64 = 365 * 24 * HOUR_NS;
+/// A money-market rate is an annual simple rate between -5% and 100%.
+pub const MONEY_MARKET_RATE_MIN: Fixed = Fixed::from_raw(-50_000_000_000);
+pub const MONEY_MARKET_RATE_MAX: Fixed = Fixed::ONE;
+pub const MARK_BAND_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(1_000_000_000),
+    max: Fixed::from_raw(100_000_000_000),
+};
+pub const DEFAULT_MARK_BAND: Fixed = Fixed::from_raw(10_000_000_000);
+pub const IV_BAND_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(50_000_000_000),
+    max: Fixed::ONE,
+};
+pub const DEFAULT_IV_BAND: Fixed = Fixed::from_raw(250_000_000_000);
+/// In USD.
+pub const IMPACT_NOTIONAL_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_int(100),
+    max: Fixed::from_int(10_000_000),
+};
+pub const DEFAULT_IMPACT_NOTIONAL: Fixed = Fixed::from_int(10_000);
+pub const BASIS_TIME_CONSTANT_MIN_NS: u64 = 5 * MINUTE_NS;
+pub const BASIS_TIME_CONSTANT_MAX_NS: u64 = 24 * HOUR_NS;
+pub const DEFAULT_BASIS_TIME_CONSTANT_NS: u64 = HOUR_NS;
+
 /// Parameters of one underlying.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct UnderlyingRiskParams {
@@ -193,6 +220,47 @@ pub fn canonical_underlying(raw: &str) -> Result<String, RiskError> {
     }
 }
 
+/// Canonical form of a currency code: trimmed, upper case, 1 to 16 characters among `A-Z` and
+/// `0-9`. The base of a series priced by an index (`BTC` of `BTC/USD`) is one.
+pub fn canonical_currency(raw: &str) -> Result<String, RiskError> {
+    let canonical = raw.trim().to_ascii_uppercase();
+    let valid = !canonical.is_empty()
+        && canonical.len() <= MAX_UNDERLYING_LEN
+        && canonical
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    if valid {
+        Ok(canonical)
+    } else {
+        Err(RiskError::InvalidParameter {
+            parameter: "currency".to_owned(),
+            reason: format!("must be 1 to {MAX_UNDERLYING_LEN} characters of A-Z and 0-9"),
+        })
+    }
+}
+
+pub fn check_money_market_rate(rate: Fixed) -> Result<(), RiskError> {
+    if rate < MONEY_MARKET_RATE_MIN || rate > MONEY_MARKET_RATE_MAX {
+        return Err(RiskError::InvalidParameter {
+            parameter: "rate".to_owned(),
+            reason: format!("must be between {MONEY_MARKET_RATE_MIN} and {MONEY_MARKET_RATE_MAX}"),
+        });
+    }
+    Ok(())
+}
+
+pub fn check_basis_time_constant(time_constant_ns: u64) -> Result<(), RiskError> {
+    if !(BASIS_TIME_CONSTANT_MIN_NS..=BASIS_TIME_CONSTANT_MAX_NS).contains(&time_constant_ns) {
+        return Err(RiskError::InvalidParameter {
+            parameter: "basis_time_constant_ns".to_owned(),
+            reason: format!(
+                "must be between {BASIS_TIME_CONSTANT_MIN_NS} and {BASIS_TIME_CONSTANT_MAX_NS} nanoseconds"
+            ),
+        });
+    }
+    Ok(())
+}
+
 impl From<FixedError> for RiskError {
     fn from(error: FixedError) -> Self {
         Self::ArithmeticError(error.to_string())
@@ -202,8 +270,11 @@ impl From<FixedError> for RiskError {
 #[cfg(test)]
 mod tests {
     use super::{
-        canonical_underlying, check_mpor_days, check_timelock_duration, UnderlyingRiskParams,
-        MULTIPLIER_BOUNDS, TIMELOCK_DURATION_MAX_NS, TIMELOCK_DURATION_MIN_NS,
+        canonical_currency, canonical_underlying, check_basis_time_constant,
+        check_money_market_rate, check_mpor_days, check_timelock_duration, UnderlyingRiskParams,
+        BASIS_TIME_CONSTANT_MAX_NS, BASIS_TIME_CONSTANT_MIN_NS, MONEY_MARKET_RATE_MAX,
+        MONEY_MARKET_RATE_MIN, MULTIPLIER_BOUNDS, TIMELOCK_DURATION_MAX_NS,
+        TIMELOCK_DURATION_MIN_NS,
     };
     use crate::{api::risk::errors::RiskError, risk::fixed::Fixed};
 
@@ -250,6 +321,23 @@ mod tests {
         check_timelock_duration(TIMELOCK_DURATION_MAX_NS).unwrap();
         assert!(check_timelock_duration(TIMELOCK_DURATION_MIN_NS - 1).is_err());
         assert!(check_timelock_duration(TIMELOCK_DURATION_MAX_NS + 1).is_err());
+    }
+
+    #[test]
+    fn currencies_are_canonicalized_and_rates_bounded() {
+        assert_eq!(canonical_currency(" usd ").unwrap(), "USD");
+        assert_eq!(canonical_currency("USDC").unwrap(), "USDC");
+        for raw in ["", "EUR/USD", "US D", "ABCDEFGHIJKLMNOPQ"] {
+            assert!(canonical_currency(raw).is_err(), "{raw}");
+        }
+        check_money_market_rate(MONEY_MARKET_RATE_MIN).unwrap();
+        check_money_market_rate(MONEY_MARKET_RATE_MAX).unwrap();
+        assert!(check_money_market_rate(Fixed::from_raw(-50_000_000_001)).is_err());
+        assert!(check_money_market_rate(Fixed::from_raw(1_000_000_000_001)).is_err());
+        check_basis_time_constant(BASIS_TIME_CONSTANT_MIN_NS).unwrap();
+        check_basis_time_constant(BASIS_TIME_CONSTANT_MAX_NS).unwrap();
+        assert!(check_basis_time_constant(BASIS_TIME_CONSTANT_MIN_NS - 1).is_err());
+        assert!(check_basis_time_constant(BASIS_TIME_CONSTANT_MAX_NS + 1).is_err());
     }
 
     #[test]

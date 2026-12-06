@@ -17,17 +17,14 @@ use ic_xrc_types::{
 use shared::types::DecimalValue;
 
 use crate::{
-    memory::{ASSET_METRICS, RISK_STATE},
+    memory::{ASSET_METRICS, LIMIT_ORDERS, RISK_STATE, SERIES},
     risk::{
         fixed::Fixed,
         index::{IndexAttemptOutcome, IndexValue},
-        params::{XRC_MAX_CLOCK_SKEW_NS, XRC_REQUEST_CYCLES},
+        params::{USD, XRC_MAX_CLOCK_SKEW_NS, XRC_REQUEST_CYCLES},
     },
     utils::system::{canister_id, now_ns},
 };
-
-/// The quote of every index: the Exchange Rate Canister's US dollar.
-const USD: &str = "USD";
 
 const NS_PER_SECOND: u64 = 1_000_000_000;
 
@@ -137,6 +134,24 @@ async fn run_round() {
         let rate = fetch(xrc, &symbol).await;
         apply(&underlying, source_generation, rate);
     }
+    update_basis_averages();
+}
+
+/// Moves the basis average of every `Linear` series towards what its book shows, on the forwards
+/// this round's rates give (phase 3 plan, section 3.3).
+fn update_basis_averages() {
+    let now = now_ns();
+    SERIES.with(|series| {
+        LIMIT_ORDERS.with(|orders| {
+            RISK_STATE.with(|state| {
+                state.borrow_mut().update_basis_averages(
+                    series.borrow().values(),
+                    &orders.borrow(),
+                    now,
+                );
+            });
+        });
+    });
 }
 
 /// Schedules the next index round after the current interval. Called from `init` and

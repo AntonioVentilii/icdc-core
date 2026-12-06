@@ -505,6 +505,12 @@ type GetHistoryUploadPointsParams = record {
 	limit : opt nat32;
 	upload_id : nat64
 };
+type GetMarksParams = record {
+	// The ids of the series to mark, at most 100. The field is not called `series_ids`: a
+	// record of that one field already exists under other names, and Candid, which names types
+	// by their shape, would rename those in the interface.
+	series : vec text
+};
 // Input parameters for retrieving a user's position in a series.
 type GetPositionParams = record {
 	// Optional outcome identifier for categorical markets.
@@ -821,6 +827,96 @@ type ListSettledSeriesParams = record {
 	// response to the relevant subset.
 	balance_domain : opt BalanceDomain
 };
+// What a mark carries beyond its price, by payoff.
+type MarkDetailView = variant {
+	Linear : record {
+		// The mark liquidation reads: `forward x (1 + basis_average)`.
+		liquidation_mark : DecimalValue;
+		// The exponential average of the basis the book was observed at, as a fraction of the
+		// forward.
+		basis_average : SignedDecimalValue
+	};
+	Option : record {
+		// The volatility the price uses, daily, per unit of volatility time.
+		volatility : DecimalValue;
+		// Volatility time to expiry, in days.
+		volatility_time : DecimalValue;
+		// The value today of one USD paid at expiry.
+		discount : DecimalValue
+	}
+};
+// Why a series has no mark (`docs/risk/margin-model.md`, section 5.2). A series without a mark
+// answers with one of these, never with a figure.
+type MarkError = variant {
+	// No money-market rate is set for this currency.
+	RateNotSet : text;
+	// A `Call` or `Put` series without a strike.
+	MissingStrike;
+	// The series' underlying maps to no price index.
+	NoIndex : text;
+	// The clearing does not know this series.
+	UnknownSeries;
+	// No floored volatility for this underlying yet: too little history, or an estimate still
+	// provisional.
+	VolatilityUnavailable : text;
+	// The index of this underlying has never had a value.
+	IndexNotEstablished : text;
+	// The payoff has no mark: `Binary` and `Categorical` series stay fully collateralized.
+	NoMarkForPayoff;
+	// A fixed-point computation failed, or its result is not a price (a forward or a discount
+	// that is not positive).
+	ArithmeticError : text
+};
+// How the book of an underlying's series may move their marks.
+type MarkParamsView = record {
+	// Size, in USD at the model forward, a side of the book must hold for its quote to count.
+	impact_notional_usd : DecimalValue;
+	// How far from the model volatility an implied volatility may lie and still be used.
+	iv_band : DecimalValue;
+	// How far from the model forward the book may take the mark of a `Linear` series.
+	mark_band : DecimalValue;
+	// Time constant of the average of the observed basis.
+	basis_time_constant_ns : nat64
+};
+// A mark, or the reason there is none.
+type MarkResult = variant { Ok : MarkView; Err : MarkError };
+type MarkSettingsResult = variant { Ok : MarkSettingsView; Err : RiskError };
+// Everything marks are configured with.
+type MarkSettingsView = record {
+	underlyings : vec UnderlyingMarkParamsView;
+	rates : vec MoneyMarketRate
+};
+// Where a mark comes from.
+type MarkSourceView = variant {
+	// The mid of the book of a liquid `Linear` series, within `mark_band` of the model.
+	Book;
+	// Black-76 with the volatility implied by both quotes of the book, within `iv_band` of the
+	// model's.
+	BookImplied;
+	// The carry-adjusted forward, or Black-76 on it with the model volatility.
+	Model
+};
+// The mark of a series: its price for margin, profit and loss, and liquidation. Published, not
+// yet consumed.
+type MarkView = record {
+	// The price at which the asks hold the impact notional, if they do.
+	impact_ask : opt DecimalValue;
+	// The price at which the bids hold the impact notional, if they do.
+	impact_bid : opt DecimalValue;
+	source : MarkSourceView;
+	// The mark, in USD per unit of the underlying.
+	mark : DecimalValue;
+	detail : MarkDetailView;
+	// The index is stale: the mark stands on its last value.
+	index_stale : bool;
+	// The index value the mark is built on, in USD per unit of the underlying.
+	index : DecimalValue;
+	// When the mark was computed.
+	time_ns : nat64;
+	// The carry-adjusted model forward.
+	forward : DecimalValue
+};
+type MarksResult = variant { Ok : vec SeriesMarkView; Err : RiskError };
 type MigrateDomainParams = record {
 	from_domain : BalanceDomain;
 	migration_id : text;
@@ -832,6 +928,14 @@ type MigrationError = variant {
 	SameDomain;
 	InFlightPlansExist;
 	Common : CommonError
+};
+// A currency and its money-market rate: what `set_money_market_rate` takes and what
+// `get_mark_params` lists. One type for both, since Candid would give them one name anyway.
+type MoneyMarketRate = record {
+	// Annual simple rate as a fraction: `0.04` is 4%. Between -5% and 100%.
+	rate : SignedDecimalValue;
+	// Currency code, for example `USD` or `BTC`. Canonicalized to upper case.
+	currency : text
 };
 // Represents a native asset on an EVM-compatible chain
 // (for example ETH on Ethereum/Base, POL on Polygon, or BNB on BSC).
@@ -934,10 +1038,20 @@ type PendingActionKindView = variant {
 	LowerGlobalRiskMultiplier : record { to : DecimalValue; from : DecimalValue };
 	AddRiskAdmin : RiskAdminParams;
 	ChangeXrcIndexInterval : record { to_ns : nat64; from_ns : nat64 };
+	ChangeMarkParams : record {
+		to : MarkParamsView;
+		from : MarkParamsView;
+		underlying : text
+	};
 	LowerRiskMultiplier : record {
 		to : DecimalValue;
 		from : DecimalValue;
 		underlying : text
+	};
+	ChangeMoneyMarketRate : record {
+		to : SignedDecimalValue;
+		from : SignedDecimalValue;
+		currency : text
 	};
 	RemoveHistoryPoints : record {
 		from_date : nat32;
@@ -1323,6 +1437,8 @@ type Series = record {
 	// If this series was forked from another, the source series ID.
 	forked_from : opt text
 };
+// The answer of `get_marks` for one series.
+type SeriesMarkView = record { series_id : text; mark : MarkResult };
 // One aggregated price-history candle: every executed trade on a series whose
 // timestamp falls in a single fixed-width bucket, summarized into the
 // open/high/low/close + volume a chart plots.
@@ -1429,6 +1545,19 @@ type SetIndexParamsParams = record {
 	stale_after_ns : nat64;
 	// Symbol of the underlying at the Exchange Rate Canister, quoted against USD.
 	xrc_symbol : text
+};
+type SetMarkParamsParams = record {
+	// Size, in USD at the model forward, a side of the book must hold for its quote to count.
+	impact_notional_usd : DecimalValue;
+	// How far from the model volatility an implied volatility may lie and still be used, as a
+	// fraction.
+	iv_band : DecimalValue;
+	underlying : text;
+	// How far from the model forward the book may take the mark of a `Linear` series, as a
+	// fraction.
+	mark_band : DecimalValue;
+	// Time constant of the average of the observed basis.
+	basis_time_constant_ns : nat64
 };
 type SetRiskMultiplierParams = record { k : DecimalValue; underlying : text };
 type SetStaleMultiplierParams = record { multiplier : DecimalValue };
@@ -1569,6 +1698,13 @@ type SettlementStatusView = record {
 };
 // Represents the side of an order or trade.
 type Side = variant { Buy; Sell };
+// A decimal that may be negative: `value / 10^decimals`.
+type SignedDecimalValue = record {
+	// The number of decimal places (exponent).
+	decimals : nat8;
+	// The numeric value (mantissa), with its sign.
+	value : int
+};
 type SocialReward = record {
 	// A short title for the reward (e.g., "Pizza 🍕").
 	title : text;
@@ -1823,6 +1959,11 @@ type TransferRetry = record {
 	attempts : nat32;
 	// Start of the last attempt, in nanoseconds since the epoch.
 	last_attempt_ns : nat64
+};
+// The mark parameters in force for an underlying: its own, or the defaults.
+type UnderlyingMarkParamsView = record {
+	underlying : text;
+	params : MarkParamsView
 };
 // Identifies one underlying.
 type UnderlyingParams = record { underlying : text };
@@ -2199,6 +2340,13 @@ service : (Config) -> {
 	) query;
 	// The price index of an underlying: value, status, pending jump and last attempt.
 	get_index : (UnderlyingParams) -> (IndexResult) query;
+	// The money-market rate of every currency that has one and the mark parameters in force for
+	// every underlying.
+	get_mark_params : () -> (MarkSettingsResult) query;
+	// The mark of each series asked for, in order: its price for margin, profit and loss, and
+	// liquidation, or the reason it has none. One series failing does not fail the others. Marks
+	// are published and not yet consumed. At most 100 series per call.
+	get_marks : (GetMarksParams) -> (MarksResult) query;
 	// Retrieves all active limit orders for the caller.
 	get_orders : () -> (vec LimitOrder) query;
 	// Retrieves a specific position for the caller.
@@ -2430,6 +2578,13 @@ service : (Config) -> {
 	// configuration and a change that only tightens it apply at once; a loosening, or a change of
 	// symbol, waits behind the timelock.
 	set_index_params : (SetIndexParamsParams) -> (RiskChangeResult);
+	// Sets how the book of an underlying's series may move their marks. A change that only tightens
+	// the parameters in force applies at once; any loosening waits behind the timelock.
+	set_mark_params : (SetMarkParamsParams) -> (RiskChangeResult);
+	// Sets the annual simple money-market rate of a currency, which the forward of every series
+	// quoted in or on it carries. The first rate of a currency applies at once; every later change
+	// waits behind the timelock, whatever its sign. Bounded to -5% to 100%.
+	set_money_market_rate : (MoneyMarketRate) -> (RiskChangeResult);
 	// Sets the principal of the Series Registry canister.
 	//
 	// This principal is used to discover and validate derivative series.
