@@ -47,7 +47,7 @@ The switch at 2 is where the two methods meet: the series multiplies the error o
 
 ### 2.2 Black-76
 
-`Black76::new(kind, forward, strike, discount)` checks its inputs (forward and strike strictly positive, discount in `(0, 1]`) and computes `ln(forward / strike)` once. Then:
+`Black76::new(kind, forward, strike, discount)` checks its inputs (forward, strike and discount strictly positive; the discount exceeds 1 when the USD rate is negative) and computes `ln(forward / strike)` once. Then:
 
 - `price(stdev)`: `discount x (F x N(d1) - K x N(d2))` for a call, `discount x (K x N(-d2) - F x N(-d1))` for a put, `d1 = ln(F / K) / stdev + stdev / 2`, `d2 = d1 - stdev`. At zero `stdev` it is the discounted intrinsic value, and it is never below it. Error below `5 x 10^-11` of the larger of forward and strike, plus two raw units (`3.1 x 10^-11` measured on a grid of 2,496 options: forwards from 0.0065 to 100,000, strikes from a fifth of the forward to five times it, `stdev` from 0.001 to 7.9).
 - `vega(stdev)`: `discount x F x n(d1)`, the derivative with respect to `stdev`.

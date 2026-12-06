@@ -46,6 +46,9 @@ pub fn norm_pdf(x: Fixed) -> Result<Fixed, FixedError> {
 /// `norm_cdf(x) + norm_cdf(-x)` is exactly 1, and the result is exactly 0 or 1 from
 /// [`TAIL_CUTOFF`] on.
 pub fn norm_cdf(x: Fixed) -> Result<Fixed, FixedError> {
+    if x <= Fixed::ZERO.checked_sub(TAIL_CUTOFF)? {
+        return Ok(Fixed::ZERO);
+    }
     if x < Fixed::ZERO {
         upper_tail(Fixed::ZERO.checked_sub(x)?)
     } else {
@@ -154,6 +157,7 @@ mod tests {
             norm_cdf(Fixed::from_raw(i128::MIN + 1)).unwrap(),
             Fixed::ZERO
         );
+        assert_eq!(norm_cdf(Fixed::from_raw(i128::MIN)).unwrap(), Fixed::ZERO);
     }
 
     #[test]

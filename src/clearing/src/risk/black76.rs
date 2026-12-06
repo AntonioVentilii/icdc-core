@@ -78,8 +78,9 @@ impl Black76 {
     /// An option of `kind` struck at `strike` on an underlying whose forward to expiry is
     /// `forward`, with `discount` the value today of one unit paid at expiry.
     ///
-    /// Fails when the forward or the strike is not strictly positive, when the discount is not in
-    /// `(0, 1]`, or when `forward / strike` is zero at 12 decimals.
+    /// Fails when the forward, the strike or the discount is not strictly positive, or when
+    /// `forward / strike` is zero at 12 decimals. The discount may exceed 1: a negative rate makes
+    /// one unit at expiry worth more than one today.
     pub fn new(
         kind: OptionKind,
         forward: Fixed,
@@ -92,7 +93,7 @@ impl Black76 {
         if strike <= Fixed::ZERO {
             return Err(Black76Error::NonPositiveStrike);
         }
-        if discount <= Fixed::ZERO || discount > Fixed::ONE {
+        if discount <= Fixed::ZERO {
             return Err(Black76Error::DiscountOutOfRange);
         }
         Ok(Self {
@@ -146,7 +147,7 @@ impl Black76 {
     pub fn vega(&self, stdev: Fixed) -> Result<Fixed, Black76Error> {
         let d1 = match self.d1_d2(stdev)? {
             Some((d1, _)) => d1,
-            None if self.log_moneyness == Fixed::ZERO => Fixed::ZERO,
+            None if self.forward == self.strike => Fixed::ZERO,
             None => return Ok(Fixed::ZERO),
         };
         Ok(self
@@ -538,6 +539,9 @@ mod tests {
         assert_close(call.vega(Fixed::ZERO).unwrap(), 39_894_228_040_100, 1_000);
         let off_the_money = option(Call, 100 * SCALE, 101 * SCALE, SCALE);
         assert_eq!(off_the_money.vega(Fixed::ZERO).unwrap(), Fixed::ZERO);
+        // One raw unit off the strike: the ratio rounds to 1 at 12 decimals, the limit is still 0.
+        let just_off = option(Call, 100 * SCALE + 1, 100 * SCALE, SCALE);
+        assert_eq!(just_off.vega(Fixed::ZERO).unwrap(), Fixed::ZERO);
     }
 
     #[test]
@@ -640,8 +644,12 @@ mod tests {
         assert_eq!(new(SCALE, 0, SCALE), Err(Black76Error::NonPositiveStrike));
         assert_eq!(new(SCALE, SCALE, 0), Err(Black76Error::DiscountOutOfRange));
         assert_eq!(
-            new(SCALE, SCALE, SCALE + 1),
+            new(SCALE, SCALE, -SCALE),
             Err(Black76Error::DiscountOutOfRange)
+        );
+        assert!(
+            new(SCALE, SCALE, SCALE + SCALE / 20).is_ok(),
+            "a negative rate gives a discount above 1"
         );
         // A forward so far below the strike that their ratio is zero at 12 decimals.
         assert_eq!(
