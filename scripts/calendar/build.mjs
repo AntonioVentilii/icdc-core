@@ -355,15 +355,15 @@ async function fredReleaseDates(sourceId, source) {
 			`${sourceId}: FRED_API_KEY is not set (free key: https://fred.stlouisfed.org/docs/api/api_key.html)`
 		);
 	}
-	const today = new Date().toISOString().slice(0, 10);
+	// FRED lists only the next scheduled date of a release, and none in the days right after a
+	// release. Read the most recent dates too, so the count check sees the series is alive; past
+	// dates are dropped later like every other source's.
 	const url = new URL(source.url);
 	url.searchParams.set('api_key', key);
 	url.searchParams.set('file_type', 'json');
 	url.searchParams.set('include_release_dates_with_no_data', 'true');
-	url.searchParams.set('realtime_start', today);
-	url.searchParams.set('realtime_end', '9999-12-31');
-	url.searchParams.set('sort_order', 'asc');
-	url.searchParams.set('limit', '1000');
+	url.searchParams.set('sort_order', 'desc');
+	url.searchParams.set('limit', '24');
 	const body = JSON.parse(await fetchText(url.toString()));
 	if (!Array.isArray(body.release_dates)) {
 		throw new Error(`${sourceId}: unexpected FRED response`);

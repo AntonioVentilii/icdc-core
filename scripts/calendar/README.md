@@ -50,6 +50,6 @@ Times are converted to UTC with the official time-zone database built into Node,
 | Bank of Korea MPB meeting dates                                                   | KRW         | 10:00 Seoul, convention                         |
 | US CPI and Employment Situation release dates, from the BLS schedule through FRED | all         | 08:30 New York, published                       |
 
-The FRED sources need a free API key in `FRED_API_KEY` (<https://fred.stlouisfed.org/docs/api/api_key.html>): the BLS site itself refuses automated clients. Without the key they are skipped and the US events other than FOMC are missing from every calendar.
+The FRED sources need a free API key in `FRED_API_KEY` (<https://fred.stlouisfed.org/docs/api/api_key.html>): the BLS site itself refuses automated clients. Without the key they are skipped and the US events other than FOMC are missing from every calendar. FRED lists only the next date of each release, so CPI and payrolls usually have one future event, and none in the days right after a release: rebuild and reload the calendar at least once a month.
 
 Not covered automatically (see `unsupported` in `config.json`): RBNZ, Banxico, Banco Central do Brasil, Banco Central de Chile, MAS, the Central Bank of the Republic of China (Taiwan) and the People's Bank of China. Their events can be added by hand with `add_calendar_events`, citing the official page.
