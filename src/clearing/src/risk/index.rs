@@ -143,6 +143,9 @@ pub struct UnderlyingIndex {
     /// A move beyond the jump limit, waiting for a later rate near it to confirm it.
     pub pending_jump: Option<IndexValue>,
     pub last_attempt: Option<IndexAttempt>,
+    /// Incremented whenever the source changes (the symbol, or the Exchange Rate Canister). A
+    /// rate fetched under another generation comes from the old source and is discarded.
+    pub source_generation: u64,
 }
 
 /// `|value / reference - 1| <= limit`, for a positive `reference`.
@@ -164,7 +167,17 @@ impl UnderlyingIndex {
             value: None,
             pending_jump: None,
             last_attempt: None,
+            source_generation: 0,
         }
+    }
+
+    /// Starts over on a new source: the value and any pending jump came from the old one, so
+    /// neither may anchor or confirm a rate from the new one. The next rate is accepted as a
+    /// first value, and rates still in flight from the old source are discarded.
+    pub fn change_source(&mut self) {
+        self.value = None;
+        self.pending_jump = None;
+        self.source_generation = self.source_generation.wrapping_add(1);
     }
 
     /// Offers a rate. Accepts it, holds it as a pending jump, or ignores it, and returns what
