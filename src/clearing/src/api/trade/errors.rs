@@ -6,7 +6,7 @@ use crate::{
     account::reassignment::ReassignmentConflict,
     types::{
         errors::CommonError,
-        trade::{OrderId, TradingRuleViolation},
+        trade::{DeleveragingOnly, OrderId, TradingRuleViolation},
         user::User,
     },
 };
@@ -122,6 +122,20 @@ pub enum TradeError {
         /// The lowest share cost allowed, as a fraction of one payout unit.
         min_share_cost: DecimalValue,
     },
+    /// The price index of the series' underlying is stale: only trades and orders that reduce
+    /// a position are accepted until it is fresh again.
+    DeleveragingOnly {
+        /// The underlying whose index is stale.
+        underlying: String,
+    },
+}
+
+impl From<DeleveragingOnly> for TradeError {
+    fn from(violation: DeleveragingOnly) -> Self {
+        Self::DeleveragingOnly {
+            underlying: violation.underlying,
+        }
+    }
 }
 
 impl From<TradingRuleViolation> for TradeError {

@@ -7,15 +7,18 @@ use shared::types::{
     Series, SeriesId,
 };
 
-use crate::types::{
-    event::Event,
-    margin::{AccountState, Position},
-    plans::{
-        DepositPlan, FundWithdrawalPlan, MigrationKey, MigrationPlan, ReassignmentKey,
-        ReassignmentPlan, SettlementPlan, WithdrawalPlan,
+use crate::{
+    risk::state::RiskState,
+    types::{
+        event::Event,
+        margin::{AccountState, Position},
+        plans::{
+            DepositPlan, FundWithdrawalPlan, MigrationKey, MigrationPlan, ReassignmentKey,
+            ReassignmentPlan, SettlementPlan, WithdrawalPlan,
+        },
+        trade::{LimitOrder, OrderId, TradeId, TransferId},
+        user::{DepositKey, User, WithdrawalKey},
     },
-    trade::{LimitOrder, OrderId, TradeId, TransferId},
-    user::{DepositKey, User, WithdrawalKey},
 };
 
 /// A cryptographically signed proof of an open position, used for cross-canister transfers.
@@ -110,4 +113,7 @@ pub struct StableState {
     /// `aggregate_total_equity`. Optional so blobs written before the list
     /// existed still decode (see `docs/ai/migrations.md`).
     pub equity_readers: Option<BTreeSet<Principal>>,
+    /// Risk engine state. Optional so blobs written before the risk engine existed still decode
+    /// (see `docs/ai/migrations.md`).
+    pub risk: Option<RiskState>,
 }

@@ -30,7 +30,6 @@ use shared::types::{
 use super::{
     constants::VUSD_ASSET_ID, pic_canister::PicCanisterTrait as _, test_environment::TestSetup,
 };
-use crate::utils::constants::{CKUSDC_LEDGER, ICP_LEDGER};
 
 /// Default expiry for test series, so series created through the plain helpers
 /// are never accidentally expired.
@@ -165,7 +164,7 @@ impl TradeHelperTrait for TestSetup {
     fn setup_icp(&self) {
         self.setup_icrc_asset(SetupIcrcAsset {
             asset_id: "ICP",
-            ledger_id: Principal::from_text(ICP_LEDGER).unwrap(),
+            ledger_id: self.ledgers["ICP"].canister_id(),
             price_usd_value: 15_000_000,
             price_decimals: 6,
             haircut_bps: 200, // 2% haircut
@@ -177,7 +176,7 @@ impl TradeHelperTrait for TestSetup {
     fn setup_ckusdc(&self) {
         self.setup_icrc_asset(SetupIcrcAsset {
             asset_id: "ckUSDC",
-            ledger_id: Principal::from_text(CKUSDC_LEDGER).unwrap(),
+            ledger_id: self.ledgers["ckUSDC"].canister_id(),
             price_usd_value: 1_000_000,
             price_decimals: 6,
             haircut_bps: 100, // 1% haircut

@@ -9,8 +9,9 @@ use crate::{
         api::{mint_complete_set_logic, redeem_complete_set_logic},
         tests::utils::*,
     },
+    memory::{ACCOUNT_STATES, POSITIONS},
     trade::types::ExecuteTradeParams,
-    types::trade::TradeId,
+    types::{trade::TradeId, user::User},
 };
 
 #[test]
@@ -318,4 +319,221 @@ fn categorical_short_loss() {
     // Seller (Short A): receives 0. Final = 100k - 60k = 40k.
     verify_cash_balance(buyer, 160_000);
     verify_cash_balance(seller, 40_000);
+}
+
+fn three_outcome_series(id: &str) -> (Series, [OutcomeId; 3]) {
+    let ids = ["A", "B", "C"].map(|name| OutcomeId::from(name.to_owned()));
+    let series = Series {
+        resolution: Resolution::new("Resolved per oracle at expiry"),
+        series_id: SeriesId::from(id.to_owned()),
+        underlying: "EVENT".to_owned(),
+        expiry_ns: 2_000_000_000,
+        start_ns: None,
+        payoff_type: PayoffType::Categorical,
+        strike: None,
+        settlement_cap: None,
+        price_precision: 8,
+        payout_unit: PayoutUnit::usd(),
+        outcomes: Some(
+            ids.iter()
+                .map(|id| Outcome {
+                    id: id.clone(),
+                    title: id.as_str().to_owned(),
+                    description: None,
+                    icon_url: None,
+                })
+                .collect(),
+        ),
+        oracle_source: "oracle".to_owned(),
+        creator: Principal::anonymous(),
+        created_at_ns: 1_000_000_000,
+        title: "Three outcomes".to_owned(),
+        description: Description::plain("Three outcomes"),
+        icon_url: None,
+        banner_url: None,
+        balance_domain: BalanceDomain::Settlement,
+        trading_access: vec![],
+        engine_id: None,
+        forked_from: None,
+        trading_rules: None,
+        locale: None,
+    };
+    (series, ids)
+}
+
+/// `buyer` buys `qty` of every outcome from `seller`, each at its own price.
+fn buy_every_outcome(
+    series: &Series,
+    ids: &[OutcomeId; 3],
+    buyer: User,
+    seller: User,
+    qty: i128,
+    prices: [Price; 3],
+) {
+    for (outcome_id, price) in ids.iter().zip(prices) {
+        execute_trade_checked(
+            series,
+            ExecuteTradeParams {
+                trade_id: TradeId::from(format!(
+                    "{}_{}",
+                    series.series_id.as_str(),
+                    outcome_id.as_str()
+                )),
+                series_id: series.series_id.clone(),
+                outcome_id: Some(outcome_id.clone()),
+                buyer,
+                seller,
+                qty,
+                price,
+                buyer_unblock_amount: None,
+                seller_unblock_amount: None,
+            },
+        );
+    }
+}
+
+fn cash_of(user: User) -> i128 {
+    ACCOUNT_STATES.with(|accounts| {
+        accounts.borrow().get(&user).map_or(0, |account| {
+            account.get_cash_balance_usd(BalanceDomain::Settlement)
+        })
+    })
+}
+
+/// A set assembled on the book above par must realise its loss when it is
+/// redeemed. The buyer pays 1.00 for each of three outcomes (3.00 a set, the
+/// sellers reserve nothing at that price): redeeming ten sets returns their
+/// value of 10 against a cost of 30, so the buyer is down 20, which is exactly
+/// what the sellers collect at settlement. Releasing the margin without the
+/// cash entry would leave the buyer whole and the sellers 20 richer, out of
+/// nothing.
+#[test]
+fn redeeming_a_set_bought_above_par_realises_the_loss() {
+    let buyer = create_test_user(1);
+    let seller = create_test_user(2);
+    let (series, ids) = three_outcome_series("above_par");
+    setup_test_state(vec![(buyer, 1_000_000), (seller, 0)]);
+
+    let one = || Price::new(1, 0);
+    buy_every_outcome(&series, &ids, buyer, seller, 10, [one(), one(), one()]);
+    verify_reserved_margin(buyer, 300_000);
+    verify_reserved_margin(seller, 0);
+
+    redeem_complete_set_logic(buyer, &series.series_id, &series, 10).expect("redeem failed");
+    verify_cash_balance(buyer, 800_000);
+    verify_reserved_margin(buyer, 0);
+    for id in &ids {
+        verify_position_qty(buyer, &series.series_id, Some(id), 0);
+    }
+
+    settle_series_checked(&series, &SettlementInput::Outcome(ids[0].clone()));
+    verify_cash_balance(buyer, 800_000);
+    verify_cash_balance(seller, 200_000);
+    assert_eq!(
+        cash_of(buyer) + cash_of(seller),
+        1_000_000,
+        "the series must be zero-sum across redemption and settlement"
+    );
+}
+
+/// The mirror case: a set bought below par (0.30 an outcome, 0.90 a set)
+/// realises its gain of 0.10 a set on redemption, and the sellers lose the
+/// same amount at settlement.
+#[test]
+fn redeeming_a_set_bought_below_par_realises_the_gain() {
+    let buyer = create_test_user(1);
+    let seller = create_test_user(2);
+    let (series, ids) = three_outcome_series("below_par");
+    setup_test_state(vec![(buyer, 1_000_000), (seller, 1_000_000)]);
+
+    let cheap = || Price::new(30, 2);
+    buy_every_outcome(
+        &series,
+        &ids,
+        buyer,
+        seller,
+        10,
+        [cheap(), cheap(), cheap()],
+    );
+    verify_reserved_margin(buyer, 90_000);
+    verify_reserved_margin(seller, 210_000);
+
+    redeem_complete_set_logic(buyer, &series.series_id, &series, 10).expect("redeem failed");
+    verify_cash_balance(buyer, 1_010_000);
+    verify_reserved_margin(buyer, 0);
+
+    settle_series_checked(&series, &SettlementInput::Outcome(ids[1].clone()));
+    verify_cash_balance(seller, 990_000);
+    verify_reserved_margin(seller, 0);
+    assert_eq!(cash_of(buyer) + cash_of(seller), 2_000_000);
+}
+
+/// Redeeming part of a holding releases that share of each position's cost
+/// and leaves the rest untouched: 4 of 10 sets bought at 0.40 an outcome
+/// release 1.60 of margin per outcome and realise 4.00 - 4.80 = -0.80.
+#[test]
+fn partial_redemption_settles_the_redeemed_share_only() {
+    let buyer = create_test_user(1);
+    let seller = create_test_user(2);
+    let (series, ids) = three_outcome_series("partial");
+    setup_test_state(vec![(buyer, 1_000_000), (seller, 1_000_000)]);
+
+    let price = || Price::new(40, 2);
+    buy_every_outcome(
+        &series,
+        &ids,
+        buyer,
+        seller,
+        10,
+        [price(), price(), price()],
+    );
+    verify_reserved_margin(buyer, 120_000);
+
+    redeem_complete_set_logic(buyer, &series.series_id, &series, 4).expect("redeem failed");
+    verify_cash_balance(buyer, 992_000);
+    verify_reserved_margin(buyer, 72_000);
+    POSITIONS.with(|positions| {
+        let positions = positions.borrow();
+        for id in &ids {
+            let position = positions
+                .get(&(buyer, series.series_id.clone(), Some(id.clone())))
+                .expect("position must remain");
+            assert_eq!(position.net_qty, 6);
+            assert_eq!(position.reserved_margin_usd, 24_000);
+        }
+    });
+}
+
+/// A holder missing one outcome has no set to redeem, and the refusal leaves
+/// the two positions it does hold exactly as they were.
+#[test]
+fn redeeming_without_every_outcome_changes_nothing() {
+    let buyer = create_test_user(1);
+    let seller = create_test_user(2);
+    let (series, ids) = three_outcome_series("incomplete");
+    setup_test_state(vec![(buyer, 1_000_000), (seller, 1_000_000)]);
+
+    for outcome_id in &ids[..2] {
+        execute_trade_checked(
+            &series,
+            ExecuteTradeParams {
+                trade_id: TradeId::from(format!("incomplete_{}", outcome_id.as_str())),
+                series_id: series.series_id.clone(),
+                outcome_id: Some(outcome_id.clone()),
+                buyer,
+                seller,
+                qty: 10,
+                price: Price::new(40, 2),
+                buyer_unblock_amount: None,
+                seller_unblock_amount: None,
+            },
+        );
+    }
+
+    let result = redeem_complete_set_logic(buyer, &series.series_id, &series, 10);
+    assert!(result.is_err(), "expected a refusal, got {result:?}");
+    verify_cash_balance(buyer, 1_000_000);
+    verify_reserved_margin(buyer, 80_000);
+    verify_position_qty(buyer, &series.series_id, Some(&ids[0]), 10);
+    verify_position_qty(buyer, &series.series_id, Some(&ids[1]), 10);
 }

@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.2.0](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.11...v0.2.0) (2026-12-06)
+
+
+### ⚠ BREAKING CHANGES
+
+* **clearing:** price index per underlying from the Exchange Rate Canister ([#193](https://github.com/AntonioVentilii/icdc-core/issues/193))
+
+### Features
+
+* **clearing:** margin model phase 1 (risk roles, bounds, timelock, price history, volatility) ([#159](https://github.com/AntonioVentilii/icdc-core/issues/159)) ([bfb0bf1](https://github.com/AntonioVentilii/icdc-core/commit/bfb0bf14f83f4a007ee57ef6a5770c732ad80781))
+* **clearing:** price index per underlying from the Exchange Rate Canister ([#193](https://github.com/AntonioVentilii/icdc-core/issues/193)) ([de897af](https://github.com/AntonioVentilii/icdc-core/commit/de897af9d4820015f3a0497883dbebd1079ce18c))
+
+
+### Continuous Integration
+
+* **lint:** lint every workspace crate, shared included ([#167](https://github.com/AntonioVentilii/icdc-core/issues/167)) ([0d86ecd](https://github.com/AntonioVentilii/icdc-core/commit/0d86ecd18595d97ad597d957a1a1a4365d90fec9))
+
+
+### Miscellaneous Chores
+
+* **github-actions:** bump actions/create-github-app-token from 3.2.0 to 3.3.0 ([#173](https://github.com/AntonioVentilii/icdc-core/issues/173)) ([7944ebd](https://github.com/AntonioVentilii/icdc-core/commit/7944ebdfea565bcac02ddf87231c8f9662af5e90))
+
 ## [0.1.11](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.10...v0.1.11) (2026-12-03)
 
 

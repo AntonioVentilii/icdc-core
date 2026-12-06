@@ -11,6 +11,7 @@ use shared::types::{
 use crate::{
     account::reassignment::ReassignmentMark,
     migrations::{into_current, LegacyStableState},
+    risk::state::RiskState,
     types::{
         event::{Event, EventType, SeriesTradePoint, SeriesVolumeAggregate},
         leaderboard::{LeaderboardWindow, PnlAggregate},
@@ -113,6 +114,8 @@ thread_local! {
     /// [`aggregate_total_equity`](crate::api::account::aggregate_total_equity),
     /// set by a controller. Persisted with the rest of the state.
     pub static EQUITY_READERS: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
+    /// Risk engine state (`docs/risk/margin-model.md`, phase 1): roles, parameters, timelock, price history.
+    pub static RISK_STATE: RefCell<RiskState> = RefCell::new(RiskState::default());
 }
 
 /// Returns the cached transfer fee for `asset_id`, if one has been recorded.
@@ -180,6 +183,7 @@ pub fn save_state() {
     let reassignment_plans: BTreeMap<ReassignmentKey, ReassignmentPlan> =
         REASSIGNMENT_PLANS.with(|f| f.borrow().clone());
     let equity_readers: BTreeSet<Principal> = EQUITY_READERS.with(|f| f.borrow().clone());
+    let risk: RiskState = RISK_STATE.with(|f| f.borrow().clone());
     let state = StableState {
         config,
         positions,
@@ -205,6 +209,7 @@ pub fn save_state() {
         migration_plans,
         reassignment_plans: Some(reassignment_plans),
         equity_readers: Some(equity_readers),
+        risk: Some(risk),
     };
 
     #[expect(
@@ -256,6 +261,7 @@ pub fn restore_state() {
         migration_plans,
         reassignment_plans,
         equity_readers,
+        risk,
     } = state;
 
     POSITIONS.with(|p: &RefCell<PositionsMap>| {
@@ -293,6 +299,7 @@ pub fn restore_state() {
     MIGRATION_PLANS.with(|f| *f.borrow_mut() = migration_plans);
     REASSIGNMENT_PLANS.with(|f| *f.borrow_mut() = reassignment_plans.unwrap_or_default());
     EQUITY_READERS.with(|f| *f.borrow_mut() = equity_readers.unwrap_or_default());
+    RISK_STATE.with(|f| *f.borrow_mut() = risk.unwrap_or_default());
     rebuild_reassignment_marks();
 }
 
