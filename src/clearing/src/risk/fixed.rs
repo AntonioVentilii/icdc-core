@@ -17,12 +17,26 @@ pub const DECIMALS: u8 = 12;
 /// `10^DECIMALS`: the raw value of `1.0`.
 pub const SCALE: i128 = 1_000_000_000_000;
 
+/// `ln(2)` at 21 decimals, so that subtracting a multiple of it in [`Fixed::exp`] loses nothing at
+/// 12 decimals.
+const LN_2_WIDE: i128 = 693_147_180_559_945_309_417;
+
+/// Raw units of [`LN_2_WIDE`] per raw unit of [`Fixed`]: `10^(21 - 12)`.
+const LN_2_WIDE_PER_RAW: i128 = 1_000_000_000;
+
 /// `ln(2)` at 12 decimals, rounded to the nearest raw unit.
-const LN_2_RAW: i128 = 693_147_180_560;
+const LN_2_RAW: i128 = (LN_2_WIDE + LN_2_WIDE_PER_RAW / 2) / LN_2_WIDE_PER_RAW;
 
 /// Upper bound on the terms of the `atanh` series in [`Fixed::ln`]; the series converges long
 /// before.
 const LN_SERIES_MAX_TERMS: i128 = 64;
+
+/// Upper bound on the terms of the Taylor series in [`Fixed::exp`]. Its argument is at most `ln(2)
+/// / 2` in magnitude, so the terms vanish at 12 decimals after about 14.
+const EXP_SERIES_MAX_TERMS: i128 = 32;
+
+/// Below this argument [`Fixed::exp`] is zero at 12 decimals (`e^-32` is about `1.3 x 10^-14`).
+const EXP_ZERO_BELOW: Fixed = Fixed::from_int(-32);
 
 /// Errors raised by fixed-point operations.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,6 +176,11 @@ impl Fixed {
         self.0.checked_div(n).map(Self).ok_or(FixedError::Overflow)
     }
 
+    /// The absolute value.
+    pub fn checked_abs(self) -> Result<Self, FixedError> {
+        self.0.checked_abs().map(Self).ok_or(FixedError::Overflow)
+    }
+
     /// The floor of the exact square root. Fails on negative values.
     pub fn sqrt(self) -> Result<Self, FixedError> {
         let raw = u128::try_from(self.0).map_err(|_| FixedError::Negative)?;
@@ -218,6 +237,51 @@ impl Fixed {
             .map(Self)
             .ok_or(FixedError::Overflow)?;
         ln_m.checked_add(ln_power)
+    }
+
+    /// The exponential `e^self`.
+    ///
+    /// The argument is split as `k x ln(2) + r` with `r` in `[-ln(2) / 2, ln(2) / 2]`, `e^r` is
+    /// summed as a Taylor series until its terms vanish at 12 decimals, and the result is scaled
+    /// by `2^k`, rounding to the nearest raw unit when `k` is negative. The error stays below
+    /// `10^-11` in absolute terms for a negative argument and in relative terms for a positive
+    /// one. Fails with [`FixedError::Overflow`] when the result does not fit.
+    pub fn exp(self) -> Result<Self, FixedError> {
+        if self < EXP_ZERO_BELOW {
+            return Ok(Self::ZERO);
+        }
+        let wide = self
+            .0
+            .checked_mul(LN_2_WIDE_PER_RAW)
+            .ok_or(FixedError::Overflow)?;
+        let k = wide
+            .checked_add(LN_2_WIDE / 2)
+            .ok_or(FixedError::Overflow)?
+            .div_euclid(LN_2_WIDE);
+        let r = Self((wide - k * LN_2_WIDE) / LN_2_WIDE_PER_RAW);
+
+        let mut sum = Self::ONE;
+        let mut term = Self::ONE;
+        for n in 1..=EXP_SERIES_MAX_TERMS {
+            term = term.checked_mul(r)?.checked_div_int(n)?;
+            if term.0 == 0 {
+                break;
+            }
+            sum = sum.checked_add(term)?;
+        }
+
+        let power = u32::try_from(k.unsigned_abs())
+            .ok()
+            .and_then(|exponent| 2_i128.checked_pow(exponent))
+            .ok_or(FixedError::Overflow)?;
+        if k >= 0 {
+            sum.0
+                .checked_mul(power)
+                .map(Self)
+                .ok_or(FixedError::Overflow)
+        } else {
+            Ok(Self((sum.0 + power / 2) / power))
+        }
     }
 }
 
@@ -340,6 +404,64 @@ mod tests {
         );
         assert_eq!(Fixed::ONE.ln().unwrap(), Fixed::ZERO);
         assert_eq!(Fixed::ZERO.ln(), Err(FixedError::NonPositiveLog));
+    }
+
+    #[test]
+    fn exp_matches_known_values() {
+        // (x, e^x), computed independently with 60 significant digits and rounded to 12 decimals.
+        let cases: [(i128, i128); 9] = [
+            (SCALE, 2_718_281_828_459),
+            (-SCALE, 367_879_441_171),
+            (SCALE / 2, 1_648_721_270_700),
+            (-30_000_000_000, 970_445_533_549),
+            (10 * SCALE, 22_026_465_794_806_717),
+            (-20 * SCALE, 2_061),
+            (1_000_000, 1_000_001_000_001),
+            (40 * SCALE, 235_385_266_837_019_985_407_899_910_749),
+            (-27_500_000_000_000, 1),
+        ];
+        for (x, expected) in cases {
+            // 10^-11, absolute for a negative argument and relative for a positive one.
+            let tolerance = (expected / 100_000_000_000).max(10);
+            approx(Fixed::from_raw(x).exp().unwrap(), expected, tolerance);
+        }
+        assert_eq!(Fixed::ZERO.exp().unwrap(), Fixed::ONE);
+    }
+
+    #[test]
+    fn exp_vanishes_far_below_zero_and_overflows_far_above() {
+        assert_eq!(Fixed::from_int(-33).exp().unwrap(), Fixed::ZERO);
+        assert_eq!(Fixed::from_raw(i128::MIN).exp().unwrap(), Fixed::ZERO);
+        // e^60 still fits in 128 bits at 12 decimals; e^61 does not.
+        assert!(Fixed::from_int(60).exp().is_ok());
+        assert_eq!(Fixed::from_int(61).exp(), Err(FixedError::Overflow));
+        assert_eq!(Fixed::from_raw(i128::MAX).exp(), Err(FixedError::Overflow));
+    }
+
+    #[test]
+    fn exp_undoes_ln() {
+        for raw in [1_000, SCALE / 3, SCALE, 1_080_000_000_000, 97_531 * SCALE] {
+            let value = Fixed::from_raw(raw);
+            let round_trip = value.ln().unwrap().exp().unwrap();
+            // The error of ln, below 10^-10, becomes a relative error of the same size.
+            approx(round_trip, raw, raw / 10_000_000_000 + 2);
+        }
+    }
+
+    #[test]
+    fn checked_abs_drops_the_sign() {
+        assert_eq!(
+            Fixed::from_int(-3).checked_abs().unwrap(),
+            Fixed::from_int(3)
+        );
+        assert_eq!(
+            Fixed::from_int(3).checked_abs().unwrap(),
+            Fixed::from_int(3)
+        );
+        assert_eq!(
+            Fixed::from_raw(i128::MIN).checked_abs(),
+            Err(FixedError::Overflow)
+        );
     }
 
     #[test]

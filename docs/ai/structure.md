@@ -38,7 +38,8 @@ trade/          execute_trade_impl and its params: the core trade mutation; orde
 payoffs/        payoff, settlement value and required margin per PayoffType; fees
 risk/           margin-model risk engine: fixed point, price history, volatility, calendar,
                 parameters with bounds, roles and the timelock, price indices fed by the
-                Exchange Rate Canister (docs/risk/margin-model.md)
+                Exchange Rate Canister, the normal distribution and Black-76 option pricing
+                (docs/risk/margin-model.md)
 assets/         AssetHandler and the ICRC / EVM handlers that talk to ledgers
 types/          clearing-only domain types: margin, plans, events, leaderboard, user, state
 utils/          small helpers: subaccount derivation, registry calls, series gates, time, vUSD
