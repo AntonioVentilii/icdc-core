@@ -1,14 +1,18 @@
 //! Risk engine of `docs/risk/margin-model.md`. Phase 1: roles, bounds, timelock, price history and
 //! volatility. Phase 2: the price index of each underlying, which prices the collateral mapped to
-//! it.
+//! it. Phase 3: marks, of which the option maths (the normal distribution, Black-76 and the
+//! implied-volatility solver) is here so far.
 //!
-//! Nothing in this module feeds margin yet; see `docs/plans/margin-phase-1-implementation.md` and
-//! `docs/plans/margin-phase-2-implementation.md`.
+//! Nothing in this module feeds margin yet; see `docs/plans/margin-phase-1-implementation.md`,
+//! `docs/plans/margin-phase-2-implementation.md` and
+//! `docs/plans/margin-phase-3-implementation.md`.
 
+pub mod black76;
 pub mod calendar;
 pub mod fixed;
 pub mod history;
 pub mod index;
+pub mod normal;
 pub mod params;
 pub mod prices;
 pub mod state;
