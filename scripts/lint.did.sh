@@ -14,15 +14,8 @@ print_help() {
   exit 0
 }
 
-CANDID_FILES=()
-while IFS= read -r candid; do
-  [[ -n "$candid" ]] && CANDID_FILES+=("$candid")
-done < <(jq -r '.canisters | to_entries[] | .value.candid? // empty' dfx.json)
-
-((${#CANDID_FILES[@]})) || {
-  echo "ERROR: No candid files found in dfx.json (.canisters[].candid)."
-  exit 1
-}
+candid_files="$("$(dirname "$0")/list.did.sh" | cut -f2)"
+mapfile -t CANDID_FILES <<<"$candid_files"
 
 has_result_types() {
   local candid_file=$1
