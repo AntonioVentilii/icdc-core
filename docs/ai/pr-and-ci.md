@@ -210,7 +210,7 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 | `checks.yml`  | `breaking-interface`        | On PRs only: `scripts/check.did.compat.sh` verifies each `.did` is still a Candid subtype of the base branch, unless the PR is marked breaking ([§7](#7-after-ci-fails)).                         |
 | `checks.yml`  | `checks-pass`               | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                              |
 | `tests.yml`   | `unit`                      | `npm run build` then `npm run test:unit` (`cargo test --lib --bins`).                                                                                                                             |
-| `tests.yml`   | `integration`               | `npm run build` then `npm run test:integration`.                                                                                                                                                  |
+| `tests.yml`   | `integration`               | `npm run build` then `npm run test:integration -- --shard N/M`: one parallel job per slice of the suite.                                                                                          |
 | `tests.yml`   | `tests-pass`                | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                              |
 | `release.yml` | `wasm`, `candid`, `release` | Triggered by `push: tags: v*`, GitHub `release` events, or `workflow_dispatch`. Builds + uploads WASM/`*.did` artifacts and (for tags) cuts a GitHub Release.                                     |
 
@@ -230,6 +230,14 @@ per commit or per branch fills the 10 GB repo quota and evicts it.
 The `tests.yml` jobs cancel a run on any branch but `main` when a newer
 push to the same branch starts, so only the latest commit spends a
 runner.
+
+The `integration` job runs as a matrix of slices
+(`Integration Tests (N/M)`, one per entry of its `shard` list), to cut
+the wait rather than the runner minutes: each slice pays Prepare and
+Build again. `scripts/test.integration.sh`
+deals the tests out by name, so a new test needs no change to the
+workflow. Only slice 1 saves the cache. The required check stays
+`Tests Pass`, which fails if any slice fails.
 
 ### Ratchets
 
@@ -262,6 +270,7 @@ that improves the code, never raise it.
   ```bash
   RUSTFLAGS="-D warnings" cargo test --lib --bins
   RUSTFLAGS="-D warnings" cargo test --test it
+  scripts/test.integration.sh --shard 2/4   # only the slice that failed in CI
   ```
   Don't commit `#[ignore]` to bypass: failing tests are a signal,
   not a nuisance. See [`testing.md`](testing.md) for the broader

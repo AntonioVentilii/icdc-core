@@ -44,6 +44,7 @@ npm run test:unit                              # all unit tests, -D warnings
 scripts/pic-install                            # once per machine
 npm run build                                  # the integration tests load the built wasms
 npm run test:integration                       # all integration tests
+scripts/test.integration.sh --shard 2/4        # the second of four slices, as one CI job runs it
 cargo test --test it -p clearing settlement    # one area or one test by name
 ```
 
