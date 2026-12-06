@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Download DFINITY's mock of the Exchange Rate Canister, which the integration tests of the risk
 # price indices run against.

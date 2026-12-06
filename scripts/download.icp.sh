@@ -1,4 +1,5 @@
 #!/bin/bash
+set -euo pipefail
 
 # Download ICP ledger and index canisters
 
