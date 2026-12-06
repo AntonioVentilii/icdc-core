@@ -1,6 +1,6 @@
 # Margin model
 
-- **Status**: Approved design, revised after independent review
+- **Status**: Approved design, revised after independent review; margin method aligned with Deribit's portfolio margin on 5 December 2026
 - **Scope**: `clearing` (risk engine, accounts), `registry` (instruments, venues), `shared` (types)
 - **Supersedes**: the full-collateral model in `src/clearing/src/payoffs/mod.rs`, and the `settlement_cap` approach proposed in PR #86
 
@@ -13,12 +13,12 @@ Today the clearing engine collateralizes every position up front by its maximum 
 
 This document defines a risk-based margin model in line with how listed-derivatives central counterparties and Deribit operate: participants post **initial margin** sized to the loss a position could suffer while it is being closed out, at a high confidence level; positions are **marked to market** continuously; accounts that fall below **maintenance margin** are **liquidated**; a **default fund** absorbs what liquidation cannot recover.
 
-We do not invent a methodology. We adopt published, industry-standard methods and own only their parameters.
+We do not invent a methodology. The margin of an account is Deribit's portfolio margin (section 7); validation, the default fund and governance follow the published practice of central counterparties. We own only the parameters.
 
 ## 2. Principles
 
 1. **Risk based, not loss based.** Margin covers a high-confidence loss over the close-out horizon, not the theoretical maximum.
-2. **One method for every instrument.** Positions are revalued under a set of scenarios and margin is taken from the resulting loss distribution. No per-instrument formulas.
+2. **One method for every instrument.** Positions are revalued under a fixed set of scenarios and margin is the worst result. No per-instrument formulas.
 3. **One account, many venues.** A participant holds one clearing account. Trades executed on any connected venue net into it, and margin is computed once on the net portfolio. This is the reason a clearing house exists (section 11).
 4. **Portfolio based.** Positions on the same underlying are revalued together, so offsetting positions (a covered call, a calendar spread, a long on one venue against a short on another) are recognized.
 5. **Transparent methods, private positions.** Methods, parameters, historical series and aggregate figures are public and queryable. Positions are visible only to their owner, to agents the owner authorizes, and to the risk function (section 11.3).
@@ -42,6 +42,7 @@ Account rules:
 
 - A trade that increases risk is accepted only if `equity_after_trade >= IM_after_trade`.
 - A trade that only reduces risk is always accepted.
+- If `equity < IM`, the account can only reduce risk.
 - If `equity < MM`, the account enters liquidation (section 10.4).
 
 Why three kinds of margin:
@@ -60,7 +61,7 @@ All margin multipliers compose multiplicatively: `k_eff = k x global_k x stale_f
 | ------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `Linear` (forward, NDF, dated future) | Yes                    | No settlement cap. Replaces the bounded design of PR #86.                                                                                                                                                              |
 | `Call`, `Put`                         | Yes                    | The buyer pays the premium at trade time. A long option counts at mark in equity and its scenario losses never exceed that mark, so a long option needs no cash beyond the premium already paid. Sellers are margined. |
-| `Binary`, `Categorical`               | No, unchanged          | Loss is bounded by one unit per contract, so full collateralization stays correct and simple, as on prediction markets. May move into the scenario engine later (open question 16.1).                                  |
+| `Binary`, `Categorical`               | No, unchanged          | Loss is bounded by one unit per contract, so full collateralization stays correct and simple, as on prediction markets. May move into the risk matrix later (open question 16.1).                                      |
 | ARS instruments                       | Fully collateralized   | See section 9.4: risk-based margin for ARS would exceed the notional, so it is stated plainly as full collateral.                                                                                                      |
 
 Every contract on ICDC settles in cash in USD, so for us any currency forward is economically an NDF. Whether a currency is "NDF" in the wider market only matters for where its fixing comes from and for where offshore demand is concentrated.
@@ -108,7 +109,7 @@ Default `lambda = 0.94` for daily sampling (RiskMetrics). Recent returns weigh m
 sigma_used = max(sigma_ewma, floor_ratio x sigma_long_run)
 ```
 
-`sigma_long_run` is measured over the full available history, which includes the stressed periods of section 7.1. The floor applies everywhere volatility is used: in the SPAN grid, in option marks, and in the rescaling of historical simulation. Together with the stressed-period weight of section 7.1, this follows two of the anti-procyclicality tools required of EU central counterparties (a floor tied to a long lookback, and at least a 25% weight on stressed observations).
+`sigma_long_run` is measured over the full available history, which includes the stressed periods of section 8.1. The floor applies everywhere volatility is used: in the price range of the risk matrix, in option marks, and in the historical-simulation check. Together with the stressed-period weight of section 8.1, this follows two of the anti-procyclicality tools required of EU central counterparties (a floor tied to a long lookback, and at least a 25% weight on stressed observations).
 
 ### 6.3 Volatility time and event weights
 
@@ -136,87 +137,140 @@ Each underlying has a multiplier `k`, bounded to `[1, k_max]`, applied to the fi
 
 ### 6.5 Unscheduled jumps
 
-A jump that no calendar announced cannot be forecast. It is covered in layers: the stressed periods and stress scenarios that always apply (sections 7.1 and 7.3), the volatility floor, the fast reaction of EWMA, the manual multiplier, and finally liquidation plus the default fund. This is a stated limitation, not a solved problem.
+A jump that no calendar announced cannot be forecast. It is covered in layers: the extended table and the volatility-up scenarios of the risk matrix (section 7), the volatility floor, the fast reaction of EWMA, the manual multiplier, and finally liquidation plus the default fund. This is a stated limitation, not a solved problem.
 
-## 7. Scenario engine
+## 7. Risk matrix
 
-For an account, positions are grouped by underlying. Each group is revalued at mark under every scenario `s`, giving `loss_s = value_now - value_s`. Offsets inside a group are recognized; offsets across underlyings come later (phase 9).
+The margin method is **Deribit's portfolio margin**, adopted as Deribit publishes it, with two changes: the price range of each underlying follows its volatility (section 7.1) instead of being set by hand, and positions in different underlyings never offset, as in Deribit's cross portfolio margin. Starting values of the crypto parameters are Deribit's public parameters (`public/pme/get_params`) as read on 5 December 2026; ICDC owns them from then on and changes them only through section 12.
 
-### 7.1 Filtered historical simulation (primary measure)
+For an account, positions are grouped by underlying. Each group is revalued at mark under every scenario `s` of its risk matrix, giving `pnl_s = value_s - value_now`. Offsets inside a group are recognized; offsets across underlyings come later, if ever (phase 9).
 
-1. **Window.** The last `hs_lookback` of daily index returns, **plus fixed stressed periods** per group, weighted to at least `stressed_weight` of the scenario set: for crypto March 2020 and May and November 2022; for FX 2008, the CHF floor removal of January 2015 and March 2020. A rolling window alone would drop its stressed period as time passes.
-2. **Horizon.** Returns are taken over the MPOR as overlapping sums of daily log returns. `hs_min_observations` counts daily returns.
-3. **Rescaling.** Each return is rescaled by `sigma_now / sigma_then`, both EWMA, with the floor of section 6.2 applied to `sigma_now`. Event weights in the coming MPOR raise `sigma_now` as in section 6.3.
-4. **Revaluation.** The group is revalued under each rescaled return.
-5. **Measure.** `risk_measure` is Expected Shortfall at 99%: the average of the losses beyond the 99% quantile. It is set at 99% rather than the 97.5% of the Basel market-risk framework because EU rules require 99.5% coverage for instruments that do not trade on a regulated market, which describes every instrument on ICDC, and Expected Shortfall at 99% sits at or above that level for normal and fat-tailed distributions. VaR at 99.5% is the alternative setting.
+### 7.1 Main table
 
-The historical backfill of section 9.2 provides enough history from day one for every underlying in section 9.1.
-
-### 7.2 SPAN grid (floor)
-
-Price scan range and volatility scan ranges:
+**Price moves.** Nine buckets `i = -4, ..., +4`, the underlying moving by `i / 4 x PR`, with the price range
 
 ```
-PSR    = S x sigma_used x sqrt(volatility time over MPOR) x z      (z = 2.58 for 99.5%)
-VSR_up = vsr_up x sigma_used,   VSR_down = vsr_down x sigma_used
+PR = max(pr_min, z x sigma_used x sqrt(volatility time over MPOR))      (z = 2.58 for 99.5%)
 ```
 
-The scan is asymmetric because implied volatility rises in a crash far more than it falls in a rally: Deribit uses +45% and -30% for crypto, and BTC implied volatility rose by more than half in a day in March 2020.
+`sigma_used` is the floored, event-weighted volatility of section 6, so the range widens before a central-bank meeting and never collapses in a calm market. `pr_min` is Deribit's fixed range where Deribit publishes one (BTC 14%, ETH 16%, SOL 24%, ICP 30%) and has no fixed minimum for currencies, whose range comes from volatility alone. For BTC at 50% annual volatility over a 5-day MPOR the formula gives about 15%, next to Deribit's 14%.
 
-The 16 classic SPAN scenarios:
+**Volatility moves.** Each price bucket is revalued three times: implied volatility unchanged, up, and down. The shocks are relative and asymmetric, because implied volatility rises in a crash far more than it falls in a rally (BTC implied volatility rose by more than half in a day in March 2020):
 
-- price moves of `0`, `+-1/3`, `+-2/3` and `+-1` times `PSR`, each combined with volatility up by `VSR_up` and down by `VSR_down` (14 scenarios);
-- two extreme moves of `+-3` times `PSR`, of which a fraction `extreme_fraction` of the loss counts (2 scenarios). The fraction is a per-product parameter in SPAN, typically 30% to 35%.
+- up by `vol_range_up`, applied to at least `min_volatility_for_shock_up`;
+- down by `vol_range_down`;
+- both scaled by time to expiry, stronger on short expiries than on long ones, with the exponents `short_term_vega_power` and `long_term_vega_power`.
 
-`grid_risk = max(loss_s)` over the 16 scenarios. The grid protects against a history that has been unusually calm.
+Deribit publishes the parameters of this scaling but not its formula. The exact formula is taken from Deribit's position builder, matched on test portfolios, before phase 6 ships.
 
-A **short option minimum** applies per short option contract: `som_multiple x S x sigma_used x sqrt(MPOR)`. It scales with each underlying's volatility, so it is meaningful both for BTC and for an FX pair with a fraction of BTC's volatility.
+The main table has 27 scenarios per underlying (9 price moves by 3 volatility states).
 
-### 7.3 Stress scenarios
+### 7.2 Extended table
 
-A fixed list per underlying of historical extremes applied as price shocks in both directions with weight `stress_weight`, for example the EUR/CHF move of 15 January 2015 and the BTC move of 12 March 2020.
+Large moves for large short positions far out of the money, which the main table does not reach:
 
-### 7.4 Concentration add-on
+- crypto: `-66%`, `-33%`, `+50%`, `+100%`, `+200%`, `+300%`, `+400%`, `+500%`, as Deribit;
+- currencies: `-3`, `-2`, `+2`, `+3` times `PR`.
 
-A position that is large relative to what the market can absorb cannot be closed within the MPOR at the mark. When a group's net size exceeds `liquidity_threshold` times the average daily traded volume of its series across all venues, an add-on proportional to the excess is added to its margin.
+Extended scenarios use only the volatility-up state. Their PnL counts only in part, so that only very large positions are affected:
+
+```
+margin_multiplier = extended_table_factor x PR / |move|
+adjusted_pnl      = pnl x margin_multiplier
+dampened          = min((max(|move| / PR, 1) - 1) x extended_dampener, |adjusted_pnl|)
+```
+
+and the loss that counts is `|adjusted_pnl| - dampened` when `adjusted_pnl` is a loss. `extended_dampener` is an amount in USD per underlying.
+
+### 7.3 Delta shock
+
+A large directional position cannot be closed within the MPOR at the mark. The delta shock charges for it, and replaces a separate concentration add-on.
+
+- `delta_long` is the net delta of long options; `delta_rest` the net delta of short options and `Linear` positions. Long-option delta counts only where it offsets `delta_rest`:
+
+```
+delta_for_shock = | min(max(delta_long + delta_rest, delta_rest), 0) |   if delta_rest < 0
+                  | max(min(delta_long + delta_rest, delta_rest), 0) |   if delta_rest >= 0
+```
+
+- The charge grows with the excess over a liquidity threshold and is capped:
+
+```
+delta_shock = min( max(delta_for_shock x S - delta_liquidity_threshold, 0) x delta_for_shock x delta_increment,
+                   max_delta_shock x S x delta_for_shock )
+```
+
+### 7.4 Roll shock
+
+Positions on different expiries of the same underlying offset in the main table, but their carry does not move together: a long forward for March against a short forward for December is not flat. Per expiry `e`, with `net_delta_e` and `delta_rest_e` as above in USD:
+
+```
+minimum_roll    = sum_e min_annualised_move x |clamped(net_delta_e, delta_rest_e)|
+annualised_roll = clamped( sum_e max(exp(annualised_move_risk x years_e) - 1, min_annualised_move) x net_delta_e,
+                           sum_e max(exp(annualised_move_risk x years_e) - 1, min_annualised_move) x delta_rest_e )
+roll_shock      = max(minimum_roll, annualised_roll)
+```
+
+where `clamped(a, b)` is the same expression as `delta_for_shock` with `delta_long + delta_rest` replaced by `a` and `delta_rest` by `b`.
 
 ### 7.5 Collateral
 
-- Collateral that is also an underlying (ckBTC, ckETH, ICP) enters the scenario group of that underlying as a long position, so a BTC forward collateralized in ckBTC shows its doubled exposure.
-- Other collateral is valued with a haircut at least equal to the IM rate of a standalone long position in that asset.
+- Collateral that is also an underlying (ckBTC, ckETH, ICP) enters the risk matrix of that underlying as a long position, as equity does in Deribit's cross portfolio margin, so a BTC forward collateralized in ckBTC shows its doubled exposure.
+- Other collateral is valued with a haircut at least equal to the IM rate of a standalone long position in that asset (Deribit applies 2% to USDT).
 - Collateral prices come from the same index pipeline as underlyings (section 9.5). The single-principal `update_asset_price` path is retired.
 - Fully collateralized instruments (`Binary`, `Categorical`, ARS) keep their reserved margin, which is subtracted from equity before the IM check.
 
 ### 7.6 Margin
 
 ```
-IM_group   = k_eff x (max(hs_risk, grid_risk, stress_weight x stress_risk, short_option_minimum) + concentration_addon)
-IM_account = sum(IM_group) over underlyings
+worst_case = max(0, -min(pnl_s))   over the main and extended tables
+IM_group   = k_eff x (worst_case + delta_shock + roll_shock)
+IM_account = sum(IM_group) over underlyings + IM of open orders
 MM_account = mm_ratio x IM_account
 ```
 
+The worst case is the worst tested scenario, not the most an account can lose: that gap is what liquidation and the default fund are for.
+
 ### 7.7 Computation on the Internet Computer
 
-A full revaluation per account per heartbeat would not fit. The engine follows the SPAN risk-array approach:
+A full revaluation per account per heartbeat would not fit. The engine computes risk arrays, as SPAN and Deribit do:
 
-1. once per heartbeat, for every series, compute the P&L of one contract under every scenario (a risk array);
-2. for every account, margin is a weighted sum of risk arrays by position size, followed by a maximum and a tail average: cheap vector arithmetic, no option pricing per account;
+1. once per heartbeat, for every series, compute the PnL of one contract under every scenario (35 per crypto underlying, 31 per currency);
+2. for every account, margin is a weighted sum of risk arrays by position size, followed by a minimum and the two shocks: cheap vector arithmetic, no option pricing per account;
 3. accounts are re-margined in bounded batches, prioritized by distance to MM, and immediately on any price move beyond a threshold.
 
 All arithmetic is fixed point with documented rounding, so that anyone with read access can reproduce a margin figure exactly. A measured instruction and cycle budget per heartbeat is a deliverable of phase 6.
 
-## 8. Why historical simulation leads and SPAN is the floor
+## 8. Historical simulation and stress: checks, not the margin
 
-|                                                                     | Filtered historical simulation     | SPAN grid                                           |
-| ------------------------------------------------------------------- | ---------------------------------- | --------------------------------------------------- |
-| Source of scenarios                                                 | Real past moves, rescaled to today | Stylized moves from volatility                      |
-| Data needed                                                         | A long, clean price history        | Only a volatility estimate                          |
-| Captures fat tails                                                  | Yes                                | Partly, through extreme moves                       |
-| Captures co-movement within an underlying (spot, carry, volatility) | Yes                                | Through the grid's joint price and volatility moves |
-| Transparency                                                        | Lower, hundreds of scenarios       | Very high, 16 scenarios                             |
-| Used by                                                             | CME SPAN 2, Eurex Prisma, LCH      | CME (historically), Deribit portfolio margin        |
+The risk matrix sets the margin. Two heavier methods check it and size the default fund; neither runs per account per heartbeat.
 
-Historical simulation is the current standard of the large central counterparties and captures the real shape of the tails, so it is the primary measure. Taking the maximum with the SPAN grid keeps a transparent floor that still holds when recent history has been unusually quiet.
+### 8.1 Filtered historical simulation (validation)
+
+Once a day, per underlying, on reference portfolios (a long and a short of each tenor, a short straddle, a risk reversal):
+
+1. **Window.** The last `hs_lookback` of daily index returns, **plus fixed stressed periods**, weighted to at least `stressed_weight` of the scenario set: for crypto March 2020 and May and November 2022; for FX 2008, the CHF floor removal of January 2015 and March 2020.
+2. **Horizon.** Returns over the MPOR, as overlapping sums of daily log returns.
+3. **Rescaling.** Each return is rescaled by `sigma_now / sigma_then`, both EWMA, with the floor of section 6.2 applied to `sigma_now` and the event weights of section 6.3.
+4. **Measure.** Expected Shortfall at 99%: the average of the losses beyond the 99% quantile.
+
+If Expected Shortfall exceeds the risk-matrix margin of a reference portfolio, the underlying is flagged and its parameters are reviewed (section 14). Until the review, the risk administrator can raise `k` at once.
+
+### 8.2 Stress scenarios (default fund)
+
+A fixed list per underlying of historical extremes, applied as price shocks in both directions, for example the EUR/CHF move of 15 January 2015 and the BTC move of 12 March 2020. They size the default fund (Cover 2, section 10.5) and drive the quarterly reverse stress tests; they do not enter the margin of an account.
+
+### 8.3 Why the grid sets the margin
+
+|                                  | Risk matrix (Deribit portfolio margin)  | Filtered historical simulation |
+| -------------------------------- | --------------------------------------- | ------------------------------ |
+| Scenarios                        | 31 to 35 per underlying                 | hundreds per underlying        |
+| Cost on chain                    | low enough to run every heartbeat       | too high per account           |
+| Transparency                     | every scenario and parameter is visible | depends on the full history    |
+| Familiar to participants         | yes, the same method as Deribit         | to CCP members (Eurex, LCH)    |
+| Captures the real shape of tails | through the extended table and floors   | yes                            |
+
+Cost and transparency decide: the grid is what an account is margined on, and historical simulation is the check that it is not too low.
 
 ## 9. Underlyings and data
 
@@ -302,20 +356,22 @@ On a heartbeat (the timer mechanism already used by settlement), risk arrays are
 
 When `equity < MM`:
 
-1. the account is flagged and can only reduce risk;
-2. the engine closes positions incrementally, each time choosing the closure that reduces IM the most, so it never closes one leg of a hedge and leaves the other;
+1. the account is flagged; the owner and its agents can no longer place or cancel orders on it;
+2. the engine closes positions incrementally, one step per heartbeat, each time choosing the instrument that contributes most to the worst scenario of the risk matrix, so it never closes one leg of a hedge and leaves the other; if that instrument cannot trade, it moves to the next one;
 3. each closure is first offered to the order book within `liquidation_slippage` of the mark;
-4. if the book cannot absorb it, the **default fund takes the position over** at the mark minus `liquidation_discount`, into a fund-owned account, and unwinds it over time; contracted market makers will later be offered positions first, in exchange for a share of fees;
+4. if the book cannot absorb it, contracted market makers are offered the position (Deribit's liquidity support), and then the **default fund takes it over** at the mark minus `liquidation_discount`, into a fund-owned account, and unwinds it over time;
 5. a liquidation fee, capped at the remaining equity, goes to the default fund;
-6. liquidation continues until `equity >= IM x (1 + liquidation_buffer)`, so the account does not sit on the edge and get liquidated again on the next tick.
+6. liquidation stops as soon as `equity >= MM` again; the account stays reduce-only until `equity >= IM`.
+
+This is Deribit's incremental liquidation, without its delta hedging through perpetuals, which ICDC does not list.
 
 ### 10.5 Default fund and default waterfall
 
 Margin is sized for high-confidence losses, but a market can move faster than liquidation can close a position. The **default fund** pays for that gap. It replaces the existing `INSURANCE_FUND` storage, which today is funded only by settlement fees and is never drawn on by the waterfall.
 
-**Funding.** A share of every fee goes to the default fund: trading fees, settlement fees and the full liquidation fee. The share is `default_fund_fee_share` while the fund is at or above its target, and rises to `default_fund_fee_share_below_target` while it is below. The treasury may seed it (open question 16.4).
+**Funding.** A share of every fee goes to the default fund: trading fees, settlement fees and the full liquidation fee. The share is `default_fund_fee_share` while the fund is at or above its target, and rises to `default_fund_fee_share_below_target` while it is below. The treasury may seed it (open question 16.3).
 
-**Target size: Cover 2.** The fund plus the protocol tranche must be able to absorb the simultaneous default of the two accounts that would leave the largest uncovered loss under the stress scenarios of section 7.3, after their own margin. This is the standard of the CPMI-IOSCO principles for systemically important central counterparties. The target is recomputed on every heartbeat and published.
+**Target size: Cover 2.** The fund plus the protocol tranche must be able to absorb the simultaneous default of the two accounts that would leave the largest uncovered loss under the stress scenarios of section 8.2, after their own margin. This is the standard of the CPMI-IOSCO principles for systemically important central counterparties. The target is recomputed on every heartbeat and published.
 
 **Open interest cap.** While the fund is below target, a trade that would raise the Cover 2 requirement above `fund + protocol_tranche` is rejected. Growth of the venue is bounded by the resources that stand behind it, from day one.
 
@@ -324,7 +380,8 @@ Margin is sized for high-confidence losses, but a market can move faster than li
 1. the defaulting account's own margin and collateral;
 2. the **protocol tranche** (`protocol_tranche`, from protocol fee income held in the treasury): the clearing operator's own money, consumed before anyone else's, as EU rules require of central counterparties;
 3. the default fund;
-4. only then, loss allocation across the remaining accounts (open question 16.3).
+4. **auto-deleveraging**: the remaining opposite positions of the same series are reduced pro rata to their unrealized profit, at the mark adjusted slightly in their favour, as Deribit does; this never opens a new position;
+5. only if a loss is still left, it is socialized across the accounts that were profitable on the day.
 
 Every draw on the fund, and every step of the waterfall that is reached, emits an event. No administrative path can withdraw from the default fund (section 12).
 
@@ -340,7 +397,7 @@ A clearing house is where trades from different venues meet. A participant (a tr
 
 ### 11.2 Venues
 
-A venue is a registered engine in the registry. It submits matched trades to the clearing for accounts that have authorized it. This replaces the current controller-only `submit_matched_trade`. Each trade records the venue it came from, for audit and for the per-venue volume used in section 7.4. Onboarding criteria for venues are open question 16.5.
+A venue is a registered engine in the registry. It submits matched trades to the clearing for accounts that have authorized it. This replaces the current controller-only `submit_matched_trade`. Each trade records the venue it came from, for audit and for per-venue liquidity statistics. Onboarding criteria for venues are open question 16.4.
 
 ### 11.3 Delegation
 
@@ -365,32 +422,34 @@ Visibility follows from this: positions are readable by the owner, by agents hol
 
 ## 13. Parameters
 
-Per underlying, all stored on chain and readable through a query endpoint:
+Per underlying, all stored on chain and readable through a query endpoint. Crypto values of the risk matrix are Deribit's on 5 December 2026 (BTC; ETH, SOL and ICP differ where shown); currency values are ours, to be calibrated (section 14).
 
-| Parameter                    | Default                                | Meaning                                                                                             |
-| ---------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `lambda`                     | 0.94                                   | EWMA decay                                                                                          |
-| `sampling_interval`          | 1 day                                  | Return sampling interval                                                                            |
-| `weekend_weight`             | 0.3 for FX, 1 for crypto               | Volatility-time weight of closed days                                                               |
-| `floor_ratio`                | 0.75 (1.0 for CNY, SGD)                | Volatility floor as a fraction of long-run volatility                                               |
-| `mpor`                       | 5 days for every underlying at launch  | Margin period of risk; lowered per underlying, through the timelock, once liquidity is demonstrated |
-| `risk_measure`               | ES 99% (alternative: VaR 99.5%)        | Tail measure of historical simulation                                                               |
-| `hs_lookback`                | 2 years                                | Rolling part of the historical window                                                               |
-| `stressed_weight`            | 25%                                    | Minimum weight of fixed stressed periods in the scenario set                                        |
-| `hs_min_observations`        | 250 daily returns                      | Below this, only the grid and stress apply                                                          |
-| `confidence`                 | 99.5% (`z = 2.58`)                     | Grid confidence                                                                                     |
-| `vsr_up`, `vsr_down`         | crypto 0.45 and 0.30; FX 0.30 and 0.20 | Asymmetric volatility scan                                                                          |
-| `extreme_fraction`           | 0.33                                   | Share of the extreme-move loss that counts                                                          |
-| `som_multiple`               | 1.5                                    | Short option minimum, in multiples of `S x sigma_used x sqrt(MPOR)`                                 |
-| `stress_weight`              | 0.5                                    | Weight of fixed stress scenarios                                                                    |
-| `liquidity_threshold`        | 0.1                                    | Share of average daily volume above which the concentration add-on applies                          |
-| `mm_ratio`                   | 0.8                                    | Maintenance as a fraction of initial                                                                |
-| `k`                          | 1.0, bounded to `[1, 3]`               | Manual risk multiplier                                                                              |
-| `event_calendar`             | pre-filled (section 6.3)               | Scheduled events with weights                                                                       |
-| `outlier_band`, `jump_limit` | crypto 2% and 10%; FX 0.5% and 3%      | Index robustness (section 5.1)                                                                      |
-| `stale_after`                | 15 minutes                             | Index staleness bound                                                                               |
-| `stale_multiplier`           | 1.5                                    | IM multiplier in deleveraging-only mode                                                             |
-| `mark_band`, `iv_band`       | 1% and 25%                             | Bounds of book-derived marks around the model                                                       |
+| Parameter                                       | Default                                                                         | Meaning                                                                                             |
+| ----------------------------------------------- | ------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `lambda`                                        | 0.94                                                                            | EWMA decay                                                                                          |
+| `sampling_interval`                             | 1 day                                                                           | Return sampling interval                                                                            |
+| `weekend_weight`                                | 0.3 for FX, 1 for crypto                                                        | Volatility-time weight of closed days                                                               |
+| `floor_ratio`                                   | 0.75 (1.0 for CNY, SGD)                                                         | Volatility floor as a fraction of long-run volatility                                               |
+| `mpor`                                          | 5 days for every underlying at launch                                           | Margin period of risk; lowered per underlying, through the timelock, once liquidity is demonstrated |
+| `confidence`                                    | 99.5% (`z = 2.58`)                                                              | Confidence of the price range                                                                       |
+| `pr_min`                                        | BTC 14%, ETH 16%, SOL 24%, ICP 30%; none for currencies                         | Minimum price range of the main table                                                               |
+| `vol_range_up`, `vol_range_down`                | BTC and ETH 0.40 and 0.25; SOL and ICP 0.50 and 0.30; currencies 0.30 and 0.20  | Relative volatility shocks                                                                          |
+| `min_volatility_for_shock_up`                   | BTC and ETH 0.50; SOL and ICP 0.60; currencies 0.10                             | Volatility floor of the up shock                                                                    |
+| `short_term_vega_power`, `long_term_vega_power` | 0.30 and 0.13                                                                   | Scaling of the volatility shocks by time to expiry                                                  |
+| `extended_table_factor`                         | 1.0                                                                             | Share of extended-table PnL that counts at the range                                                |
+| `extended_dampener`                             | BTC and ETH 200,000 USD; others 25,000 USD                                      | Dampener of the extended table                                                                      |
+| `delta_liquidity_threshold`                     | BTC and ETH 20,000,000 USD; SOL 5,000,000 USD; ICP and currencies 2,000,000 USD | Dollar delta above which the delta shock applies                                                    |
+| `delta_increment`                               | BTC 5e-5; ETH 4e-6; SOL 5e-6; ICP 5e-5; currencies 5e-5                         | Delta shock per unit of excess                                                                      |
+| `max_delta_shock`                               | BTC and ETH 0.10; others 0.20                                                   | Cap of the delta shock, as a fraction of dollar delta                                               |
+| `annualised_move_risk`, `min_annualised_move`   | BTC and ETH 0.05 and 0.005; others 0.10 and 0.01                                | Roll shock                                                                                          |
+| `mm_ratio`                                      | 0.8                                                                             | Maintenance as a fraction of initial                                                                |
+| `k`                                             | 1.0, bounded to `[1, 3]`                                                        | Manual risk multiplier                                                                              |
+| `event_calendar`                                | pre-filled (section 6.3)                                                        | Scheduled events with weights                                                                       |
+| `hs_lookback`, `stressed_weight`                | 2 years and 25%                                                                 | Historical-simulation check (section 8.1)                                                           |
+| `outlier_band`, `jump_limit`                    | crypto 2% and 10%; FX 0.5% and 3%                                               | Index robustness (section 5.1)                                                                      |
+| `stale_after`                                   | 15 minutes                                                                      | Index staleness bound                                                                               |
+| `stale_multiplier`                              | 1.5                                                                             | IM multiplier in deleveraging-only mode                                                             |
+| `mark_band`, `iv_band`                          | 1% and 25%                                                                      | Bounds of book-derived marks around the model                                                       |
 
 Global:
 
@@ -404,7 +463,6 @@ Global:
 | `liquidation_fee`                     | 0.5% of notional, capped at remaining equity | Paid to the default fund                                        |
 | `liquidation_slippage`                | 1%                                           | Book execution limit around the mark                            |
 | `liquidation_discount`                | 2%                                           | Discount at which the default fund takes a position over        |
-| `liquidation_buffer`                  | 10%                                          | Liquidate until equity reaches IM plus this buffer              |
 | `default_fund_fee_share`              | 20%                                          | Share of every fee paid to the default fund at or above target  |
 | `default_fund_fee_share_below_target` | 50%                                          | Share while the fund is below target                            |
 | `default_fund_target`                 | Cover 2                                      | Size target of the default fund plus protocol tranche           |
@@ -415,7 +473,9 @@ Defaults are starting points to be calibrated per underlying (section 14) and ar
 
 ## 14. Calibration, backtesting and validation
 
-- **Daily backtest** per underlying of two measures separately: the unfloored risk measure, with a two-sided Kupiec proportion-of-failures test (it should breach about as often as its confidence implies), and the effective IM, with a one-sided test (it must not breach more often than allowed).
+- **Daily backtest** per underlying of two measures separately: the unfloored historical-simulation measure of section 8.1, with a two-sided Kupiec proportion-of-failures test (it should breach about as often as its confidence implies), and the effective IM of the risk matrix, with a one-sided test (it must not breach more often than allowed).
+- **Daily check** of the risk matrix against historical simulation on reference portfolios (section 8.1).
+- **Parameter drift**: Deribit's public parameters are compared monthly with ours for the underlyings both list; a gap is reviewed, not copied automatically.
 - **Monthly** sensitivity analysis of margins to each parameter, and **quarterly** reverse stress tests (which moves would exhaust the default fund).
 - Breaches beyond tolerance trigger a parameter review.
 - Material changes of the model or its parameters are validated by someone other than their author before activation, in the spirit of the independent validation EU rules require.
@@ -428,9 +488,9 @@ Each phase is its own small, verifiable change. Margin is never reduced before t
 1. **Governance and history.** Role separation, parameter bounds, the timelock, removal of the default-fund withdrawal path; price history storage, the timelocked backfill endpoint with provenance, daily sampling; EWMA, floor, pre-filled event calendar and manual multiplier.
 2. **Prices.** Robust index with pusher quorum, XRC checks, carry-adjusted marks, implied-volatility marks with model fallback, deleveraging-only mode; collateral moved onto the same pipeline.
 3. **Options on the margin model.** The premium paid at trade time, and `Call` and `Put` settlement and margin rebuilt on this model, with tests that prove both sides of every position.
-4. **Stress library.** Fixed stressed periods and stress scenarios per underlying.
-5. **Liquidation and default fund, on the current margin.** Heartbeat re-margining, MM check, liquidation to IM plus buffer, default-fund takeover, waterfall, open interest cap; settlement routed through the waterfall.
-6. **Switch to risk-based IM.** Risk arrays, filtered historical simulation with SPAN floor, short option minimum, concentration add-on, collateral in scenarios, account-level pre-trade check; measured instruction and cycle budget.
+4. **Stress library.** Fixed stressed periods and stress scenarios per underlying, for the default fund and the historical-simulation check (section 8).
+5. **Liquidation and default fund, on the current margin.** Heartbeat re-margining, IM and MM checks, incremental liquidation, default-fund takeover, waterfall with auto-deleveraging, open interest cap; settlement routed through the waterfall.
+6. **Switch to risk-based IM.** Risk arrays, main and extended tables, delta and roll shocks, collateral in the risk matrix, account-level pre-trade check, matched against Deribit's position builder on test portfolios; the daily historical-simulation check; measured instruction and cycle budget.
 7. **Accounts, venues and delegation.** Venue-authorized trade submission, `ReadPositions` and `Trade` grants with limits and audit events. Independent of the risk engine, so it can run in parallel from phase 1.
 8. **`Linear` forwards and NDFs** on the new engine, without `settlement_cap` (the reworked PR #86).
 9. **Offsets across underlyings.**
@@ -439,10 +499,9 @@ Each phase is its own small, verifiable change. Margin is never reduced before t
 
 1. Should `Binary` and `Categorical` stay fully collateralized, or move into the scenario engine?
 2. Who governs the parameters long term: controllers, an SNS DAO, or a risk committee?
-3. When the protocol tranche and the default fund are both exhausted (step 4 of the waterfall): socialized loss across profitable accounts, or auto-deleveraging of the most profitable opposite positions?
-4. Does the treasury seed the default fund at launch, and with how much? Until then the open interest cap of section 10.5 bounds the venue.
-5. What are the onboarding criteria for venues and, later, for contracted market makers who take over liquidated positions?
-6. Which intraday FX feeds the pushers use for the G10 currencies, subject to their licence terms?
+3. Does the treasury seed the default fund at launch, and with how much? Until then the open interest cap of section 10.5 bounds the venue.
+4. What are the onboarding criteria for venues and, later, for contracted market makers who take over liquidated positions?
+5. Which intraday FX feeds the pushers use for the G10 currencies, subject to their licence terms?
 
 ## 17. References
 
@@ -461,4 +520,4 @@ Each phase is its own small, verifiable change. Margin is never reduced before t
 - Board of Governors of the Federal Reserve System, _H.10 Foreign Exchange Rates_, via FRED (Federal Reserve Bank of St. Louis).
 - European Central Bank, _Euro foreign exchange reference rates_.
 - DFINITY, _Exchange rate canister_ documentation and source (`github.com/dfinity/exchange-rate-canister`): request cost, data cadence, supported forex sources.
-- Deribit, _Standard Margin_ and _Portfolio Margin_ documentation: scenario grid, asymmetric volatility shocks, short option contingency.
+- Deribit, _Portfolio Margin_, _Liquidations_, _Insurance Fund_ and _Auto-Deleveraging (ADL)_ support articles, and the public API `public/pme/get_params` (read on 5 December 2026): the risk matrix of section 7, its starting parameters, incremental liquidation and the end of the waterfall.
