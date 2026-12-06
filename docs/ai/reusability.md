@@ -59,6 +59,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `payoffs/mod.rs`: `get_unit_payoff`, `get_settlement_value`, `get_required_margin`, `PayoffError`; `payoffs/fees.rs`: `calculate_settlement_fee`; `payoffs/utils.rs`: `scale_price`; `payoffs/types.rs`: `RoundingMode`.
 - `assets/asset/handler.rs`: `get_handler`, `AssetHandler` (`balance_of`, `transfer`, `transfer_from`, `get_fee`); `assets/icrc/handler.rs`: `IcrcHandler` (also `get_symbol`, `get_decimals`, `get_metadata`), `IcrcMetadata`; `assets/evm/`: `EvmHandler`, the EVM RPC client.
 - `api/trade/api.rs`: `validate_no_arbitrage`, `mint_complete_set_logic`, `redeem_complete_set_logic`, `submit_market_order_impl`.
+- `risk/fixed.rs`: `Fixed` (`checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_div_int`, `ln`, `sqrt`, `from_ratio`, `from_decimal`), `FixedError`; `risk/params.rs`: `Bounds`, `UnderlyingRiskParams`, `GlobalRiskParams`; `risk/timelock.rs`: `TimelockedAction`, `ActionKey`, `PendingAction`; `risk/history.rs`: `PriceHistory` (`merge`, `append_if_new`, `range`, `remove_range`), `PricePoint`, `HistoryUpload`, `canonical_sha256`; `risk/volatility.rs`: `estimate`, `VolatilityEstimate`; `risk/calendar.rs`: `CalendarEvent`, `day_weight`, `is_weekend`; `risk/state.rs`: `RiskState`, `effective_multiplier`.
 - `api/settlement/api.rs`: `prepare_settlement_impl`, `apply_settlement_accounting_logic`, `settle_series_inner`, `resume_pending_settlements`, `start_settlement_heartbeat`.
 - `api/admin/api.rs`: `resume_due_withdrawals`, `start_withdrawal_heartbeat` (resend withdrawal transfers that failed in transit, collateral and Treasury), `list_stalled_withdrawals`.
 
@@ -73,13 +74,14 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 ### State (`memory.rs`)
 
-- Every state map (`CONFIG`, `POSITIONS`, `ACCOUNT_STATES`, `SERIES`, `EVENTS`, the plan maps, `INSURANCE_FUND`, `TREASURY`, the indexes) and `save_state`, `restore_state`.
+- Every state map (`CONFIG`, `POSITIONS`, `ACCOUNT_STATES`, `SERIES`, `EVENTS`, the plan maps, `INSURANCE_FUND`, `TREASURY`, `RISK_STATE`, the indexes) and `save_state`, `restore_state`.
 - `cached_transfer_fee`, `update_cached_transfer_fee`: the ledger fee cache with `BadFee` retry.
 - `index_executed_trade`, `index_settled_events` and the `rebuild_*` functions for the derived indexes.
 
 ### Guards (`guards.rs`)
 
 - Re-exports the two shared guards.
+- `caller_is_risk_admin`, `caller_is_risk_admin_or_controller`.
 - `caller_is_equity_reader`: a controller, or a principal on `EQUITY_READERS` (set by `set_equity_readers`); guards `aggregate_total_equity`, the one query that returns another principal's own figure.
 
 ## Registry (`src/registry/src/`)
