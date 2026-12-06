@@ -1,6 +1,6 @@
 # docs/ai
 
-The agent docs of `icdc-core`. Start from [`AGENTS.md`](../../AGENTS.md); the universal rules are in the [standard](https://github.com/AntonioVentilii/officina/blob/main/standards/code.md). These pages add only what is specific to this repository.
+The agent docs of `icdc-core`. Start from [`AGENTS.md`](../../AGENTS.md); the rules are in the [standard](./code-standard.md). These pages add only what is specific to this repository.
 
 ## Working rules
 

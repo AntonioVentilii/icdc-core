@@ -151,7 +151,7 @@ One logical change per PR. If you catch yourself writing
 | "Speed up tests via CI cache + lazy WASMs"  | One PR per layer (CI infra; in-process fixture cache).                 |
 
 This is rule 2 (scoped) of the
-[universal standard](https://github.com/AntonioVentilii/officina/blob/main/standards/code.md)
+[code standard](./code-standard.md)
 and part of the review step in
 [`governance.md`](governance.md#plan-implement-review). Rule 3 of the
 same standard (parallel, not stacked) is why every PR starts from
