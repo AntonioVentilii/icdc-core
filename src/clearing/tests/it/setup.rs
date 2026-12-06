@@ -2,7 +2,7 @@ use candid::Principal;
 use ic_cdk::println;
 use shared::types::minter::ConfigResult;
 
-use crate::utils::{constants::VUSD_LEDGER, test_environment::TestSetup, PicCanisterTrait};
+use crate::utils::{constants::VUSD_ASSET_ID, test_environment::TestSetup, PicCanisterTrait};
 
 #[test]
 fn multi_canister_setup() {
@@ -41,7 +41,7 @@ fn clearing_has_ledger_canister() {
 
     assert_eq!(
         config.ledger_canister,
-        Principal::from_text(VUSD_LEDGER).unwrap()
+        env.ledgers[VUSD_ASSET_ID].canister_id()
     );
 }
 

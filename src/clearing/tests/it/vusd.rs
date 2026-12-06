@@ -1,4 +1,4 @@
-use candid::{Nat, Principal};
+use candid::Nat;
 use clearing::{
     api::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
@@ -12,7 +12,7 @@ use shared::types::{BalanceDomain, CollateralAssetInfo, Price};
 
 use crate::utils::{
     assertions::assert_ok_value,
-    constants::{VUSD_ASSET_ID, VUSD_LEDGER},
+    constants::VUSD_ASSET_ID,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
@@ -46,7 +46,7 @@ fn vusd_cannot_be_deposited() {
 #[test]
 fn vusd_ledger_controllers() {
     let env = TestSetup::default();
-    let ledger_id = Principal::from_text(VUSD_LEDGER).unwrap();
+    let ledger_id = env.ledgers[VUSD_ASSET_ID].canister_id();
     let controllers = env.pic.get_controllers(ledger_id);
     assert!(controllers.contains(&env.controller));
     assert!(controllers.contains(&env.clearing.canister_id()));
