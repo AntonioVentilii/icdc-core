@@ -4,28 +4,43 @@
 use core::time::Duration;
 use std::fs;
 
-use candid::{encode_args, encode_one, CandidType, Principal};
-use clearing::api::{
-    admin::{
-        errors::UpdateAssetPriceError,
-        params::{UpdateAssetMetricsParams, UpdateAssetPriceParams, UpdateCollateralAssetParams},
-        results::UpdateAssetPriceResult,
+use candid::{encode_args, encode_one, CandidType, Nat, Principal};
+use clearing::{
+    api::{
+        admin::{
+            errors::UpdateAssetPriceError,
+            params::{
+                UpdateAssetMetricsParams, UpdateAssetPriceParams, UpdateCollateralAssetParams,
+            },
+            results::UpdateAssetPriceResult,
+        },
+        collateral::{
+            errors::WithdrawCollateralError, params::WithdrawCollateralParams,
+            results::WithdrawCollateralResult,
+        },
+        risk::{
+            params::{
+                GetPriceHistoryParams, SetIndexParamsParams, SetXrcCanisterParams,
+                SetXrcIndexIntervalParams, UnderlyingParams,
+            },
+            results::{
+                IndexResult, IndexStatusView, IndexView, PriceHistoryResult, RiskChangeResult,
+                RiskChangeView, RiskUnitResult,
+            },
+        },
+        trade::{
+            errors::TradeError, params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult,
+        },
     },
-    risk::{
-        params::{
-            GetPriceHistoryParams, SetIndexParamsParams, SetXrcCanisterParams,
-            SetXrcIndexIntervalParams, UnderlyingParams,
-        },
-        results::{
-            IndexResult, IndexStatusView, IndexView, PriceHistoryResult, RiskChangeResult,
-            RiskChangeView, RiskUnitResult,
-        },
+    types::{
+        trade::{Side, TradeId},
+        user::WithdrawalId,
     },
 };
 use ic_xrc_types::{Asset as XrcAsset, AssetClass, ExchangeRateError, ExchangeRateMetadata};
 use shared::types::{
     evm::NativeEvmAsset, Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig,
-    CollateralAssetInfo, DecimalValue, Price,
+    CollateralAssetInfo, DecimalValue, Price, SeriesId,
 };
 
 use crate::{
@@ -33,6 +48,7 @@ use crate::{
     utils::{
         pic_canister::{PicCanister, PicCanisterBuilder},
         test_environment::{test_user, TestSetup},
+        trade_helper::TradeHelperTrait as _,
         PicCanisterTrait,
     },
 };
@@ -428,4 +444,198 @@ fn the_index_survives_an_upgrade() {
         Some(dollars(101_000)),
         "the timer runs again"
     );
+}
+
+/// A trade between `long` (buyer) and `short` (seller) at $5.00.
+fn trade(
+    env: &TestSetup,
+    id: &str,
+    series: &SeriesId,
+    long: Principal,
+    short: Principal,
+    qty: i128,
+) -> SubmitMatchedTradeResult {
+    env.clearing
+        .update(
+            env.controller,
+            "submit_matched_trade",
+            (SubmitMatchedTradeParams {
+                trade_id: TradeId::from(id.to_owned()),
+                series_id: series.clone(),
+                outcome_id: None,
+                buyer: long.into(),
+                seller: short.into(),
+                qty,
+                price: Price::new(5_000_000, 6),
+                buyer_unblock_amount: None,
+                seller_unblock_amount: None,
+            },),
+        )
+        .unwrap()
+}
+
+fn withdraw(env: &TestSetup, user: Principal, id: &str) -> WithdrawCollateralResult {
+    withdraw_from(env, user, id, BalanceDomain::Settlement)
+}
+
+fn withdraw_from(
+    env: &TestSetup,
+    user: Principal,
+    id: &str,
+    domain: BalanceDomain,
+) -> WithdrawCollateralResult {
+    env.clearing
+        .update(
+            user,
+            "withdraw_collateral",
+            (WithdrawCollateralParams {
+                amount: Nat::from(100_000_000_u64),
+                asset_id: "ICP".to_owned(),
+                withdrawal_id: WithdrawalId(id.to_owned()),
+                domain: Some(domain),
+            },),
+        )
+        .unwrap()
+}
+
+fn deleveraging_only(result: &SubmitMatchedTradeResult) -> bool {
+    matches!(
+        result,
+        SubmitMatchedTradeResult::Err(TradeError::DeleveragingOnly { underlying }) if underlying == "BTC"
+    )
+}
+
+fn accepted(result: &SubmitMatchedTradeResult) -> bool {
+    matches!(result, SubmitMatchedTradeResult::Ok(_))
+}
+
+/// The parties of the gate test: two sides of a BTC forward and an account without BTC exposure.
+struct Parties {
+    long: Principal,
+    short: Principal,
+    bystander: Principal,
+}
+
+/// Funds the parties and opens a BTC forward while the index is live, then lets the index go
+/// stale. Returns the forward and a Binary series on BTC.
+fn open_then_go_stale(
+    env: &TestSetup,
+    prices: &Prices<'_>,
+    parties: &Parties,
+) -> (SeriesId, SeriesId) {
+    for user in [parties.long, parties.short, parties.bystander] {
+        env.deposit_collateral(
+            user,
+            "ICP",
+            Nat::from(100_000_000_000_u128),
+            Some(BalanceDomain::Settlement),
+        );
+    }
+    let btc = env.add_linear_series("BTC", 20_000_000, BalanceDomain::Settlement);
+    let binary = env.add_binary_series("BTC", 100_000, BalanceDomain::Settlement);
+    prices.configure();
+    prices.round();
+    assert!(accepted(&trade(
+        env,
+        "open",
+        &btc,
+        parties.long,
+        parties.short,
+        100
+    )));
+
+    prices.answer(MockResponse::Error(
+        ExchangeRateError::CryptoBaseAssetNotFound,
+    ));
+    for _ in 0..16 {
+        prices.round();
+    }
+    assert_eq!(prices.index().status, IndexStatusView::Stale);
+    (btc, binary)
+}
+
+fn only_shrinking_trades_and_orders_pass(
+    env: &TestSetup,
+    parties: &Parties,
+    btc: &SeriesId,
+    binary: SeriesId,
+) {
+    let Parties {
+        long,
+        short,
+        bystander,
+    } = *parties;
+    assert!(deleveraging_only(&trade(env, "grow", btc, long, short, 10)));
+    let grow_order =
+        env.submit_limit_order(long, "grow-order", btc.clone(), Side::Buy, 10, 5_000_000);
+    assert!(deleveraging_only(&grow_order));
+    assert!(accepted(&trade(env, "shrink", btc, short, long, 10)));
+    let shrink_order =
+        env.submit_limit_order(long, "shrink-order", btc.clone(), Side::Sell, 10, 5_000_000);
+    assert!(accepted(&shrink_order));
+    let binary_order =
+        env.submit_limit_order(bystander, "binary-order", binary, Side::Buy, 1, 500_000);
+    assert!(
+        !deleveraging_only(&binary_order),
+        "a binary series is never gated"
+    );
+}
+
+fn only_unexposed_accounts_withdraw(env: &TestSetup, parties: &Parties) {
+    let exposed = withdraw(env, parties.long, "w-stale");
+    assert!(matches!(
+        exposed,
+        WithdrawCollateralResult::Err(WithdrawCollateralError::DeleveragingOnly { ref underlying }) if underlying == "BTC"
+    ));
+    let unexposed = withdraw(env, parties.bystander, "w-bystander");
+    assert!(
+        matches!(unexposed, WithdrawCollateralResult::Ok),
+        "an account without BTC exposure withdraws"
+    );
+    env.deposit_collateral(
+        parties.long,
+        "ICP",
+        Nat::from(1_000_000_000_u128),
+        Some(BalanceDomain::Playground),
+    );
+    assert!(
+        matches!(
+            withdraw_from(env, parties.long, "w-playground", BalanceDomain::Playground),
+            WithdrawCollateralResult::Ok
+        ),
+        "exposure in Settlement does not block a Playground withdrawal"
+    );
+}
+
+/// While the BTC index is stale, trades and orders that grow a BTC position and withdrawals by
+/// exposed accounts are rejected; reducing a position is still accepted. A fresh value lifts it.
+#[test]
+fn a_stale_index_only_lets_positions_shrink() {
+    let env = TestSetup::with_icp();
+    env.setup_vusd();
+    let prices = Prices::new(&env, 100_000);
+    let parties = Parties {
+        long: test_user(54),
+        short: test_user(55),
+        bystander: test_user(56),
+    };
+    let (btc, binary) = open_then_go_stale(&env, &prices, &parties);
+    only_shrinking_trades_and_orders_pass(&env, &parties, &btc, binary);
+    only_unexposed_accounts_withdraw(&env, &parties);
+
+    prices.answer(btc_at(100_000));
+    prices.round();
+    assert_eq!(prices.index().status, IndexStatusView::Live);
+    assert!(accepted(&trade(
+        &env,
+        "grow-again",
+        &btc,
+        parties.long,
+        parties.short,
+        10
+    )));
+    assert!(matches!(
+        withdraw(&env, parties.long, "w-fresh"),
+        WithdrawCollateralResult::Ok
+    ));
 }

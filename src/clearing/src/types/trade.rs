@@ -70,6 +70,14 @@ pub struct LimitOrder {
     pub vetted_by_rules: Option<bool>,
 }
 
+/// A change of position that would increase exposure on a series whose price index is stale
+/// (deleveraging-only mode, `docs/risk/margin-model.md` section 5.4).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeleveragingOnly {
+    /// The underlying whose index is stale.
+    pub underlying: String,
+}
+
 /// Why an order broke the series' trading rules (see
 /// [`TradingRules`](shared::types::TradingRules)).
 #[derive(Clone, Debug, PartialEq, Eq)]
