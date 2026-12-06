@@ -38,6 +38,10 @@ Never perform an `await` between validation and mutation if that can leave the s
 
 ICDC is a Central Counterparty: positions are internal, never tokenised, so the clearing can net portfolios and compute margin across them. Positions move between clearings only through the controlled novation flow (`freeze_position_for_transfer`, `accept_position_transfer`). Background: the CCP section of [`README.md`](../../README.md).
 
+## 5a. Deleveraging-only mode
+
+When the price index of an underlying has had a value and is stale (`RiskState::is_deleveraging_only`, `src/clearing/src/risk/prices.rs`), risk may only shrink: a trade or a limit order that grows a position on a series of that underlying is rejected with `TradeError::DeleveragingOnly` (`check_deleveraging_only` in `src/clearing/src/trade/rules.rs`, called by `execute_trade_impl` and `submit_limit_order`), and a new withdrawal by an account holding collateral priced by that index or a position on such a series is rejected with `WithdrawCollateralError::DeleveragingOnly`. Reducing and closing stay open, a withdrawal already holding a reservation is still paid out, and Binary and Categorical series are never gated. Design: section 5.4 of [`docs/risk/margin-model.md`](../risk/margin-model.md).
+
 ## 6. Invariants
 
 Assert these in tests (see [`testing.md`](testing.md)) and never break them in code:

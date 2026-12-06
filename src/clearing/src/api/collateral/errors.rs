@@ -79,6 +79,13 @@ pub enum WithdrawCollateralError {
         /// The reused withdrawal id.
         withdrawal_id: WithdrawalId,
     },
+    /// The account holds collateral priced by, or a position on a series of, an underlying whose
+    /// price index is stale: its equity rests on a price nobody is confirming. Retry once the
+    /// index is fresh.
+    DeleveragingOnly {
+        /// The underlying whose index is stale.
+        underlying: String,
+    },
 }
 
 impl From<ReassignmentConflict> for WithdrawCollateralError {
