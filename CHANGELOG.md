@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.11](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.10...v0.1.11) (2026-12-03)
+
+
+### Bug Fixes
+
+* **ci:** stop cargo-binstall hanging in Prepare on GitHub API rate limits ([#191](https://github.com/AntonioVentilii/icdc-core/issues/191)) ([ce81efa](https://github.com/AntonioVentilii/icdc-core/commit/ce81efa56e8cee21d5c1a9bf1e0a97c0a9bbf219))
+
+
+### Miscellaneous Chores
+
+* **npm-deps-dev:** bump prettier from 3.9.6 to 3.9.10 ([#175](https://github.com/AntonioVentilii/icdc-core/issues/175)) ([5f30cfd](https://github.com/AntonioVentilii/icdc-core/commit/5f30cfdd97e289560e572ad5c440f1f995bb3763))
+
 ## [0.1.10](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.9...v0.1.10) (2026-12-02)
 
 
