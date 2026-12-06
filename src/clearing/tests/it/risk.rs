@@ -164,21 +164,23 @@ impl Risk<'_> {
         pending
     }
 
-    fn history(&self, from_date: Option<u32>) -> Vec<PricePointView> {
-        let PriceHistoryResult::Ok(points) = self
-            .env
+    fn price_history(&self, underlying: &str, from_date: Option<u32>) -> PriceHistoryResult {
+        self.env
             .clearing
             .query(
                 self.env.user,
                 "get_price_history",
                 (GetPriceHistoryParams {
-                    underlying: "BTC".to_owned(),
+                    underlying: underlying.to_owned(),
                     from_date,
                     limit: None,
                 },),
             )
             .unwrap()
-        else {
+    }
+
+    fn history(&self, from_date: Option<u32>) -> Vec<PricePointView> {
+        let PriceHistoryResult::Ok(points) = self.price_history("BTC", from_date) else {
             panic!("get_price_history failed");
         };
         points
@@ -443,6 +445,11 @@ fn volatility_appears_once_the_history_is_active(
         RiskUnitResult::Ok
     ));
     assert_eq!(risk.history(None).len(), 40);
+    // An underlying that is not configured is an error, not an empty history.
+    assert!(matches!(
+        risk.price_history("ETH", None),
+        PriceHistoryResult::Err(RiskError::UnknownUnderlying(underlying)) if underlying == "ETH"
+    ));
 
     let VolatilityResult::Ok(reading) = btc_volatility(risk, outsider) else {
         panic!("get_volatility failed");

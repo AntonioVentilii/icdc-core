@@ -2115,7 +2115,8 @@ service : (Config) -> {
 	get_position : (GetPositionParams) -> (opt Position) query;
 	// Retrieves all open positions for the caller.
 	get_positions : () -> (vec Position) query;
-	// A page of an underlying's active daily price history.
+	// A page of a configured underlying's active daily price history. An underlying that is not
+	// configured is an error, so it cannot be mistaken for one with no history yet.
 	get_price_history : (GetPriceHistoryParams) -> (PriceHistoryResult) query;
 	// Returns the principal of the Series Registry canister.
 	get_registry_canister : () -> (principal) query;
