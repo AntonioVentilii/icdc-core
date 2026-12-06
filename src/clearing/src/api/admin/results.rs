@@ -5,15 +5,26 @@ use serde::{Deserialize, Serialize};
 use shared::{impl_from_result, types::AssetId};
 
 use super::errors::{
-    CancelFundWithdrawalError, ReassignAccountError, RefreshIcrcAssetMetadataError,
-    RegisterIcrcAssetError, UpdateAssetPriceError, UpdateCollateralAllowedDomainsError,
-    WithdrawFundError,
+    AdminCancelLimitOrdersError, CancelFundWithdrawalError, ReassignAccountError,
+    RefreshIcrcAssetMetadataError, RegisterIcrcAssetError, UpdateAssetPriceError,
+    UpdateCollateralAllowedDomainsError, WithdrawFundError,
 };
+use crate::types::plans::{FundWithdrawalPlan, WithdrawalPlan};
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct GetFundsResult {
     pub insurance_fund: BTreeMap<AssetId, u128>,
     pub treasury: BTreeMap<AssetId, u128>,
+}
+
+/// Withdrawal plans whose transfer has not landed after every automatic
+/// attempt (see `list_stalled_withdrawals`).
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct StalledWithdrawals {
+    /// Collateral withdrawals, still holding their reservation.
+    pub collateral: Vec<WithdrawalPlan>,
+    /// Treasury withdrawals, still deducted from the fund.
+    pub funds: Vec<FundWithdrawalPlan>,
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -72,3 +83,15 @@ pub enum ReassignAccountResult {
     Err(ReassignAccountError),
 }
 impl_from_result!(ReassignAccountResult, (), ReassignAccountError);
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub enum AdminCancelLimitOrdersResult {
+    /// The number of orders cancelled; `0` when the owner had none to cancel.
+    Ok(u64),
+    Err(AdminCancelLimitOrdersError),
+}
+impl_from_result!(
+    AdminCancelLimitOrdersResult,
+    u64,
+    AdminCancelLimitOrdersError
+);

@@ -22,9 +22,10 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `payout.rs`: `PayoutUnit` (`usd()`, `to_asset`), `FiatUnit`, `NonMonetaryUnit`, `SocialReward` (`validate`).
 - `domain.rs`: `BalanceDomain`, `AllowedBalanceDomains` (validated, non-empty), `DomainPolicy`.
 - `collateral.rs`: `AssetId`, `CollateralAssetConfig`, `CollateralAssetInfo`, `AssetMetrics`.
-- `asset/`: `Asset` (`as_icrc`, `as_evm`), `AssetError`, EVM types `Chain`, `ChainId`, `NativeEvmAsset`, `ErcToken`, `EvmAssetRef`.
+- `asset/`: `Asset` (`as_icrc`, `as_evm`), `AssetError` (`moved_nothing`: only a decoded ledger rejection proves a transfer moved nothing), EVM types `Chain`, `ChainId`, `NativeEvmAsset`, `ErcToken`, `EvmAssetRef`.
 - `description.rs`: `Description` (`plain`, `markdown`, `all`). `resolution.rs`: `Resolution::new`.
 - `engine.rs`: `Engine`, `EngineId`, `EngineRole`, `RoleGrant`, their params, `EngineError`, `EngineResult`, `RegisterEngineResult`.
+- `trading_rules.rs`: `TradingRules` (`validate`), `OrderSizeRule`, `TradingRulesError`, `MAX_SHARE_COST_DECIMALS`: an engine's admission rules for opening orders, copied into each `Series` it creates.
 - `groups.rs`: `Group`, `GroupId`, `TradingAccess`, their params, `GroupError`, `GroupResult`, `CreateGroupResult`.
 - `oracle.rs`: `Oracle`, `OracleMetadata`, their params, `OracleError`, `OracleResult`.
 - `minter.rs`: minter `Config`, `MinterArg`, `UpgradeArg`, `MintParams`, `MintResult`, `ConfigResult`.
@@ -42,23 +43,26 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `traits.rs`: `ClearingAccountExt` on `User` (`clearing_subaccount`, `clearing_account`).
 - `registry.rs`: `is_oracle_authorized`, `is_trading_authorized` (bounded calls to the registry).
 - `series.rs`: `ensure_series_registered` (cache or fetch a series and apply the trading-window gates), `SeriesAccess`, `assert_series_started`, `assert_series_not_expired`, `assert_series_not_settled`.
-- `system.rs`: `now_ns`, `canister_id` (both safe off-chain).
+- `system.rs`: `now_ns`, `canister_id` (both safe off-chain), `RESUME_STAGGER_STEP` (the gap between timers that re-drive several plans).
+- `operation_guard.rs`: `OperationGuard` (`acquire`, released on drop), `OperationKey`, `OperationInProgress`: serialises calls on the same key across awaits.
 - `vusd.rs`: `is_internal_ledger`, `is_internal_asset`, `get_internal_asset_id`.
 
 ### Domain logic
 
-- `trade/service.rs`: `internal_execute_trade`, `execute_trade_impl` (the trade mutation); `trade/types.rs`: `ExecuteTradeParams`.
+- `trade/service.rs`: `internal_execute_trade`, `execute_trade_impl` (the trade mutation); `trade/orders.rs`: `cancel_resting_orders` (takes matching limit orders off the book and releases their reserved margin; every cancellation path uses it); `trade/types.rs`: `ExecuteTradeParams`; `trade/rules.rs`: `check_trading_rules` (an order against the series' `TradingRules`, reading the caller's position; returns whether the rules applied, which a limit order keeps as `vetted_by_rules`; called by the limit, market and matched-trade paths) and its pure core `check_order_against_rules`; violations are `TradingRuleViolation` in `types/trade.rs`, converted into `TradeError`.
 - `account/service.rs`: `AccountService::build_account_state_response`.
 - `account/reassignment.rs`: `ReassignmentGuard` (`acquire`, `revalidate`), `ReassignmentMark`, `ReassignmentConflict`, `reassign_account`.
 - `payoffs/mod.rs`: `get_unit_payoff`, `get_settlement_value`, `get_required_margin`, `PayoffError`; `payoffs/fees.rs`: `calculate_settlement_fee`; `payoffs/utils.rs`: `scale_price`; `payoffs/types.rs`: `RoundingMode`.
 - `assets/asset/handler.rs`: `get_handler`, `AssetHandler` (`balance_of`, `transfer`, `transfer_from`, `get_fee`); `assets/icrc/handler.rs`: `IcrcHandler` (also `get_symbol`, `get_decimals`, `get_metadata`), `IcrcMetadata`; `assets/evm/`: `EvmHandler`, the EVM RPC client.
 - `api/trade/api.rs`: `validate_no_arbitrage`, `mint_complete_set_logic`, `redeem_complete_set_logic`, `submit_market_order_impl`.
+- `risk/fixed.rs`: `Fixed` (`checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_div_int`, `ln`, `sqrt`, `from_ratio`, `from_decimal`), `FixedError`; `risk/params.rs`: `Bounds`, `UnderlyingRiskParams`, `GlobalRiskParams`; `risk/timelock.rs`: `TimelockedAction`, `ActionKey`, `PendingAction`; `risk/history.rs`: `PriceHistory` (`merge`, `append_if_new`, `range`, `remove_range`), `PricePoint`, `HistoryUpload`, `canonical_sha256`; `risk/volatility.rs`: `estimate`, `VolatilityEstimate`; `risk/calendar.rs`: `CalendarEvent`, `day_weight`, `is_weekend`; `risk/state.rs`: `RiskState`, `effective_multiplier`; `risk/index.rs`: `IndexParams` (`validate`, `tightens`), `UnderlyingIndex` (`offer`, `status`, `is_established`), `IndexValue`, `PriceState`; `risk/prices.rs`: `RiskState::price_state`, `is_priced_by_index`, `index_status`, `collateral_priced_by`; `risk/xrc.rs`: `index_value_from` (an Exchange Rate Canister answer to an index value), `start_index_timer`.
 - `api/settlement/api.rs`: `prepare_settlement_impl`, `apply_settlement_accounting_logic`, `settle_series_inner`, `resume_pending_settlements`, `start_settlement_heartbeat`.
+- `api/admin/api.rs`: `resume_due_withdrawals`, `start_withdrawal_heartbeat` (resend withdrawal transfers that failed in transit, collateral and Treasury), `list_stalled_withdrawals`.
 
 ### Types (`types/`)
 
 - `margin.rs`: `Position`, `PositionKey`, `PositionsMap`, `AccountState` (balance getters and setters per domain, `calculate_equity_usd`, `calculate_raw_equity_i128`, `get_available_margin_usd`).
-- `plans.rs`: `PlanStatus` and the durable plans `DepositPlan`, `WithdrawalPlan`, `SettlementPlan`, `FundWithdrawalPlan`, `MigrationPlan`, `ReassignmentPlan` (each with `get_or_create`), `SettlementStatusView`.
+- `plans.rs`: `PlanStatus` and the durable plans `DepositPlan`, `WithdrawalPlan`, `SettlementPlan`, `FundWithdrawalPlan`, `MigrationPlan`, `ReassignmentPlan` (each with `get_or_create`), `SettlementStatusView`. The two withdrawal plans also track their transfer attempts (`begin_transfer_attempt`, `moved_nothing_after`, `restart`, `TransferRetry`), and `retry_decision` turns those into the automatic retry schedule (`MAX_AUTOMATIC_TRANSFER_ATTEMPTS`, `TRANSFER_RETRY_BASE_DELAY_NS`).
 - `user.rs`: `User`, `DepositId`, `WithdrawalId`, `DepositKey`, `WithdrawalKey`. `payment.rs`: `PaymentIdempotency`, `PaymentReceipt`.
 - `event.rs`: `Event`, `EventType`, `SeriesTradePoint` (`notional_usd_base`), `SeriesVolumeAggregate` (`record`).
 - `leaderboard.rs`: `LeaderboardWindow` (`period_id`, `prior_period_id`), `PnlAggregate`. `price_history.rs`: `PriceHistoryInterval` (`bucket_ns`, `bucket_start`).
@@ -66,13 +70,14 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 ### State (`memory.rs`)
 
-- Every state map (`CONFIG`, `POSITIONS`, `ACCOUNT_STATES`, `SERIES`, `EVENTS`, the plan maps, `INSURANCE_FUND`, `TREASURY`, the indexes) and `save_state`, `restore_state`.
+- Every state map (`CONFIG`, `POSITIONS`, `ACCOUNT_STATES`, `SERIES`, `EVENTS`, the plan maps, `INSURANCE_FUND`, `TREASURY`, `RISK_STATE`, the indexes) and `save_state`, `restore_state`.
 - `cached_transfer_fee`, `update_cached_transfer_fee`: the ledger fee cache with `BadFee` retry.
 - `index_executed_trade`, `index_settled_events` and the `rebuild_*` functions for the derived indexes.
 
 ### Guards (`guards.rs`)
 
-- `caller_is_not_anonymous`, `caller_is_controller`.
+- `caller_is_not_anonymous`, `caller_is_controller`, `caller_is_risk_admin`, `caller_is_risk_admin_or_controller`.
+- `caller_is_equity_reader`: a controller, or a principal on `EQUITY_READERS` (set by `set_equity_readers`); guards `aggregate_total_equity`, the one query that returns another principal's own figure.
 
 ## Registry (`src/registry/src/`)
 
@@ -88,7 +93,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 ## Test fixtures
 
 - Unit (clearing trade): `src/clearing/src/api/trade/tests/utils.rs`: `setup_test_state`, `execute_trade_checked`, `settle_series_checked`, `verify_cash_balance`, `verify_reserved_margin`, `verify_position_qty`, `create_test_user`.
-- Integration (`src/clearing/tests/it/utils/`): `TestSetup` (`default`, `with_icp`, `with_all_ledgers`) and `test_user` in `test_environment.rs`; `PicCanister`, `PicCanisterBuilder`, `PicCanisterTrait` (`update`, `query`) in `pic_canister.rs`; `TradeHelperTrait` (`setup_vusd`, `setup_icp`, `setup_ckusdc`, `deposit_collateral`, `add_binary_series`, `add_linear_series`, `add_scheduled_binary_series`, `add_expired_binary_series`, `setup_icrc_asset`, `setup_evm_asset`, `submit_limit_order`, `register_engine`, `grant_engine_role`, `fork_binary_series`) and `SetupIcrcAsset` in `trade_helper.rs`; `assert_ok_value`, `assert_unauthorized`, `assert_err_msg`, `assert_decimal_eq` in `assertions.rs`; ledger and principal constants in `constants.rs` and `mock.rs`; a mock ICRC ledger in `mock_ledger.rs`.
+- Integration (`src/clearing/tests/it/utils/`): `TestSetup` (`default`, `with_icp`, `with_all_ledgers`) and `test_user` in `test_environment.rs`; `PicCanister`, `PicCanisterBuilder`, `PicCanisterTrait` (`update`, `query`) in `pic_canister.rs`; `TradeHelperTrait` (`setup_vusd`, `setup_icp`, `setup_ckusdc`, `deposit_collateral`, `add_binary_series`, `add_linear_series`, `add_scheduled_binary_series`, `add_expired_binary_series`, `setup_icrc_asset`, `setup_evm_asset`, `submit_limit_order`, `register_engine`, `grant_engine_role`, `fork_binary_series`) and `SetupIcrcAsset` in `trade_helper.rs`; `assert_ok_value`, `assert_unauthorized`, `assert_err_msg`, `assert_decimal_eq` in `assertions.rs`; `settlement_equity`, `settlement_balance`, `ledger_balance` in `balances.rs`; ledger and principal constants in `constants.rs` and `mock.rs`; a mock ICRC ledger in `mock_ledger.rs`.
 
 ## Scripts (`scripts/`)
 

@@ -36,6 +36,33 @@ type AccountStateResponse = record {
 	// Available equity in USD (total equity - reserved margin).
 	available_margin_usd : int
 };
+type AddCalendarEventsParams = record {
+	underlying : text;
+	events : vec NewCalendarEvent
+};
+type AdminCancelLimitOrdersError = variant {
+	// `owner` is the anonymous principal, which can never hold orders.
+	AnonymousOwner;
+	// A reassignment touching `owner` has not finalised; cancelling under a
+	// locked principal would act on an account that is mid-move.
+	AccountUnderReassignment : record {
+		// The principal whose account is being reassigned.
+		user : principal
+	};
+	Common : CommonError
+};
+type AdminCancelLimitOrdersParams = record {
+	// The principal whose resting limit orders are cancelled.
+	owner : principal;
+	// Restricts the cancellation to one series; `None` cancels the owner's
+	// orders on every series.
+	series_id : opt text
+};
+type AdminCancelLimitOrdersResult = variant {
+	// The number of orders cancelled; `0` when the owner had none to cancel.
+	Ok : nat64;
+	Err : AdminCancelLimitOrdersError
+};
 // Aggregate long/short lean of a supplied set of principals on a series,
 // broken down per outcome.
 //
@@ -96,6 +123,19 @@ type AggregateSettlementAccuracyParams = record {
 	// set; how it is chosen is entirely a consumer concern.
 	series_ids : opt vec text
 };
+// Input parameters for the `aggregate_total_equity` query.
+type AggregateTotalEquityParams = record {
+	// The principals whose equity is read. Scanned in full, so capped like the
+	// other aggregates: entries past the cap are dropped and duplicates are
+	// answered once.
+	principals : vec principal;
+	// The balance domain the equity is measured in.
+	balance_domain : BalanceDomain
+};
+type AppendHistoryChunkParams = record {
+	upload_id : nat64;
+	points : vec PricePointInput
+};
 // Represents a supported asset in the ICDC ecosystem.
 type Asset = variant {
 	// An ERC-20 token on an EVM-compatible chain.
@@ -107,6 +147,14 @@ type Asset = variant {
 };
 // Errors related to Asset interactions.
 type AssetError = variant {
+	// The ledger processed the transfer request and refused it, so this call
+	// moved nothing (an earlier attempt with other arguments may have).
+	LedgerRejected : record {
+		// The ledger method that refused the request.
+		method : text;
+		// The ledger's rejection, as it reported it.
+		reason : text
+	};
 	// Failed to transfer tokens/assets.
 	TransferError : text;
 	// The account has insufficient funds for the operation.
@@ -197,9 +245,29 @@ type BalanceDomain = variant {
 	// Real collateralized trading (e.g., using ckUSDC, ICP).
 	Settlement
 };
+type BeginHistoryUploadParams = record {
+	// Where the data comes from, for example `FRED` or `Coinbase`.
+	source : text;
+	// The source's identifier of the series, for example `DEXUSEU`.
+	series_id : text;
+	underlying : text
+};
+type CalendarEventView = record {
+	id : nat64;
+	weight : DecimalValue;
+	label : text;
+	time_ns : nat64
+};
+type CalendarEventsResult = variant {
+	Ok : vec CalendarEventView;
+	Err : RiskError
+};
 type CancelFundWithdrawalError = variant {
 	PlanNotFound;
 	InvalidPlanStatus;
+	// The withdrawal is being executed right now; cancelling it could refund
+	// a transfer that is about to land.
+	OperationInProgress;
 	Common : CommonError
 };
 type CancelFundWithdrawalParams = record { request_id : text };
@@ -283,7 +351,10 @@ type DepositCollateralError = variant {
 	AccountUnderReassignment : record {
 		// The principal whose account is being reassigned.
 		user : principal
-	}
+	};
+	// Another deposit or withdrawal of the same asset by the caller is still
+	// in flight; retry once it has returned.
+	OperationInProgress
 };
 // Input parameters for depositing collateral.
 type DepositCollateralParams = record {
@@ -385,6 +456,30 @@ type FreezePositionForTransferParams = record {
 	valuation_price : opt Price
 };
 type FundType = variant { Insurance; Treasury };
+// A plan for processing an admin fund withdrawal in the background.
+type FundWithdrawalPlan = record {
+	to : principal;
+	request_id : text;
+	status : PlanStatus;
+	fund_type : FundType;
+	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
+	receipt : opt PaymentReceipt;
+	// Transfer attempts not yet proven to have moved nothing: counted when an
+	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+	// saved before this field existed, whose history is unknown, so it is
+	// never refunded automatically.
+	uncertain_attempts : opt nat32;
+	asset_id : text;
+	amount : nat;
+	// Attempts made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first attempt.
+	transfer_retry : opt TransferRetry
+};
 // Input parameters for retrieving an account state.
 type GetAccountStateParams = record {
 	// The specific balance domain to query (defaults to Settlement if not provided).
@@ -403,12 +498,26 @@ type GetFundsResult = record {
 	insurance_fund : vec record { text; nat };
 	treasury : vec record { text; nat }
 };
+type GetHistoryUploadPointsParams = record {
+	// First date to return (inclusive). Defaults to the start of the upload.
+	from_date : opt nat32;
+	// Maximum number of points. Defaults to 1,000, capped at 5,000.
+	limit : opt nat32;
+	upload_id : nat64
+};
 // Input parameters for retrieving a user's position in a series.
 type GetPositionParams = record {
 	// Optional outcome identifier for categorical markets.
 	outcome_id : opt text;
 	// The derivative series identifier.
 	series_id : text
+};
+type GetPriceHistoryParams = record {
+	// First date to return (inclusive). Defaults to the start of the history.
+	from_date : opt nat32;
+	underlying : text;
+	// Maximum number of points. Defaults to 1,000, capped at 5,000.
+	limit : opt nat32
 };
 // Input parameters for
 // [`get_series_price_history`](super::get_series_price_history).
@@ -431,6 +540,27 @@ type GetSeriesPriceHistoryParams = record {
 	// series' earliest trade.
 	start_time : opt nat64
 };
+// Identifies one history upload.
+type HistoryUploadParams = record { upload_id : nat64 };
+type HistoryUploadStatusView = variant {
+	Open;
+	Sealed : PendingActionParams;
+	Activated : record { activated_at_ns : nat64 };
+	Cancelled
+};
+type HistoryUploadView = record {
+	id : nat64;
+	status : HistoryUploadStatusView;
+	sha256 : opt text;
+	source : text;
+	series_id : text;
+	underlying : text;
+	created_by : principal;
+	created_at_ns : nat64;
+	first_date : opt nat32;
+	last_date : opt nat32;
+	point_count : nat32
+};
 // Represents an incoming HTTP request to the canister.
 type HttpRequest = record {
 	// The URL of the request.
@@ -451,6 +581,58 @@ type HttpResponse = record {
 	// The HTTP status code.
 	status_code : nat16
 };
+// The last rate offered to an index, kept so a failing source is visible.
+type IndexAttempt = record { at_ns : nat64; outcome : IndexAttemptOutcome };
+// What happened to the last rate offered to an index.
+type IndexAttemptOutcome = variant {
+	// The rate is not later than the current index.
+	NotNewer;
+	// The call itself failed.
+	CallFailed : text;
+	// Fewer exchanges answered than `min_sources`.
+	TooFewSources : record { required : nat32; received : nat32 };
+	// The answer could not be used (an error from the source, a malformed rate).
+	Rejected : text;
+	// The rate confirmed a pending jump and became the index.
+	JumpConfirmed;
+	// The rate became the index.
+	Accepted;
+	// The rate moved beyond the jump limit and waits for confirmation.
+	JumpPending
+};
+type IndexParamsView = record {
+	jump_limit : DecimalValue;
+	min_sources : nat32;
+	stale_after_ns : nat64;
+	xrc_symbol : text
+};
+type IndexResult = variant { Ok : IndexView; Err : RiskError };
+type IndexStatusView = variant {
+	// Never accepted, or older than `stale_after` (a jump held unconfirmed does not refresh it).
+	Stale;
+	Live;
+	// Live, with a move beyond the jump limit waiting for confirmation.
+	JumpPending
+};
+type IndexValueView = record {
+	// When the source observed the price.
+	observed_at_ns : nat64;
+	// Number of exchanges that answered.
+	sources : nat32;
+	// USD per unit of the underlying.
+	price : DecimalValue
+};
+// The price index of an underlying.
+type IndexView = record {
+	status : IndexStatusView;
+	// A move beyond the jump limit, waiting for confirmation.
+	pending_jump : opt IndexValueView;
+	value : opt IndexValueView;
+	underlying : text;
+	params : IndexParamsView;
+	last_attempt : opt IndexAttempt
+};
+type IndicesResult = variant { Ok : vec IndexView; Err : RiskError };
 // One principal's standing within a leaderboard window.
 //
 // The shape is intentionally an **aggregate**: it exposes only window totals
@@ -512,7 +694,7 @@ type LeaderboardPage = record {
 type LeaderboardWindow = variant {
 	// All settlements ever, in one period.
 	AllTime;
-	// Current ISO week (Monday to Sunday, UTC).
+	// Current ISO week (Monday–Sunday, UTC).
 	Week;
 	// Current calendar month (UTC).
 	Month
@@ -529,6 +711,12 @@ type LimitOrder = record {
 	blocked_margin_usd : nat;
 	series_id : text;
 	side : Side;
+	// `Some(true)` when the order opened exposure on placement and passed the
+	// series' trading rules for its whole quantity. Otherwise (no rules, or it
+	// only reduced the maker's position then, or it was placed before the field
+	// existed) each fill is checked against the rules and the maker's position
+	// at fill time.
+	vetted_by_rules : opt bool;
 	order_id : text;
 	// Limit price in the precision defined by the associated series (`series.price_precision`).
 	price : Price;
@@ -564,6 +752,12 @@ type ListLeaderboardParams = record {
 type ListOrdersParams = record {
 	// Optional series identifier to filter orders.
 	series_id : opt text
+};
+type ListRiskAuditParams = record {
+	// Maximum number of entries. Defaults to 100, capped at 1,000.
+	limit : opt nat32;
+	// First sequence number to return (inclusive). Defaults to 0.
+	from_seq : opt nat64
 };
 // Input parameters for
 // [`list_series_settlement_statuses`](super::list_series_settlement_statuses).
@@ -647,7 +841,27 @@ type NativeEvmAsset = record {
 	// The EVM chain where this native asset is used.
 	chain_id : nat64
 };
+type NewCalendarEvent = record {
+	// Variance of the event's day as a multiple of an ordinary day.
+	weight : DecimalValue;
+	label : text;
+	time_ns : nat64
+};
 type NonMonetaryUnit = variant { Points; Social : SocialReward };
+// Bounds on the notional of an opening order, in whole units of the series'
+// payout: the quantity times what one share costs the caller.
+//
+// Orders are sized in whole shares, so a notional rarely lands on a multiple of
+// `step` exactly. It is read as the next multiple of `step` at or above it,
+// which must fall within `[min, max]` and be less than one share away.
+type OrderSizeRule = record {
+	// The largest size, a multiple of `step` not below `min`.
+	max : nat;
+	// The smallest size, a positive multiple of `step`.
+	min : nat;
+	// The increment sizes come in; positive.
+	step : nat
+};
 // Metadata for a specific outcome in a categorical market.
 type Outcome = record {
 	// The unique identifier of the outcome.
@@ -682,6 +896,11 @@ type PaymentIdempotency = variant {
 	// Uses the ICRC `created_at_time` field to prevent duplicate transfers.
 	IcrcCreatedAtTimeNs : nat64
 };
+// Proof of successful payment on a ledger.
+type PaymentReceipt = variant {
+	// The block index in which the transfer was recorded.
+	IcrcBlockIndex : nat
+};
 // Defines the payoff structure for a derivative contract.
 type PayoffType = variant {
 	// Payoff based on the positive difference between strike and underlying price.
@@ -703,6 +922,42 @@ type PayoutUnit = variant {
 	Fiat : FiatUnit;
 	Asset : Asset;
 	NonMonetary : NonMonetaryUnit
+};
+type PendingActionKindView = variant {
+	ChangeTimelockDuration : record { to_ns : nat64; from_ns : nat64 };
+	ActivateHistoryUpload : HistoryUploadParams;
+	ChangeIndexParams : record {
+		to : IndexParamsView;
+		from : IndexParamsView;
+		underlying : text
+	};
+	LowerGlobalRiskMultiplier : record { to : DecimalValue; from : DecimalValue };
+	AddRiskAdmin : RiskAdminParams;
+	ChangeXrcIndexInterval : record { to_ns : nat64; from_ns : nat64 };
+	LowerRiskMultiplier : record {
+		to : DecimalValue;
+		from : DecimalValue;
+		underlying : text
+	};
+	RemoveHistoryPoints : record {
+		from_date : nat32;
+		to_date : nat32;
+		underlying : text;
+		expected_sha256 : text
+	}
+};
+// Identifies one pending action.
+type PendingActionParams = record { action_id : nat64 };
+type PendingActionView = record {
+	id : nat64;
+	action : PendingActionKindView;
+	proposed_at_ns : nat64;
+	proposed_by : principal;
+	executable_at_ns : nat64
+};
+type PendingActionsResult = variant {
+	Ok : vec PendingActionView;
+	Err : RiskError
 };
 // The execution status of a background operation plan.
 type PlanStatus = variant {
@@ -774,6 +1029,35 @@ type PriceHistoryInterval = variant {
 	// One candle per UTC hour.
 	Hour
 };
+type PriceHistoryResult = variant { Ok : vec PricePointInput; Err : RiskError };
+type PriceParamsResult = variant { Ok : PriceParamsView; Err : RiskError };
+type PriceParamsView = record {
+	xrc_canister : principal;
+	xrc_index_interval_ns : nat64;
+	stale_multiplier : DecimalValue
+};
+type PricePointInput = record {
+	// Days since the Unix epoch, UTC.
+	date : nat32;
+	// USD per unit of the underlying.
+	price : DecimalValue
+};
+// One principal's total equity in a balance domain, as returned by
+// `aggregate_total_equity`.
+type PrincipalEquity = record {
+	// The principal the equity belongs to.
+	"principal" : principal;
+	// The same `total_equity_usd` that `get_account_state` reports to the
+	// account owner for this domain; `0` for a principal with no account.
+	total_equity_usd : nat
+};
+type ProposeHistoryRemovalParams = record {
+	// First date to remove (inclusive), in days since the Unix epoch.
+	from_date : nat32;
+	// Last date to remove (inclusive), in days since the Unix epoch.
+	to_date : nat32;
+	underlying : text
+};
 type ReassignAccountError = variant {
 	// `old_owner` has no clearing account to reassign.
 	AccountNotFound;
@@ -802,7 +1086,9 @@ type ReassignAccountError = variant {
 	// Replay that one's `reassignment_id` to resume it.
 	ReassignmentInProgress;
 	// `old_owner` has resting limit orders; they must be cancelled first so the
-	// book's ownership assumptions are never mutated behind its back.
+	// book's ownership assumptions are never mutated behind its back. A
+	// controller can cancel them with `admin_cancel_limit_orders` when the old
+	// principal can no longer sign.
 	OpenOrdersExist;
 	// `old_owner` and `new_owner` are the same principal.
 	SameOwner;
@@ -846,6 +1132,7 @@ type RegisterIcrcAssetParams = record {
 	asset_id : text
 };
 type RegisterIcrcAssetResult = variant { Ok; Err : RegisterIcrcAssetError };
+type RemoveCalendarEventParams = record { underlying : text; event_id : nat64 };
 // Settlement terms for a series. Compulsory on every market.
 //
 // Modeled as a struct (not a bare `String`) so it can grow without a breaking
@@ -858,6 +1145,84 @@ type RegisterIcrcAssetResult = variant { Ok; Err : RegisterIcrcAssetError };
 type Resolution = record {
 	// Human-readable clause describing how the market settles.
 	clause : text
+};
+type RiskAdminParams = record { "principal" : principal };
+// One entry of the public risk audit log.
+type RiskAuditEntryView = record {
+	seq : nat64;
+	description : text;
+	caller : principal;
+	time_ns : nat64
+};
+type RiskChangeResult = variant { Ok : RiskChangeView; Err : RiskError };
+// Whether a requested change took effect or waits behind the timelock.
+type RiskChangeView = variant {
+	Applied;
+	Pending : record { action_id : nat64; executable_at_ns : nat64 }
+};
+type RiskCountResult = variant { Ok : nat32; Err : RiskError };
+// Errors of the risk endpoints.
+type RiskError = variant {
+	// No pending action with this id.
+	PendingActionNotFound : nat64;
+	// A value lies outside the hard bounds fixed in code.
+	OutOfBounds : record {
+		max : DecimalValue;
+		min : DecimalValue;
+		parameter : text
+	};
+	// The principal cannot take this role.
+	InvalidPrincipal : text;
+	// The underlying identifier is malformed.
+	InvalidUnderlying : text;
+	// No history upload with this id.
+	UploadNotFound : nat64;
+	// The action no longer applies to the current state.
+	ActionNoLongerValid : text;
+	// No risk parameters exist for this underlying yet.
+	UnknownUnderlying : text;
+	// A storage limit was reached.
+	LimitReached : text;
+	// The caller's role does not allow this change (for example, a controller may raise a
+	// multiplier but only a risk administrator may propose lowering it).
+	Unauthorized : text;
+	// A parameter is malformed or out of its allowed range.
+	InvalidParameter : record { parameter : text; reason : text };
+	// Not enough history to estimate volatility.
+	InsufficientHistory : record { required : nat32; returns : nat32 };
+	// The declared SHA-256 differs from the hash of the uploaded points. The computed hash is not
+	// returned: the declared hash must come from an independent off-chain computation on the
+	// public source, not be copied from the canister.
+	HashMismatch;
+	// The action cannot run before this time.
+	TimelockNotExpired : record { executable_at_ns : nat64 };
+	// A fixed-point computation failed (overflow, division by zero, logarithm of a non-positive
+	// value).
+	ArithmeticError : text;
+	// A history chunk was rejected.
+	InvalidHistoryChunk : text;
+	// The upload no longer accepts chunks or sealing.
+	UploadNotOpen : nat64;
+	// No calendar event with this id for the underlying.
+	CalendarEventNotFound : nat64
+};
+type RiskGovernanceResult = variant {
+	Ok : RiskGovernanceView;
+	Err : RiskError
+};
+type RiskGovernanceView = record {
+	timelock_duration_ns : nat64;
+	global_k : DecimalValue;
+	risk_admins : vec principal
+};
+type RiskIdResult = variant { Ok : nat64; Err : RiskError };
+type RiskIdsResult = variant { Ok : vec nat64; Err : RiskError };
+type RiskUnitResult = variant { Ok; Err : RiskError };
+type SealHistoryUploadParams = record {
+	// Hex SHA-256 of the canonical encoding (see `docs/plans/margin-phase-1-implementation.md`,
+	// section 1.3).
+	sha256_hex : text;
+	upload_id : nat64
 };
 // Defines a specific derivative series (contract).
 type Series = record {
@@ -944,6 +1309,11 @@ type Series = record {
 	// - `[Restricted { groups }]` → only group members may trade.
 	// - Multiple policies can coexist (e.g. `[Open, Restricted { groups }]`).
 	trading_access : vec TradingAccess;
+	// The engine's [`TradingRules`] when the series was created, applied by the
+	// clearing to every order that opens exposure on it. `None` for a series
+	// whose engine set none, or with no engine. Metadata for the id: it does
+	// NOT participate in `series_id` hashing.
+	trading_rules : opt TradingRules;
 	// The canonical number of decimals used for prices and strikes in this series.
 	price_precision : nat8;
 	// The domain this market belongs to (e.g. Playground, Settlement).
@@ -1048,6 +1418,33 @@ type SeriesTradedVolume = record {
 	// Number of executed trades on the series.
 	trade_count : nat64
 };
+type SetGlobalRiskMultiplierParams = record { k : DecimalValue };
+type SetIndexParamsParams = record {
+	// Largest move from the current index accepted without confirmation, as a fraction.
+	jump_limit : DecimalValue;
+	// Minimum number of exchanges that must have answered for a rate to be accepted.
+	min_sources : nat32;
+	underlying : text;
+	// Age after which the index is stale.
+	stale_after_ns : nat64;
+	// Symbol of the underlying at the Exchange Rate Canister, quoted against USD.
+	xrc_symbol : text
+};
+type SetRiskMultiplierParams = record { k : DecimalValue; underlying : text };
+type SetStaleMultiplierParams = record { multiplier : DecimalValue };
+type SetTimelockDurationParams = record { duration_ns : nat64 };
+type SetUnderlyingRiskParamsParams = record {
+	weekend_weight : DecimalValue;
+	floor_ratio : DecimalValue;
+	lambda : DecimalValue;
+	// Underlying identifier, for example `BTC` or `EUR`. Canonicalized to upper case.
+	underlying : text;
+	mpor_days : nat32;
+	// Collateral asset priced by this underlying's index, if any.
+	oracle_asset_id : opt text
+};
+type SetXrcCanisterParams = record { canister_id : principal };
+type SetXrcIndexIntervalParams = record { interval_ns : nat64 };
 // Input parameters for initiating a series settlement.
 type SettleSeriesParams = record {
 	// The derivative series identifier.
@@ -1180,6 +1577,14 @@ type SocialReward = record {
 	// An optional icon URL for the reward.
 	icon_url : opt text
 };
+// Withdrawal plans whose transfer has not landed after every automatic
+// attempt (see `list_stalled_withdrawals`).
+type StalledWithdrawals = record {
+	// Treasury withdrawals, still deducted from the fund.
+	funds : vec FundWithdrawalPlan;
+	// Collateral withdrawals, still holding their reservation.
+	collateral : vec WithdrawalPlan
+};
 // Represents structured statistics for the clearing system.
 type Stats = record {
 	// Total number of unique margin accounts.
@@ -1266,6 +1671,13 @@ type TradeError = variant {
 		// The submitted order price, scaled to USD base units.
 		price_usd : nat
 	};
+	// The order would open exposure at a share cost (the price on a buy, its
+	// complement on a sell) below the series' floor, so a winning share would
+	// return more than the rules allow.
+	ShareCostBelowFloor : record {
+		// The lowest share cost allowed, as a fraction of one payout unit.
+		min_share_cost : DecimalValue
+	};
 	// The series is scheduled and its trading window has not opened yet, so no
 	// trades, orders, or transfers can be initiated on it.
 	//
@@ -1322,6 +1734,12 @@ type TradeError = variant {
 		// The principal whose account is being, or has just been, reassigned.
 		user : principal
 	};
+	// The order would open exposure with a size outside the series' trading
+	// rules. The size is the order's notional (quantity times what one share
+	// costs the caller) rounded up to the next whole `step`; it must lie in
+	// `[min, max]` and be less than one share above the notional. All three
+	// bounds are in whole units of the series' payout.
+	OrderSizeOutOfBounds : OrderSizeRule;
 	// The specified series was not found in the registry.
 	SeriesNotFound : text;
 	// The series has an active or finalised settlement plan, so no new
@@ -1379,6 +1797,45 @@ type TradingAccess = variant {
 		groups : vec text
 	}
 };
+// Admission rules an engine applies to the orders that open exposure on its
+// series, on top of the margin check every order passes.
+//
+// Set on the [`Engine`](crate::types::Engine) by its admins and copied into each
+// [`Series`](crate::types::Series) the engine creates, so a series keeps the
+// rules it was listed with. They apply to `Binary` and `Categorical` series,
+// where one share pays one unit of the payout; other payoffs ignore them.
+// Every rule is optional and an engine that sets none trades as before.
+type TradingRules = record {
+	// The lowest share cost an opening order may pay (the price on a buy, its
+	// complement on a sell), as a fraction of one payout unit. A floor of
+	// `0.05` caps what a winning share returns at 20 times its cost.
+	min_share_cost : opt DecimalValue;
+	// Bounds on what an opening order commits.
+	order_size : opt OrderSizeRule
+};
+// How many transfer attempts a withdrawal plan has made, and when the last
+// one started.
+type TransferRetry = record {
+	// Attempts started, by the owner or by the automatic resume.
+	attempts : nat32;
+	// Start of the last attempt, in nanoseconds since the epoch.
+	last_attempt_ns : nat64
+};
+// Identifies one underlying.
+type UnderlyingParams = record { underlying : text };
+type UnderlyingRiskParamsResult = variant {
+	Ok : vec UnderlyingRiskParamsView;
+	Err : RiskError
+};
+type UnderlyingRiskParamsView = record {
+	k : DecimalValue;
+	weekend_weight : DecimalValue;
+	floor_ratio : DecimalValue;
+	lambda : DecimalValue;
+	underlying : text;
+	mpor_days : nat32;
+	oracle_asset_id : opt text
+};
 type UpdateAssetMetricsParams = record {
 	metrics : AssetMetrics;
 	asset_id : text
@@ -1386,6 +1843,8 @@ type UpdateAssetMetricsParams = record {
 type UpdateAssetPriceError = variant {
 	AssetNotFound;
 	AssetMetricsNotInitialized;
+	// The asset is priced by a risk index (`get_index`), not by an oracle.
+	PricedByIndex;
 	OracleNotConfigured;
 	Common : CommonError
 };
@@ -1408,6 +1867,26 @@ type UpdateDomainPolicyParams = record {
 	domain : BalanceDomain;
 	policy : DomainPolicy
 };
+type VolatilityResult = variant { Ok : VolatilityView; Err : RiskError };
+// Daily volatility per unit of volatility time.
+type VolatilityView = record {
+	// True while the history holds fewer than 250 returns: the EWMA is published, but there is no
+	// long-run volatility and no floor yet.
+	is_provisional : bool;
+	// Long-run volatility over the whole history. Absent while the estimate is provisional.
+	sigma_long_run : opt DecimalValue;
+	underlying : text;
+	sigma_ewma : DecimalValue;
+	// Volatility time over the next `mpor_days` days, including weekends and calendar events.
+	mpor_volatility_time : DecimalValue;
+	// `max(sigma_ewma, floor_ratio x sigma_long_run)`. Absent while the estimate is provisional.
+	sigma_used : opt DecimalValue;
+	mpor_days : nat32;
+	// `k x global_k`.
+	k_effective : DecimalValue;
+	last_date : nat32;
+	returns : nat32
+};
 // Errors occurring during collateral withdrawal.
 type WithdrawCollateralError = variant {
 	// The user does not have enough excess margin to withdraw the requested amount.
@@ -1423,12 +1902,21 @@ type WithdrawCollateralError = variant {
 	MathOverflow;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
+	// The withdrawal id already names a withdrawal of another asset or
+	// amount; a retry must repeat the original request.
+	WithdrawalIdInUse : record {
+		// The reused withdrawal id.
+		withdrawal_id : text
+	};
 	// The caller's account is being reassigned to another principal; its
 	// custody subaccount is mid-move and cannot pay out.
 	AccountUnderReassignment : record {
 		// The principal whose account is being reassigned.
 		user : principal
-	}
+	};
+	// Another deposit or withdrawal of the same asset by the caller is still
+	// in flight; retry once it has returned.
+	OperationInProgress
 };
 // Input parameters for withdrawing collateral.
 type WithdrawCollateralParams = record {
@@ -1453,6 +1941,9 @@ type WithdrawFundError = variant {
 	// The insurance fund backs the default waterfall and is never withdrawn
 	// through an administrative path; only the waterfall draws on it.
 	InsuranceFundLocked;
+	// Another call on the same withdrawal request is still in flight; retry
+	// once it has returned.
+	OperationInProgress;
 	InsufficientFunds;
 	Common : CommonError
 };
@@ -1464,12 +1955,80 @@ type WithdrawFundParams = record {
 	amount : nat
 };
 type WithdrawFundResult = variant { Ok : nat; Err : WithdrawFundError };
+// A plan for processing a collateral withdrawal in the background.
+type WithdrawalPlan = record {
+	// Current execution status of the plan.
+	status : PlanStatus;
+	// Idempotency key in nanoseconds for ledger transfers.
+	idempotency_ns : PaymentIdempotency;
+	// The asset (network and ledger) the transfer is paid in, pinned when
+	// the amount is reserved or deducted, so a resend reaches the ledger that
+	// can deduplicate an earlier attempt even if the asset's configuration
+	// changes. `None` before that, and on plans saved before this field existed.
+	asset : opt Asset;
+	// Proof of successful transfer, if completed.
+	receipt : opt PaymentReceipt;
+	// Sum of internal cash (USD) reserved for withdrawal (internal units).
+	reserved_cash_usd : opt int;
+	// Unique identifier for the withdrawal.
+	withdrawal_id : text;
+	// The amount successfully reserved for withdrawal (token units).
+	reserved_amount : opt nat;
+	// The user making the withdrawal.
+	user : principal;
+	// The destination principal and optional subaccount.
+	to_account : record { principal; opt blob };
+	// The balance domain `reserved_amount` was debited from, so a refund goes
+	// back there whatever domain a retry names. `None` on a plan saved before
+	// this field existed.
+	reserved_domain : opt BalanceDomain;
+	// Transfer attempts not yet proven to have moved nothing: counted when an
+	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
+	// saved before this field existed, whose history is unknown, so it is
+	// never refunded automatically.
+	uncertain_attempts : opt nat32;
+	// The collateral asset being withdrawn.
+	asset_id : text;
+	// The amount being withdrawn.
+	amount : nat;
+	// Attempts made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first attempt.
+	transfer_retry : opt TransferRetry
+};
 service : (Config) -> {
+	// Abandons an open or sealed upload (and its pending activation), freeing its slot.
+	abandon_history_upload : (HistoryUploadParams) -> (RiskUnitResult);
 	// Accepts a position transfer from another clearing canister.
 	//
 	// This method validates the series and increases the target user's position based on the provided
 	// proof. This method is gated to canister controllers.
 	accept_position_transfer : (PositionProof) -> (AcceptPositionTransferResult);
+	// Adds scheduled events to an underlying's calendar. Returns their ids.
+	add_calendar_events : (AddCalendarEventsParams) -> (RiskIdsResult);
+	// Proposes granting the risk administrator role. Takes effect after the timelock. A canister
+	// controller cannot be made a risk administrator.
+	add_risk_admin : (RiskAdminParams) -> (RiskIdResult);
+	// Cancels the resting limit orders of `owner`, on one series or on all of
+	// them, and releases the margin they reserved.
+	//
+	// The owner cancels its own orders with `cancel_limit_order`; this is the
+	// path for when it cannot, for example an account being moved away from a
+	// key nobody holds any more, whose orders would otherwise block
+	// `admin_reassign_account` forever. It touches only the order book and the
+	// reserved margin: balances and positions stay as they are.
+	//
+	// Returns the number of orders cancelled. Running it again cancels nothing
+	// and returns `0`.
+	//
+	// # Errors
+	//
+	// - `AnonymousOwner`: `owner` is the anonymous principal.
+	// - `AccountUnderReassignment`: a reassignment touching `owner` has not finalised.
+	//
+	// This method is gated to canister controllers.
+	admin_cancel_limit_orders : (AdminCancelLimitOrdersParams) -> (
+		AdminCancelLimitOrdersResult
+	);
 	// Reassigns the entire clearing account of `old_owner` to `new_owner`.
 	//
 	// Moves the full [`AccountState`](crate::types::margin::AccountState) (collateral
@@ -1528,6 +2087,24 @@ service : (Config) -> {
 	aggregate_settlement_accuracy : (AggregateSettlementAccuracyParams) -> (
 		vec SettlementAccuracyEntry
 	) query;
+	// Returns, for each supplied principal, its total equity in a balance domain:
+	// the same `total_equity_usd` that `get_account_state` reports to the account
+	// owner.
+	//
+	// Unlike [`aggregate_lean`] this reads one principal's own figure, which is not
+	// public, so only a canister controller or a principal a controller put on the
+	// equity readers list (`set_equity_readers`) may call it. An engine's app
+	// canister is added there to gate balance-based features on wallet plus
+	// clearing equity.
+	//
+	// Answers in the order the principals were supplied, once per distinct
+	// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
+	// reads `0`.
+	aggregate_total_equity : (AggregateTotalEquityParams) -> (
+		vec PrincipalEquity
+	) query;
+	// Appends a chunk of daily points to an open upload. Returns the upload's total point count.
+	append_history_chunk : (AppendHistoryChunkParams) -> (RiskCountResult);
 	// One-shot, idempotent backfill of `Settled` events for plans finalized
 	// before per-user event emission was added to `apply_settlement_accounting_logic`.
 	//
@@ -1545,6 +2122,9 @@ service : (Config) -> {
 	backfill_settlement_events : (BackfillSettlementEventsParams) -> (
 		BackfillSettlementEventsResult
 	);
+	// Opens a history upload for an underlying, recording where the data comes from. Returns the
+	// upload id.
+	begin_history_upload : (BeginHistoryUploadParams) -> (RiskIdResult);
 	// Cancels a stuck fund withdrawal and refunds the internal ledger balance.
 	//
 	// This method is gated to canister controllers.
@@ -1555,6 +2135,8 @@ service : (Config) -> {
 	//
 	// Only the creator of the order can cancel it.
 	cancel_limit_order : (CancelLimitOrderParams) -> (SubmitMatchedTradeResult);
+	// Cancels a pending action. Cancelling an upload activation also cancels the upload.
+	cancel_pending_action : (PendingActionParams) -> (RiskUnitResult);
 	// Returns the current global configuration of the Clearing canister.
 	config : () -> (Config) query;
 	// Deposits collateral into the user's account state.
@@ -1564,6 +2146,10 @@ service : (Config) -> {
 	// 2. Executing the asynchronous ledger transfer (`transfer_from`).
 	// 3. Finalising the internal collateral balances.
 	deposit_collateral : (DepositCollateralParams) -> (DepositCollateralResult);
+	// Executes a pending action once its timelock has expired. Restricted to risk administrators and
+	// controllers, so execution happens when the people who can still cancel are watching. The action
+	// is re-validated against the current state.
+	execute_pending_action : (PendingActionParams) -> (RiskUnitResult);
 	// Freezes a user's position to prepare it for transfer to another clearing canister.
 	//
 	// Once frozen, the position is removed from active state and a [`PositionProof`] is issued.
@@ -1586,18 +2172,40 @@ service : (Config) -> {
 	get_domain_policies : () -> (
 		vec record { BalanceDomain; DomainPolicy }
 	) query;
+	// Returns the principals allowed to call `aggregate_total_equity`, besides the
+	// controllers.
+	//
+	// This method is gated to canister controllers.
+	get_equity_readers : () -> (vec principal) query;
 	// Returns the current balances of the Insurance Fund and Treasury.
 	//
 	// This method is gated to canister controllers.
 	get_funds : () -> (GetFundsResult) query;
+	// Metadata, provenance and hash of a history upload. Its points are paged by
+	// `get_history_upload_points`.
+	get_history_upload : (HistoryUploadParams) -> (opt HistoryUploadView) query;
+	// A page of the points of an upload that is still open or sealed, so anyone can check the data
+	// against the public source during the timelock. Activated and cancelled uploads hold no points.
+	get_history_upload_points : (GetHistoryUploadPointsParams) -> (
+		PriceHistoryResult
+	) query;
+	// The price index of an underlying: value, status, pending jump and last attempt.
+	get_index : (UnderlyingParams) -> (IndexResult) query;
 	// Retrieves all active limit orders for the caller.
 	get_orders : () -> (vec LimitOrder) query;
 	// Retrieves a specific position for the caller.
 	get_position : (GetPositionParams) -> (opt Position) query;
 	// Retrieves all open positions for the caller.
 	get_positions : () -> (vec Position) query;
+	// A page of a configured underlying's active daily price history. An underlying that is not
+	// configured is an error, so it cannot be mistaken for one with no history yet.
+	get_price_history : (GetPriceHistoryParams) -> (PriceHistoryResult) query;
+	// The global parameters of the price indices.
+	get_price_params : () -> (PriceParamsResult) query;
 	// Returns the principal of the Series Registry canister.
 	get_registry_canister : () -> (principal) query;
+	// Risk administrators and global parameters.
+	get_risk_governance : () -> (RiskGovernanceResult) query;
 	// Returns a single series' executed trades aggregated into fixed-width
 	// [`PriceHistoryInterval`] candles (open/high/low/close + volume + trade
 	// count), time-ordered, so a front end can render a time-scoped consensus/price
@@ -1636,12 +2244,19 @@ service : (Config) -> {
 	get_trade_history : () -> (vec Event) query;
 	// Returns the official number of decimals for USD accounting.
 	get_usd_decimals : () -> (nat8) query;
+	// Current volatility of an underlying: EWMA, and once 250 returns exist long-run and floored, with
+	// the volatility time over its MPOR and its effective multiplier. Not yet an input to margin.
+	get_volatility : (UnderlyingParams) -> (VolatilityResult) query;
 	// Handles incoming HTTP requests for Prometheus metrics.
 	//
 	// This endpoint is restricted to canister controllers and serves metrics at `/metrics`.
 	http_request : (HttpRequest) -> (HttpResponse) query;
+	// Calendar events of an underlying, in chronological order.
+	list_calendar_events : (UnderlyingParams) -> (CalendarEventsResult) query;
 	// Returns a list of all supported collateral assets with their metrics.
 	list_collateral_assets : () -> (vec CollateralAssetInfo) query;
+	// Every price index.
+	list_indices : () -> (IndicesResult) query;
 	// Returns ranked standings for a calendar window (this week / this month / all
 	// time), derived from settled-position `PnL`, with each entry's prior-window
 	// rank for ↑/↓ deltas and stable cursor pagination.
@@ -1660,6 +2275,10 @@ service : (Config) -> {
 	list_leaderboard : (ListLeaderboardParams) -> (LeaderboardPage) query;
 	// Returns a list of all active limit orders, potentially filtered by series.
 	list_orders : (ListOrdersParams) -> (vec LimitOrder) query;
+	// Every action waiting behind the timelock.
+	list_pending_actions : () -> (PendingActionsResult) query;
+	// A page of the public risk audit log, oldest first.
+	list_risk_audit : (ListRiskAuditParams) -> (vec RiskAuditEntryView) query;
 	// Returns a list of all derivative series currently cached in the clearing canister.
 	list_series : () -> (vec Series) query;
 	// Returns each requested series' settlement status in one call: the batch form
@@ -1733,6 +2352,14 @@ service : (Config) -> {
 	// keyed by `SeriesId`), so paging with the previous response's `next_cursor`
 	// is stable as long as the underlying set is not mutated mid-traversal.
 	list_settled_series : (ListSettledSeriesParams) -> (SettledSeriesPage) query;
+	// Withdrawal plans, of collateral and of the Treasury, whose transfer has not
+	// landed after every automatic attempt. Each needs an operator: check the
+	// ledger for the transfer, then let the owner retry or cancel it.
+	//
+	// This method is gated to canister controllers.
+	list_stalled_withdrawals : () -> (StalledWithdrawals) query;
+	// Parameters of every configured underlying.
+	list_underlying_risk_params : () -> (UnderlyingRiskParamsResult) query;
 	// Exports internal state as Prometheus metrics.
 	//
 	// This method is gated to canister controllers.
@@ -1753,6 +2380,10 @@ service : (Config) -> {
 	// Returns 1 unit of every outcome position in the series in exchange for the
 	// full collateral requirement (1.0 USD vUSD).
 	mint_complete_set : (text, int) -> (SubmitMatchedTradeResult);
+	// Proposes removing the active history points of an underlying in `from_date..=to_date`, for
+	// example a bad print. Executes after the timelock, only if the range still holds the same points.
+	// Returns the pending action id.
+	propose_history_removal : (ProposeHistoryRemovalParams) -> (RiskIdResult);
 	// Redeems a complete set of categorical outcome positions for collateral.
 	//
 	// Returns 1.0 USD (vUSD) for every full set of N outcome positions provided.
@@ -1767,14 +2398,56 @@ service : (Config) -> {
 	//
 	// This method is gated to canister controllers.
 	register_icrc_asset : (RegisterIcrcAssetParams) -> (RegisterIcrcAssetResult);
+	// Removes one event from an underlying's calendar.
+	remove_calendar_event : (RemoveCalendarEventParams) -> (RiskUnitResult);
+	// Removes a risk administrator immediately.
+	remove_risk_admin : (RiskAdminParams) -> (RiskUnitResult);
 	// Admin function to manually resume a stuck settlement plan, e.g., if the timer was dropped during
 	// upgrade.
 	resume_settlement : (text) -> (SettleSeriesResult);
+	// Verifies the declared SHA-256 of an upload and proposes its activation through the timelock.
+	// Returns the pending action id.
+	seal_history_upload : (SealHistoryUploadParams) -> (RiskIdResult);
+	// Replaces the principals allowed to call `aggregate_total_equity`, which reads
+	// other principals' equity. An empty list leaves it to the controllers alone.
+	//
+	// This method is gated to canister controllers.
+	set_equity_readers : (vec principal) -> ();
+	// Raises the global multiplier immediately, or proposes lowering it through the timelock. Same
+	// roles as `set_risk_multiplier`.
+	set_global_risk_multiplier : (SetGlobalRiskMultiplierParams) -> (
+		RiskChangeResult
+	);
+	// Configures the price index of an underlying, fed by the Exchange Rate Canister. The first
+	// configuration and a change that only tightens it apply at once; a loosening, or a change of
+	// symbol, waits behind the timelock.
+	set_index_params : (SetIndexParamsParams) -> (RiskChangeResult);
 	// Sets the principal of the Series Registry canister.
 	//
 	// This principal is used to discover and validate derivative series.
 	// This method is gated to canister controllers.
 	set_registry_canister : (principal) -> ();
+	// Raises an underlying's multiplier immediately, or proposes lowering it through the timelock. A
+	// raise withdraws any pending lowering of the same multiplier. Controllers may raise (an emergency
+	// brake) but only risk administrators may propose lowering.
+	set_risk_multiplier : (SetRiskMultiplierParams) -> (RiskChangeResult);
+	// Sets the IM multiplier applied while an index is stale, within the multiplier bounds. Not yet
+	// an input to margin.
+	set_stale_multiplier : (SetStaleMultiplierParams) -> (RiskUnitResult);
+	// Lengthens the timelock immediately up to twice its current value, or proposes any other change
+	// (shortening, or lengthening beyond twice) through the timelock itself. Bounded to 24 hours to 7
+	// days.
+	set_timelock_duration : (SetTimelockDurationParams) -> (RiskChangeResult);
+	// Sets the parameters of an underlying other than its multiplier, within hard bounds. Creates the
+	// underlying with `k = 1` if it does not exist.
+	set_underlying_risk_params : (SetUnderlyingRiskParamsParams) -> (
+		RiskUnitResult
+	);
+	// Points the indices at another Exchange Rate Canister, for a test or local deployment.
+	set_xrc_canister : (SetXrcCanisterParams) -> (RiskUnitResult);
+	// Shortens the time between index rounds at once, or proposes lengthening it through the
+	// timelock. Bounded to 1 minute to 1 hour.
+	set_xrc_index_interval : (SetXrcIndexIntervalParams) -> (RiskChangeResult);
 	// Settles a derivative series at a specific price.
 	//
 	// This is a background operation consisting of:
@@ -1819,7 +2492,8 @@ service : (Config) -> {
 	update_asset_metrics : (UpdateAssetMetricsParams) -> ();
 	// Updates the price of an asset.
 	//
-	// This method can be called by canister controllers or authorized oracles.
+	// This method can be called by canister controllers or authorized oracles. It is rejected for an
+	// asset priced by a risk index (`get_index`) once that index has a value.
 	update_asset_price : (UpdateAssetPriceParams) -> (UpdateAssetPriceResult);
 	// Updates which balance domains may hold this collateral asset (deposits and withdrawals).
 	//

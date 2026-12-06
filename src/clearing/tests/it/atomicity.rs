@@ -195,3 +195,55 @@ fn atomicity_invalid_params() {
 
     assert!(matches!(res_price, SubmitMatchedTradeResult::Err(_)));
 }
+
+/// A matched trade submitted by a venue is bounded like a limit order: an
+/// entry above the cap of a `Linear` series would leave the short leg with no
+/// margin, so it is refused, and no position is opened.
+#[test]
+fn matched_trade_above_the_linear_cap_is_rejected() {
+    let env = TestSetup::with_icp();
+    let buyer = test_user(54);
+    let seller = test_user(55);
+
+    env.setup_vusd();
+    env.pic.tick();
+
+    // Cap $20.00 (6 decimals).
+    let series_id = env.add_linear_series("USDBRL", 20_000_000, BalanceDomain::Settlement);
+
+    let params = SubmitMatchedTradeParams {
+        trade_id: "trade_above_cap".to_owned().into(),
+        series_id: series_id.clone(),
+        outcome_id: None,
+        buyer: User(buyer),
+        seller: User(seller),
+        qty: 5,
+        price: Price::new(25_000_000, 6),
+        buyer_unblock_amount: None,
+        seller_unblock_amount: None,
+    };
+
+    let res: SubmitMatchedTradeResult = env
+        .clearing
+        .update(env.controller, "submit_matched_trade", (params,))
+        .unwrap();
+    assert!(
+        matches!(
+            &res,
+            SubmitMatchedTradeResult::Err(TradeError::PriceExceedsSettlementCap {
+                price_usd,
+                cap_usd
+            }) if *price_usd == 250_000 && *cap_usd == 200_000
+        ),
+        "expected PriceExceedsSettlementCap, got {res:?}"
+    );
+
+    for user in [buyer, seller] {
+        let positions: Vec<Position> =
+            assert_ok_value(env.clearing.query(user, "get_positions", ()));
+        assert!(
+            positions.is_empty(),
+            "no position may be opened: {positions:?}"
+        );
+    }
+}

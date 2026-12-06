@@ -6,6 +6,14 @@ use serde::Serialize;
 pub enum AssetError {
     /// Failed to transfer tokens/assets.
     TransferError(String),
+    /// The ledger processed the transfer request and refused it, so this call
+    /// moved nothing (an earlier attempt with other arguments may have).
+    LedgerRejected {
+        /// The ledger method that refused the request.
+        method: String,
+        /// The ledger's rejection, as it reported it.
+        reason: String,
+    },
     /// The asset variant is incompatible with the current handler.
     InvalidAssetForHandler,
     /// The specified asset is not supported.
@@ -30,4 +38,16 @@ pub enum AssetError {
     MathOverflow,
     /// The asset identifier is invalid or incorrectly formatted.
     InvalidAssetId(String),
+}
+
+impl AssetError {
+    /// Whether this error proves the call that returned it moved no funds.
+    ///
+    /// Only a decoded ledger rejection does. A failed or undecodable call may
+    /// have executed the transfer, so every other error leaves the outcome
+    /// unknown.
+    #[must_use]
+    pub fn moved_nothing(&self) -> bool {
+        matches!(self, Self::LedgerRejected { .. })
+    }
 }

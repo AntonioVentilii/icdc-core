@@ -1,4 +1,4 @@
-use candid::{CandidType, Deserialize};
+use candid::{CandidType, Deserialize, Principal};
 use serde::Serialize;
 use shared::{
     impl_from_result,
@@ -85,4 +85,15 @@ pub struct AggregateLean {
     /// Number of distinct supplied principals holding a non-flat position
     /// anywhere on the series (a principal long on two outcomes counts once).
     pub total: u64,
+}
+
+/// One principal's total equity in a balance domain, as returned by
+/// `aggregate_total_equity`.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct PrincipalEquity {
+    /// The principal the equity belongs to.
+    pub principal: Principal,
+    /// The same `total_equity_usd` that `get_account_state` reports to the
+    /// account owner for this domain; `0` for a principal with no account.
+    pub total_equity_usd: u128,
 }

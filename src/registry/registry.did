@@ -157,6 +157,10 @@ type Engine = record {
 	created_at_ns : nat64;
 	// An optional icon/avatar URL for the Engine.
 	icon_url : opt text;
+	// Admission rules for the orders that open exposure on this engine's
+	// series. Copied into each series the engine creates from then on; `None`
+	// sets no rule.
+	trading_rules : opt TradingRules;
 	// Principals with administrative privileges on this Engine.
 	// Admins can grant/revoke roles and manage other admins.
 	// The creator is implicitly an admin.
@@ -182,6 +186,8 @@ type EngineError = variant {
 	CannotRemoveCreator;
 	// The requested role is not in the Engine's `allowed_roles`.
 	RoleNotAllowed;
+	// The trading rules are not coherent.
+	InvalidTradingRules : TradingRulesError;
 	// The principal does not have this role in this Engine.
 	RoleNotGranted;
 	// The caller is not authorized for this operation.
@@ -437,6 +443,20 @@ type OracleMetadata = record {
 };
 // The result of an oracle-related operation.
 type OracleResult = variant { Ok; Err : OracleError };
+// Bounds on the notional of an opening order, in whole units of the series'
+// payout: the quantity times what one share costs the caller.
+//
+// Orders are sized in whole shares, so a notional rarely lands on a multiple of
+// `step` exactly. It is read as the next multiple of `step` at or above it,
+// which must fall within `[min, max]` and be less than one share away.
+type OrderSizeRule = record {
+	// The largest size, a multiple of `step` not below `min`.
+	max : nat;
+	// The smallest size, a positive multiple of `step`.
+	min : nat;
+	// The increment sizes come in; positive.
+	step : nat
+};
 // Metadata for a specific outcome in a categorical market.
 type Outcome = record {
 	// The unique identifier of the outcome.
@@ -614,6 +634,11 @@ type Series = record {
 	// - `[Restricted { groups }]` → only group members may trade.
 	// - Multiple policies can coexist (e.g. `[Open, Restricted { groups }]`).
 	trading_access : vec TradingAccess;
+	// The engine's [`TradingRules`] when the series was created, applied by the
+	// clearing to every order that opens exposure on it. `None` for a series
+	// whose engine set none, or with no engine. Metadata for the id: it does
+	// NOT participate in `series_id` hashing.
+	trading_rules : opt TradingRules;
 	// The canonical number of decimals used for prices and strikes in this series.
 	price_precision : nat8;
 	// The domain this market belongs to (e.g. Playground, Settlement).
@@ -709,6 +734,16 @@ type SeriesStatus = variant {
 	// `start_ns` is set and still in the future: listed, but not yet tradeable.
 	Upcoming
 };
+// Input parameters for setting an Engine's trading rules.
+//
+// Only Engine admins or canister controllers may set them.
+type SetEngineTradingRulesParams = record {
+	// The Engine to update.
+	engine_id : text;
+	// The new rules, replacing the current ones; `None` clears them. They
+	// apply to the series the engine creates from now on.
+	trading_rules : opt TradingRules
+};
 // Configurable rate limits for social (non-monetary) market creation.
 type SocialLimits = record {
 	// Maximum social markets any single user may create within a rolling hour.
@@ -760,6 +795,36 @@ type TradingAccess = variant {
 		// The group IDs whose members are allowed to trade.
 		groups : vec text
 	}
+};
+// Admission rules an engine applies to the orders that open exposure on its
+// series, on top of the margin check every order passes.
+//
+// Set on the [`Engine`](crate::types::Engine) by its admins and copied into each
+// [`Series`](crate::types::Series) the engine creates, so a series keeps the
+// rules it was listed with. They apply to `Binary` and `Categorical` series,
+// where one share pays one unit of the payout; other payoffs ignore them.
+// Every rule is optional and an engine that sets none trades as before.
+type TradingRules = record {
+	// The lowest share cost an opening order may pay (the price on a buy, its
+	// complement on a sell), as a fraction of one payout unit. A floor of
+	// `0.05` caps what a winning share returns at 20 times its cost.
+	min_share_cost : opt DecimalValue;
+	// Bounds on what an opening order commits.
+	order_size : opt OrderSizeRule
+};
+// Why a set of [`TradingRules`] was refused.
+type TradingRulesError = variant {
+	// `step` is zero.
+	ZeroStep;
+	// `min` or `max` is not a multiple of `step`.
+	BoundOffStep;
+	// `min` is above `max`.
+	MinAboveMax;
+	// The share cost floor is not strictly between zero and one payout unit,
+	// or carries more decimals than [`MAX_SHARE_COST_DECIMALS`].
+	ShareCostFloorOutOfRange;
+	// `min` is zero.
+	ZeroMin
 };
 // Input parameters for managing Engine admins (adding or removing).
 type UpdateEngineAdminsParams = record {
@@ -1094,6 +1159,11 @@ service : {
 	//
 	// Only Engine admins or controllers may revoke roles.
 	revoke_engine_role : (GrantEngineRoleParams) -> (EngineResult);
+	// Sets or clears an Engine's trading rules: the admission rules for orders that
+	// open exposure on its series. They are copied into each series the Engine
+	// creates from now on; series already listed keep the rules they were listed
+	// with. Engine admins or controllers may call this.
+	set_engine_trading_rules : (SetEngineTradingRulesParams) -> (EngineResult);
 	// Updates the rate limits for social (non-monetary) market creation.
 	//
 	// This method is gated to canister controllers.
