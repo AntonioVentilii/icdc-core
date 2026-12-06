@@ -46,14 +46,15 @@ use crate::{
                 GetHistoryUploadPointsParams, GetPriceHistoryParams, HistoryUploadParams,
                 ListRiskAuditParams, PendingActionParams, ProposeHistoryRemovalParams,
                 RemoveCalendarEventParams, RiskAdminParams, SealHistoryUploadParams,
-                SetGlobalRiskMultiplierParams, SetRiskMultiplierParams, SetTimelockDurationParams,
-                SetUnderlyingRiskParamsParams, UnderlyingParams,
+                SetGlobalRiskMultiplierParams, SetIndexParamsParams, SetRiskMultiplierParams,
+                SetStaleMultiplierParams, SetTimelockDurationParams, SetUnderlyingRiskParamsParams,
+                SetXrcCanisterParams, SetXrcIndexIntervalParams, UnderlyingParams,
             },
             results::{
-                CalendarEventsResult, HistoryUploadView, PendingActionsResult, PriceHistoryResult,
-                RiskAuditEntryView, RiskChangeResult, RiskCountResult, RiskGovernanceResult,
-                RiskIdResult, RiskIdsResult, RiskUnitResult, UnderlyingRiskParamsResult,
-                VolatilityResult,
+                CalendarEventsResult, HistoryUploadView, IndexResult, IndicesResult,
+                PendingActionsResult, PriceHistoryResult, PriceParamsResult, RiskAuditEntryView,
+                RiskChangeResult, RiskCountResult, RiskGovernanceResult, RiskIdResult,
+                RiskIdsResult, RiskUnitResult, UnderlyingRiskParamsResult, VolatilityResult,
             },
         },
         settlement::{
@@ -111,7 +112,7 @@ fn init(config: Config) {
         *c.borrow_mut() = config;
     });
     api::settlement::api::start_settlement_heartbeat();
-    risk::sampler::start_risk_sampler();
+    risk::xrc::start_index_timer();
     api::admin::api::start_withdrawal_heartbeat();
 }
 
@@ -130,7 +131,7 @@ fn post_upgrade() {
     // Interval timers also do not survive an upgrade, so re-arm the heartbeat
     // that recovers any settlement whose self-resumption chain later breaks.
     api::settlement::api::start_settlement_heartbeat();
-    risk::sampler::start_risk_sampler();
+    risk::xrc::start_index_timer();
     // The same holds for withdrawals whose transfer was in flight: resend them
     // now, and keep sweeping for the ones that fail again.
     api::admin::api::resume_due_withdrawals();

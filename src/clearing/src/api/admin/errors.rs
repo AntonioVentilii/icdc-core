@@ -49,6 +49,8 @@ pub enum UpdateAssetPriceError {
     AssetNotFound,
     OracleNotConfigured,
     AssetMetricsNotInitialized,
+    /// The asset is priced by a risk index (`get_index`), not by an oracle.
+    PricedByIndex,
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]

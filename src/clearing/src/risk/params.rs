@@ -4,7 +4,7 @@
 //! Bounds are constants: no caller, administrator or controller, can set a value outside them
 //! through the API.
 
-use candid::CandidType;
+use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 use shared::types::AssetId;
 
@@ -67,6 +67,35 @@ pub const DEFAULT_TIMELOCK_DURATION_NS: u64 = 48 * HOUR_NS;
 /// Maximum length of an underlying identifier.
 pub const MAX_UNDERLYING_LEN: usize = 16;
 
+const MINUTE_NS: u64 = 60 * 1_000_000_000;
+
+/// The Exchange Rate Canister on mainnet, `uf6dk-hyaaa-aaaaq-qaaaq-cai`.
+pub const XRC_CANISTER_ID: Principal = Principal::from_slice(&[0, 0, 0, 0, 2, 16, 0, 1, 1, 1]);
+/// Cycles attached to every Exchange Rate Canister request. It charges at most 500M (260M for a
+/// crypto asset against USD, 20M from its cache) and refunds the rest.
+pub const XRC_REQUEST_CYCLES: u128 = 1_000_000_000;
+pub const DEFAULT_XRC_INDEX_INTERVAL_NS: u64 = 5 * MINUTE_NS;
+/// How far ahead of the canister's clock a rate's timestamp may be. Further ahead, it could hold
+/// back every later rate, which must be newer, until the clock catches up.
+pub const XRC_MAX_CLOCK_SKEW_NS: u64 = MINUTE_NS;
+pub const XRC_INDEX_INTERVAL_MIN_NS: u64 = MINUTE_NS;
+pub const XRC_INDEX_INTERVAL_MAX_NS: u64 = HOUR_NS;
+/// Maximum length of a symbol at the Exchange Rate Canister.
+pub const MAX_XRC_SYMBOL_LEN: usize = 16;
+pub const MIN_SOURCES_MIN: u32 = 1;
+pub const MIN_SOURCES_MAX: u32 = 16;
+pub const JUMP_LIMIT_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(10_000_000_000),
+    max: Fixed::from_raw(500_000_000_000),
+};
+pub const STALE_AFTER_MIN_NS: u64 = 5 * MINUTE_NS;
+pub const STALE_AFTER_MAX_NS: u64 = 24 * HOUR_NS;
+/// IM multiplier while an index is stale (section 5.4), within [`MULTIPLIER_BOUNDS`].
+pub const DEFAULT_STALE_MULTIPLIER: Fixed = Fixed::from_raw(1_500_000_000_000);
+/// An index value observed within this window after 00:00 UTC closes the previous day in the
+/// history, as the Coinbase daily candles of the crypto backfill do.
+pub const DAILY_SAMPLE_WINDOW_NS: u64 = HOUR_NS;
+
 /// Parameters of one underlying.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct UnderlyingRiskParams {
@@ -80,7 +109,7 @@ pub struct UnderlyingRiskParams {
     pub mpor_days: u32,
     /// Manual risk multiplier `k` (section 6.4).
     pub k: Fixed,
-    /// Collateral asset whose oracle price feeds the daily history, if any.
+    /// Collateral asset priced by this underlying's index, if any.
     pub oracle_asset_id: Option<AssetId>,
 }
 

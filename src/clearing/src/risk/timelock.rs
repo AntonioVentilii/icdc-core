@@ -9,7 +9,7 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
-use crate::risk::fixed::Fixed;
+use crate::risk::{fixed::Fixed, index::IndexParams};
 
 /// Maximum number of actions proposed by risk administrators waiting at the same time.
 pub const MAX_PENDING_ACTIONS: usize = 256;
@@ -45,6 +45,15 @@ pub enum TimelockedAction {
     },
     /// Grant the risk administrator role.
     AddRiskAdmin { principal: Principal },
+    /// Change the index parameters of an underlying in a way that loosens them or changes the
+    /// source.
+    ChangeIndexParams {
+        underlying: String,
+        from: IndexParams,
+        to: IndexParams,
+    },
+    /// Lengthen the time between two rounds of index updates.
+    ChangeXrcIndexInterval { from_ns: u64, to_ns: u64 },
 }
 
 /// What a pending action applies to. At most one action per key waits at a time: a new proposal
@@ -57,6 +66,8 @@ pub enum ActionKey {
     HistoryUpload(u64),
     HistoryRemoval(String),
     RiskAdmin(Principal),
+    IndexParams(String),
+    XrcIndexInterval,
 }
 
 impl TimelockedAction {
@@ -74,6 +85,10 @@ impl TimelockedAction {
                 ActionKey::HistoryRemoval(underlying.clone())
             }
             Self::AddRiskAdmin { principal } => ActionKey::RiskAdmin(*principal),
+            Self::ChangeIndexParams { underlying, .. } => {
+                ActionKey::IndexParams(underlying.clone())
+            }
+            Self::ChangeXrcIndexInterval { .. } => ActionKey::XrcIndexInterval,
         }
     }
 

@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{AssetId, DecimalValue};
+use shared::types::AssetId;
 
 use crate::{
     api::risk::errors::RiskError,
@@ -20,6 +20,7 @@ use crate::{
             canonical_sha256, ChunkError, HistoryUpload, PriceHistory, PricePoint, UploadStatus,
             MAX_PENDING_UPLOADS, MAX_PROVENANCE_LEN,
         },
+        index::PriceState,
         params::{
             canonical_underlying, check_mpor_days, check_timelock_duration, GlobalRiskParams,
             UnderlyingRiskParams, EVENT_WEIGHT_BOUNDS, MULTIPLIER_BOUNDS,
@@ -34,12 +35,6 @@ use crate::{
         },
     },
 };
-
-/// Nanoseconds after which an oracle price is too old to be sampled into the history.
-pub const SAMPLE_MAX_AGE_NS: u64 = 24 * 3_600 * 1_000_000_000;
-
-/// An oracle price in USD and the time it was last updated, as read for sampling.
-pub type OraclePrice = (DecimalValue, Option<u64>);
 
 /// One entry of the public risk audit log.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -111,6 +106,8 @@ pub struct RiskState {
     pub next_event_id: u64,
     pub next_upload_id: u64,
     pub next_action_id: u64,
+    /// Price indices (phase 2). Optional so a phase-1 blob still decodes.
+    pub prices: Option<PriceState>,
 }
 
 fn no_longer_valid(reason: impl Into<String>) -> RiskError {
@@ -118,7 +115,7 @@ fn no_longer_valid(reason: impl Into<String>) -> RiskError {
 }
 
 impl RiskState {
-    fn audit(&mut self, caller: Principal, now_ns: u64, description: String) {
+    pub(super) fn audit(&mut self, caller: Principal, now_ns: u64, description: String) {
         let seq = u64::try_from(self.audit.len()).unwrap_or(u64::MAX);
         self.audit.push(RiskAuditEntry {
             seq,
@@ -128,7 +125,7 @@ impl RiskState {
         });
     }
 
-    fn known_underlying(&self, raw: &str) -> Result<String, RiskError> {
+    pub(super) fn known_underlying(&self, raw: &str) -> Result<String, RiskError> {
         let underlying = canonical_underlying(raw)?;
         if self.underlyings.contains_key(&underlying) {
             Ok(underlying)
@@ -146,7 +143,13 @@ impl RiskState {
     }
 
     /// Withdraws every pending action with `key`, recording why.
-    fn withdraw_pending(&mut self, key: &ActionKey, reason: &str, caller: Principal, now_ns: u64) {
+    pub(super) fn withdraw_pending(
+        &mut self,
+        key: &ActionKey,
+        reason: &str,
+        caller: Principal,
+        now_ns: u64,
+    ) {
         for id in self.pending_with_key(key) {
             self.pending.remove(&id);
             self.audit(caller, now_ns, format!("withdrew action {id}: {reason}"));
@@ -155,7 +158,7 @@ impl RiskState {
 
     /// Proposes an action. A pending action with the same key is replaced. Controller actions and
     /// risk-administrator actions have separate caps, so one role cannot starve the other.
-    fn propose(
+    pub(super) fn propose(
         &mut self,
         action: TimelockedAction,
         caller: Principal,
@@ -198,7 +201,7 @@ impl RiskState {
         Ok(pending)
     }
 
-    fn pending_outcome(pending: &PendingAction) -> RiskChangeOutcome {
+    pub(super) fn pending_outcome(pending: &PendingAction) -> RiskChangeOutcome {
         RiskChangeOutcome::Pending {
             action_id: pending.id,
             executable_at_ns: pending.executable_at_ns,
@@ -265,6 +268,16 @@ impl RiskState {
         now_ns: u64,
     ) -> Result<(), RiskError> {
         let underlying = canonical_underlying(raw_underlying)?;
+        if let Some(asset) = &input.oracle_asset_id {
+            if let Some(other) = self.underlyings.iter().find_map(|(u, p)| {
+                (u != &underlying && p.oracle_asset_id.as_ref() == Some(asset)).then_some(u)
+            }) {
+                return Err(RiskError::InvalidParameter {
+                    parameter: "oracle_asset_id".to_owned(),
+                    reason: format!("{asset} is already priced by {other}"),
+                });
+            }
+        }
         let k = self
             .underlyings
             .get(&underlying)
@@ -863,54 +876,19 @@ impl RiskState {
                 }
                 history.remove_range(*from_date, *to_date);
             }
+            TimelockedAction::ChangeIndexParams {
+                underlying,
+                from,
+                to,
+            } => self.apply_index_params_change(underlying, from, to)?,
+            TimelockedAction::ChangeXrcIndexInterval { from_ns, to_ns } => {
+                self.apply_xrc_interval_change(*from_ns, *to_ns)?;
+            }
         }
 
         self.pending.remove(&action_id);
         self.audit(caller, now_ns, format!("executed action {action_id}"));
         Ok(())
-    }
-
-    // ----- Sampling -----
-
-    /// Appends today's point for every underlying whose oracle asset has a price updated within
-    /// [`SAMPLE_MAX_AGE_NS`]. `price_of` returns the asset's USD price and its last update time.
-    /// Returns the number of points appended, each of which is audited under `caller`, the
-    /// principal the sampler runs as. Not called in phase 1 (see `risk::sampler`).
-    pub fn sample_daily(
-        &mut self,
-        caller: Principal,
-        now_ns: u64,
-        price_of: &dyn Fn(&AssetId) -> Option<OraclePrice>,
-    ) -> usize {
-        let today = day_of(now_ns);
-        let mut appended = 0;
-        let sources: Vec<(String, AssetId)> = self
-            .underlyings
-            .iter()
-            .filter_map(|(u, p)| p.oracle_asset_id.clone().map(|a| (u.clone(), a)))
-            .collect();
-        for (underlying, asset_id) in sources {
-            let Some((price, updated_at)) = price_of(&asset_id) else {
-                continue;
-            };
-            let fresh = updated_at.is_some_and(|t| t <= now_ns && now_ns - t <= SAMPLE_MAX_AGE_NS);
-            let Ok(price) = Fixed::from_decimal(&price) else {
-                continue;
-            };
-            if !fresh || price <= Fixed::ZERO {
-                continue;
-            }
-            let history = self.histories.entry(underlying.clone()).or_default();
-            if history.append_if_new(PricePoint { date: today, price }) {
-                self.audit(
-                    caller,
-                    now_ns,
-                    format!("sampled {underlying} on day {today} at {price}"),
-                );
-                appended += 1;
-            }
-        }
-        appended
     }
 
     // ----- Readings -----
@@ -970,12 +948,9 @@ impl RiskState {
 #[cfg(test)]
 mod tests {
     use candid::Principal;
-    use shared::types::{AssetId, DecimalValue};
+    use shared::types::AssetId;
 
-    use super::{
-        MultiplierCaller, NewEvent, RiskChangeOutcome, RiskState, UnderlyingParamsInput,
-        SAMPLE_MAX_AGE_NS,
-    };
+    use super::{MultiplierCaller, NewEvent, RiskChangeOutcome, RiskState, UnderlyingParamsInput};
     use crate::{
         api::risk::errors::RiskError,
         risk::{
@@ -993,10 +968,6 @@ mod tests {
 
     fn admin() -> Principal {
         Principal::from_slice(&[1])
-    }
-
-    fn sampler() -> Principal {
-        Principal::from_slice(&[9])
     }
 
     fn not_controller(_: &Principal) -> bool {
@@ -1537,61 +1508,6 @@ mod tests {
     }
 
     #[test]
-    fn sampling_appends_fresh_prices_once_per_day() {
-        let mut state = RiskState::default();
-        let asset = AssetId::from("ckBTC".to_owned());
-        state
-            .set_underlying_params("BTC", input(Some(asset.clone())), admin(), NOW)
-            .unwrap();
-        let price = DecimalValue::new(10_500_000, 2);
-
-        let fresh = |a: &AssetId| (a == &asset).then(|| (price.clone(), Some(NOW - 1)));
-        assert_eq!(state.sample_daily(sampler(), NOW, &fresh), 1);
-        let entry = state.audit.last().unwrap();
-        assert_eq!((entry.caller, entry.time_ns), (sampler(), NOW));
-        assert_eq!(
-            entry.description,
-            "sampled BTC on day 20766 at 105000.000000000000"
-        );
-        let audited = state.audit.len();
-        assert_eq!(
-            state.sample_daily(sampler(), NOW + 1, &fresh),
-            0,
-            "one point per day"
-        );
-        assert_eq!(
-            state.histories["BTC"].points,
-            vec![PricePoint {
-                date: 20_766,
-                price: Fixed::from_int(105_000)
-            }]
-        );
-
-        let stale = |_: &AssetId| Some((price.clone(), Some(NOW - SAMPLE_MAX_AGE_NS - 1)));
-        assert_eq!(
-            state.sample_daily(sampler(), NOW + NS_PER_DAY, &stale),
-            0,
-            "stale prices are skipped"
-        );
-        let unknown_age = |_: &AssetId| Some((price.clone(), None));
-        assert_eq!(
-            state.sample_daily(sampler(), NOW + NS_PER_DAY, &unknown_age),
-            0
-        );
-        let future = |_: &AssetId| Some((price.clone(), Some(NOW + NS_PER_DAY + 1)));
-        assert_eq!(
-            state.sample_daily(sampler(), NOW + NS_PER_DAY, &future),
-            0,
-            "prices stamped in the future are skipped"
-        );
-        assert_eq!(
-            state.audit.len(),
-            audited,
-            "a run that appends nothing audits nothing"
-        );
-    }
-
-    #[test]
     fn price_history_rejects_an_unknown_underlying() {
         let mut state = RiskState::default();
         assert_eq!(
@@ -1609,9 +1525,14 @@ mod tests {
             "configured, no history yet"
         );
 
-        let price = DecimalValue::new(10_500_000, 2);
-        let fresh = |_: &AssetId| Some((price.clone(), Some(NOW - 1)));
-        assert_eq!(state.sample_daily(sampler(), NOW, &fresh), 1);
+        state
+            .histories
+            .entry("BTC".to_owned())
+            .or_default()
+            .append_if_new(PricePoint {
+                date: 20_766,
+                price: Fixed::from_int(105_000),
+            });
         assert_eq!(state.price_history("btc", 20_766).unwrap().len(), 1);
         assert!(state.price_history("BTC", 20_767).unwrap().is_empty());
     }
