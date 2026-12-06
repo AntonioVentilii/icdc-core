@@ -31,12 +31,16 @@ Never perform an `await` between validation and mutation if that can leave the s
 - **Not collateral.** Users do not deposit `vUSD`; they deposit supported collateral (ICP, BTC, USDC).
 - **Realised PnL and cash.** `vUSD` is the user's realised PnL and cash claim. The cash balance does not decrease when a position opens or a limit order rests: the collateral is locked in `reserved_margin_usd`, and available margin is `equity - reserved`.
 - **Realisation.** A trade realises PnL into the `vUSD` balance by comparing the previous cost basis to the value at the trade price.
-- **Withdrawal.** `withdraw_collateral` debits the user's balance of the requested collateral asset, after checking that equity stays above reserved margin, and transfers that asset (`src/clearing/src/api/collateral/api.rs:171`). The internal asset itself can be neither deposited nor withdrawn (`:58`, `:188`). Burning `vUSD` against vault assets is the design in [`NEW_ARCHITECTURE.md`](../../NEW_ARCHITECTURE.md), not what the code does today.
+- **Withdrawal.** `withdraw_collateral` debits the user's balance of the requested collateral asset, after checking that the balance covers it and that equity stays above reserved margin, and transfers that asset (`src/clearing/src/api/collateral/api.rs:171`). A withdrawal id stays bound to its asset and amount, so a retry repeats the original request. The debit comes back only when the ledger refused every attempt; when an attempt's outcome is unknown it stays reserved until a retry lands (see [`patterns.md`](patterns.md#plan-execute-finalise)). The internal asset itself can be neither deposited nor withdrawn (`:58`, `:188`). Burning `vUSD` against vault assets is the design in [`NEW_ARCHITECTURE.md`](../../NEW_ARCHITECTURE.md), not what the code does today.
 - The clearing canister must be a controller of the `vUSD` ledger (`scripts/init.clearing.sh` adds it). Verified properties: [`internal_ledger_verification.md`](internal_ledger_verification.md).
 
 ## 5. Positions stay inside the clearing
 
 ICDC is a Central Counterparty: positions are internal, never tokenised, so the clearing can net portfolios and compute margin across them. Positions move between clearings only through the controlled novation flow (`freeze_position_for_transfer`, `accept_position_transfer`). Background: the CCP section of [`README.md`](../../README.md).
+
+## 5a. Deleveraging-only mode
+
+When the price index of an underlying has had a value and is stale (`RiskState::is_deleveraging_only`, `src/clearing/src/risk/prices.rs`), risk may only shrink: a trade or a limit order that grows a position on a series of that underlying is rejected with `TradeError::DeleveragingOnly` (`check_deleveraging_only` in `src/clearing/src/trade/rules.rs`, called by `execute_trade_impl` and `submit_limit_order`), and a new withdrawal by an account holding collateral priced by that index or a position on such a series is rejected with `WithdrawCollateralError::DeleveragingOnly`. Reducing and closing stay open, a withdrawal already holding a reservation is still paid out, and Binary and Categorical series are never gated. Design: section 5.4 of [`docs/risk/margin-model.md`](../risk/margin-model.md).
 
 ## 6. Invariants
 
@@ -51,3 +55,4 @@ Assert these in tests (see [`testing.md`](testing.md)) and never break them in c
 - **Generic.** Logic is generic and hard to misuse. No tactical choice that depends on one consumer (such as Vici).
 - **Venue neutral.** The clearing accepts valid fills and manages collateral; it does not take a venue's side.
 - **Pluggable.** Design so third-party venues can connect to the clearing later.
+- **Venue rules are data, not code.** A venue that needs limits beyond margin sets them as its engine's `TradingRules` in the registry (order size bounds, a share cost floor), off unless set. The registry copies them into each series the engine creates, so a listed series keeps its rules and the clearing reads them without a call. They only refuse orders that open exposure on `Binary` and `Categorical` series; they never change a payout, so settlement stays zero-sum. A resting order admitted without them (it only reduced the maker's position) is checked again on each fill against the maker's position at that moment.

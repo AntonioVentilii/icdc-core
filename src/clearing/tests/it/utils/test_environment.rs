@@ -1,8 +1,14 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::ErrorKind,
+    path::PathBuf,
+    sync::{Arc, OnceLock},
+};
 
 use candid::{encode_one, CandidType, Nat, Principal};
 use clearing::types::state::Config;
-use pocket_ic::{PocketIc, PocketIcBuilder};
+use pocket_ic::{PocketIc, PocketIcBuilder, PocketIcState};
 use serde::Deserialize;
 use shared::types::{
     minter::{Config as MinterConfig, MinterArg},
@@ -10,7 +16,7 @@ use shared::types::{
 };
 
 use crate::utils::{
-    constants::{CKUSDC_LEDGER, ICP_LEDGER, VUSD_ASSET_ID, VUSD_LEDGER},
+    constants::{ICP_FEE, VUSD_ASSET_ID},
     mock::*,
     pic_canister::{PicCanister, PicCanisterBuilder, PicCanisterTrait as _},
     trade_helper::TradeHelperTrait as _,
@@ -83,30 +89,128 @@ pub struct TestSetup {
 }
 
 /// Selects which non-essential ledger canisters to deploy in the test
-/// environment. Each additional ledger requires extra canister installs
-/// (and, for ICP, the NNS subnet), so tests should opt in to only what
-/// they need.
+/// environment. Each additional ledger requires extra canister installs,
+/// so tests should opt in to only what they need.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum LedgerSet {
     /// `vUSD` ledger only.
     None,
-    /// `vUSD` + `ICP` ledgers (requires NNS subnet).
+    /// `vUSD` + `ICP` ledgers.
     Icp,
-    /// `vUSD` + `ICP` + `ckUSDC` ledgers (requires NNS subnet).
+    /// `vUSD` + `ICP` + `ckUSDC` ledgers.
     All,
 }
 
 impl LedgerSet {
-    fn needs_nns(self) -> bool {
-        matches!(self, Self::Icp | Self::All)
-    }
-
     fn deploys_icp(self) -> bool {
         matches!(self, Self::Icp | Self::All)
     }
 
     fn deploys_ckusdc(self) -> bool {
         matches!(self, Self::All)
+    }
+
+    /// Where the fixture for this set is saved. A fixed path under
+    /// `target/` rather than a temporary directory: the saved state lives in
+    /// a `static`, which is never dropped, so a temporary directory would be
+    /// left behind by every run. The path is per checkout, not per process:
+    /// two runs of the integration tests at once in the same checkout would
+    /// overwrite each other's fixtures (each worktree has its own `target/`).
+    fn state_dir(self) -> PathBuf {
+        let name = match self {
+            Self::None => "default",
+            Self::Icp => "with_icp",
+            Self::All => "with_all_ledgers",
+        };
+        PicCanister::workspace_dir()
+            .join("target/pocket-ic-fixtures")
+            .join(name)
+    }
+
+    /// The fixture for this set, deployed by the first test that asks for
+    /// it; the tests after it start from a copy.
+    fn snapshot(self) -> &'static Snapshot {
+        static NONE: OnceLock<Snapshot> = OnceLock::new();
+        static ICP: OnceLock<Snapshot> = OnceLock::new();
+        static ALL: OnceLock<Snapshot> = OnceLock::new();
+        let cell = match self {
+            Self::None => &NONE,
+            Self::Icp => &ICP,
+            Self::All => &ALL,
+        };
+        cell.get_or_init(|| Snapshot::take(self))
+    }
+}
+
+/// A deployed fixture, saved once per test process. Deploying the canisters
+/// costs seconds, while starting a `PocketIC` instance from saved state costs
+/// a fraction of that, and each test still gets its own instance: the saved
+/// state is only read, never written.
+struct Snapshot {
+    state: PocketIcState,
+    clearing: Principal,
+    registry: Principal,
+    minter: Principal,
+    ledgers: BTreeMap<String, Principal>,
+    user: Principal,
+    controller: Principal,
+}
+
+impl Snapshot {
+    fn take(ledgers: LedgerSet) -> Self {
+        let setup = TestSetup::deploy(ledgers);
+        let ids = |canister: &PicCanister| canister.canister_id;
+        let clearing = ids(&setup.clearing);
+        let registry = ids(&setup.registry);
+        let minter = ids(&setup.minter);
+        let ledger_ids = setup
+            .ledgers
+            .iter()
+            .map(|(asset_id, ledger)| (asset_id.clone(), ids(ledger)))
+            .collect();
+        let (user, controller) = (setup.user, setup.controller);
+        let pic = setup.pic.clone();
+        // The canisters hold the other references to the instance; it can
+        // only hand over its state once this is the last one.
+        drop(setup);
+        let state = Arc::into_inner(pic)
+            .expect("the fixture instance is still shared")
+            .drop_and_take_state()
+            .expect("the fixture instance was built without a state directory");
+        Self {
+            state,
+            clearing,
+            registry,
+            minter,
+            ledgers: ledger_ids,
+            user,
+            controller,
+        }
+    }
+
+    fn restore(&self) -> TestSetup {
+        let pic = Arc::new(
+            PocketIcBuilder::new()
+                .with_read_only_state(&self.state)
+                .build(),
+        );
+        let canister = |canister_id| PicCanister {
+            pic: pic.clone(),
+            canister_id,
+        };
+        TestSetup {
+            clearing: canister(self.clearing),
+            registry: canister(self.registry),
+            minter: canister(self.minter),
+            ledgers: self
+                .ledgers
+                .iter()
+                .map(|(asset_id, ledger_id)| (asset_id.clone(), canister(*ledger_id)))
+                .collect(),
+            user: self.user,
+            controller: self.controller,
+            pic,
+        }
     }
 }
 
@@ -122,24 +226,40 @@ impl Default for TestSetup {
 }
 
 impl TestSetup {
-    /// Fixture with `vUSD` + `ICP` ledgers. Adds the NNS subnet because
-    /// the ICP ledger uses a pinned NNS canister ID.
+    /// Fixture with `vUSD` + `ICP` ledgers.
     pub fn with_icp() -> Self {
         Self::build(LedgerSet::Icp)
     }
 
     /// Fixture with all supported collateral ledgers (`vUSD`, `ICP`,
-    /// `ckUSDC`). Adds the NNS subnet for the ICP ledger.
+    /// `ckUSDC`).
     pub fn with_all_ledgers() -> Self {
         Self::build(LedgerSet::All)
     }
 
     fn build(ledgers: LedgerSet) -> Self {
-        let mut builder = PocketIcBuilder::new().with_application_subnet();
-        if ledgers.needs_nns() {
-            builder = builder.with_nns_subnet();
+        ledgers.snapshot().restore()
+    }
+
+    fn deploy(ledgers: LedgerSet) -> Self {
+        // Every canister lives on this one subnet, under the ID PocketIC
+        // assigns. A mainnet canister ID would make PocketIC add the subnet
+        // that owns it on mainnet (NNS, fiduciary, another application
+        // subnet), and every extra subnet slows each round of every test.
+        let state_dir = ledgers.state_dir();
+        match fs::remove_dir_all(&state_dir) {
+            Err(e) if e.kind() != ErrorKind::NotFound => {
+                panic!("failed to clear {}: {e}", state_dir.display())
+            }
+            _ => {}
         }
-        let pic = Arc::new(builder.build());
+        fs::create_dir_all(&state_dir).unwrap();
+        let pic = Arc::new(
+            PocketIcBuilder::new()
+                .with_application_subnet()
+                .with_state(PocketIcState::new_from_path(state_dir))
+                .build(),
+        );
 
         let controller = Principal::from_text(CONTROLLER).unwrap();
         let user = Principal::from_text(NON_CONTROLLER).unwrap();
@@ -148,7 +268,10 @@ impl TestSetup {
             .with_controllers(vec![controller])
             .deploy_to(&pic.clone());
 
-        let internal_ledger_id = Principal::from_text(VUSD_LEDGER).unwrap();
+        // Created before the clearing because its init argument names the
+        // ledger; the ledger is installed once the clearing exists, since
+        // the clearing controls it.
+        let internal_ledger_id = pic.create_canister();
         let clearing_config = Config {
             insurance_fund_fee_ratio: 10,
             protocol_fee_ratio: 5,
@@ -171,7 +294,8 @@ impl TestSetup {
             .with_arg(encode_one(clearing_config).unwrap())
             .deploy_to(&pic.clone());
 
-        let vusd_ledger = deploy_vusd_ledger(&pic, controller, clearing.canister_id());
+        let vusd_ledger =
+            deploy_vusd_ledger(&pic, internal_ledger_id, controller, clearing.canister_id());
 
         let minter_config = MinterConfig {
             ledger_canister: internal_ledger_id,
@@ -251,10 +375,10 @@ fn standard_archive_options(controller: Principal) -> ArchiveOptions {
 
 fn deploy_vusd_ledger(
     pic: &Arc<PocketIc>,
+    ledger_id: Principal,
     controller: Principal,
     clearing_id: Principal,
 ) -> PicCanister {
-    let ledger_id = Principal::from_text(VUSD_LEDGER).unwrap();
     let ledger_arg = LedgerArg::Init(LedgerInitArg {
         token_symbol: VUSD_ASSET_ID.to_owned(),
         token_name: "Virtual USD".to_owned(),
@@ -282,11 +406,10 @@ fn deploy_vusd_ledger(
 }
 
 fn deploy_icp_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanister {
-    let icp_ledger_id = Principal::from_text(ICP_LEDGER).unwrap();
     let icp_ledger_arg = LedgerArg::Init(LedgerInitArg {
         token_symbol: "ICP".to_owned(),
         token_name: "Internet Computer".to_owned(),
-        transfer_fee: Nat::from(10_000_u64),
+        transfer_fee: Nat::from(ICP_FEE),
         decimals: Some(8),
         metadata: vec![],
         feature_flags: Some(FeatureFlags { icrc2: true }),
@@ -305,12 +428,10 @@ fn deploy_icp_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanister 
         .to_string();
     builder.arg = encode_one(icp_ledger_arg).unwrap();
     builder.controllers = Some(vec![controller]);
-    builder.canister_id = Some(icp_ledger_id);
     builder.deploy_to(&pic.clone())
 }
 
 fn deploy_ckusdc_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanister {
-    let ckusdc_ledger_id = Principal::from_text(CKUSDC_LEDGER).unwrap();
     let ckusdc_ledger_arg = LedgerArg::Init(LedgerInitArg {
         token_symbol: "ckUSDC".to_owned(),
         token_name: "Chain-key USDC".to_owned(),
@@ -339,7 +460,6 @@ fn deploy_ckusdc_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanist
         .to_string();
     builder.arg = encode_one(ckusdc_ledger_arg).unwrap();
     builder.controllers = Some(vec![controller]);
-    builder.canister_id = Some(ckusdc_ledger_id);
     builder.deploy_to(&pic.clone())
 }
 

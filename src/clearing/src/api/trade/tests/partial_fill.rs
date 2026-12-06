@@ -45,6 +45,7 @@ fn binary_series(series_id: &SeriesId) -> Series {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
     }
 }
@@ -78,6 +79,7 @@ fn place_resting_order(
                 price: order_price(),
                 blocked_margin_usd,
                 balance_domain: BalanceDomain::Settlement,
+                vetted_by_rules: None,
             },
         );
     });

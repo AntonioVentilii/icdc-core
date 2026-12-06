@@ -4,10 +4,10 @@ Where tests live in `icdc-core`, how they are written and how to run them. Every
 
 ## Two layers
 
-| Layer       | Where                                                                                                                                           | Runs with                                           |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Unit        | a `#[cfg(test)] mod tests` at the bottom of the file under test; the trade domain splits its scenarios into `src/clearing/src/api/trade/tests/` | `npm run test:unit` (`cargo test --lib --bins`)     |
-| Integration | `src/clearing/tests/it/<area>.rs`, one module per area, registered in `src/clearing/tests/it/main.rs`; the canisters run on PocketIC            | `npm run test:integration` (`cargo test --test it`) |
+| Layer       | Where                                                                                                                                                                                                                                                | Runs with                                           |
+| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
+| Unit        | a `#[cfg(test)] mod tests` at the bottom of the file under test, moved to `<file>/tests.rs` when the tests outgrow the code (`src/registry/src/api/series/tests.rs`); the trade domain splits its scenarios into `src/clearing/src/api/trade/tests/` | `npm run test:unit` (`cargo test --lib --bins`)     |
+| Integration | `src/clearing/tests/it/<area>.rs`, one module per area, registered in `src/clearing/tests/it/main.rs`; the canisters run on PocketIC                                                                                                                 | `npm run test:integration` (`cargo test --test it`) |
 
 There is no dfx-based test suite: integration tests deploy the real wasms (clearing, registry, minter, ledgers) into PocketIC.
 
@@ -25,8 +25,11 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
 ## Integration tests
 
 - Start from a fixture in `src/clearing/tests/it/utils/test_environment.rs`: `TestSetup::default()` (no collateral ledgers), `TestSetup::with_icp()`, `TestSetup::with_all_ledgers()`. Users come from `test_user(id)`.
+- Each fixture is deployed once per test process and saved under `target/pocket-ic-fixtures/`; every test then starts its own PocketIC instance from a copy of that state, so tests stay isolated and a fixture costs a fraction of a second instead of seconds. A change to what a fixture deploys goes in `TestSetup::deploy`.
+- Every canister of a fixture lives on one application subnet, under the ID PocketIC assigns. Read a ledger's ID from the fixture (`env.ledgers["ICP"].canister_id()`), never from a mainnet ID: PocketIC adds the subnet that owns a mainnet ID (NNS, fiduciary, another application subnet), and each extra subnet slows every round of every test.
+- Two messages submitted in the same round run in an order the subnet picks. Assert what must hold whichever goes first, not the order. Likewise, how many ticks a timer or a chain of calls takes is PocketIC's choice and differs between a fresh instance and one started from a saved fixture: tick until the effect shows, with a bound, as `Prices::round` in `prices.rs` does.
 - Call canisters through `PicCanisterTrait` (`update`, `query`, `src/clearing/tests/it/utils/pic_canister.rs:54`) and set up markets and collateral through `TradeHelperTrait` (`src/clearing/tests/it/utils/trade_helper.rs:55`).
-- Assert with `src/clearing/tests/it/utils/assertions.rs` (`assert_ok_value`, `assert_unauthorized`, `assert_err_msg`, `assert_decimal_eq`); take principals and asset IDs from `utils/constants.rs` and `utils/mock.rs`.
+- Assert with `src/clearing/tests/it/utils/assertions.rs` (`assert_ok_value`, `assert_unauthorized`, `assert_err_msg`, `assert_decimal_eq`) and read balances with `utils/balances.rs` (`settlement_equity`, `settlement_balance`, `ledger_balance`); take principals, asset IDs and ledger fees (`ICP_FEE`) from `utils/constants.rs` and `utils/mock.rs`.
 - Cover the end-to-end flow a change touches: deposit, trade, settlement, withdrawal. Check final balances against expected values, and that a failed step changed nothing (`atomicity.rs`).
 - Significant changes to an API or to state logic need an integration test, not only unit tests. So do cross-canister changes.
 

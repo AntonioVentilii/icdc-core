@@ -6,21 +6,16 @@ use shared::types::{
 
 use crate::{
     api::trade::tests::utils::*,
-    memory::POSITIONS,
+    memory::{ACCOUNT_STATES, POSITIONS},
     trade::types::ExecuteTradeParams,
     types::{margin::PositionsMap, trade::TradeId},
     RefCell,
 };
 
-#[test]
-fn social_trade_scenario() {
-    let seller = create_test_user(1);
-    let buyer = create_test_user(2);
-    let series_id = SeriesId::from("social_pizza_bet".to_owned());
-
-    let series = Series {
+fn social_series(id: &str) -> Series {
+    Series {
         resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
+        series_id: SeriesId::from(id.to_owned()),
         underlying: "PIZZA_CHALLENGE".to_owned(),
         expiry_ns: 2_000_000_000,
         start_ns: None,
@@ -45,8 +40,17 @@ fn social_trade_scenario() {
         trading_access: vec![],
         engine_id: None,
         forked_from: None,
+        trading_rules: None,
         locale: None,
-    };
+    }
+}
+
+#[test]
+fn social_trade_scenario() {
+    let seller = create_test_user(1);
+    let buyer = create_test_user(2);
+    let series = social_series("social_pizza_bet");
+    let series_id = series.series_id.clone();
 
     // SETUP: Users have ZERO balance
     setup_test_state(vec![(seller, 0), (buyer, 0)]);
@@ -96,4 +100,51 @@ fn social_trade_scenario() {
         assert!(!p.contains_key(&(buyer, series_id.clone(), None)));
         assert!(!p.contains_key(&(seller, series_id, None)));
     });
+}
+
+/// A Social series must move no cash on either leg, whichever way it resolves.
+/// The short's payout is derived as `1 - unit payoff`, so a unit payoff of zero
+/// alone would hand every short contract a full unit.
+#[test]
+fn social_settlement_moves_no_cash_on_either_leg() {
+    for (name, resolved) in [("social_yes", 1_u128), ("social_no", 0)] {
+        let seller = create_test_user(1);
+        let buyer = create_test_user(2);
+        let series = social_series(name);
+        let series_id = series.series_id.clone();
+
+        setup_test_state(vec![(seller, 0), (buyer, 0)]);
+
+        execute_trade_checked(
+            &series,
+            ExecuteTradeParams {
+                trade_id: TradeId::from(format!("{name}_trade")),
+                series_id: series_id.clone(),
+                outcome_id: None,
+                buyer,
+                seller,
+                qty: 3,
+                price: Price::new(50, 2),
+                buyer_unblock_amount: None,
+                seller_unblock_amount: None,
+            },
+        );
+
+        settle_series_checked(&series, &SettlementInput::Price(Price::new(resolved, 0)));
+
+        ACCOUNT_STATES.with(|accounts| {
+            let accounts = accounts.borrow();
+            for user in [buyer, seller] {
+                let account = accounts.get(&user).expect("account must exist");
+                for domain in [BalanceDomain::Social, BalanceDomain::Settlement] {
+                    assert_eq!(
+                        account.get_cash_balance_usd(domain),
+                        0,
+                        "{name}: {user:?} must hold no cash in {domain:?}"
+                    );
+                    assert_eq!(account.get_reserved_margin_usd(domain), 0);
+                }
+            }
+        });
+    }
 }

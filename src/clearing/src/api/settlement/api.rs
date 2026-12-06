@@ -39,7 +39,7 @@ use crate::{
     },
     utils::{
         registry,
-        system::{canister_id, now_ns},
+        system::{canister_id, now_ns, RESUME_STAGGER_STEP},
         vusd::get_internal_asset_id,
     },
 };
@@ -280,14 +280,9 @@ pub(crate) fn pending_settlement_params() -> Vec<SettleSeriesParams> {
 /// cursor advances atomically per message and a `Finalised` plan is a no-op,
 /// so a redundant resume can never double-apply accounting.
 pub(crate) fn resume_pending_settlements() {
-    // Stagger the resumptions rather than firing them all at once: a burst of
-    // simultaneous timer callbacks right after an upgrade could spike work and
-    // cycles. The step mirrors the 50ms cadence the self-resumption chain in
-    // `settle_series_inner` already uses between chunks.
-    const STAGGER_STEP: Duration = Duration::from_millis(50);
     for (index, params) in pending_settlement_params().into_iter().enumerate() {
         let slot = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
-        set_timer(STAGGER_STEP * slot, async move {
+        set_timer(RESUME_STAGGER_STEP * slot, async move {
             let _ = settle_series_inner(params).await;
         });
     }
@@ -857,6 +852,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
 
@@ -949,6 +945,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
 
@@ -1320,6 +1317,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
 
@@ -1535,6 +1533,7 @@ mod tests {
             trading_access: vec![],
             engine_id: None,
             forked_from: None,
+            trading_rules: None,
             locale: None,
         };
 
@@ -1579,6 +1578,7 @@ mod tests {
                         price: Price::new(50, 0),
                         blocked_margin_usd: *blocked,
                         balance_domain: BalanceDomain::Settlement,
+                        vetted_by_rules: None,
                     },
                 );
             }
