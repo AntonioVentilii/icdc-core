@@ -17,12 +17,11 @@ use clearing::{
         trade::{
             errors::TradeError,
             params::{FreezePositionForTransferParams, ListOrdersParams, SubmitMarketOrderParams},
-            results::SubmitMatchedTradeResult,
+            results::{FreezePositionForTransferResult, SubmitMatchedTradeResult},
         },
     },
     types::{
         margin::Position,
-        state::PositionProof,
         trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
         user::{DepositId, User, WithdrawalId},
     },
@@ -483,7 +482,7 @@ fn admin_reassign_account_rejects_frozen_position_transfers() {
 
     let series_id = open_matched_position(&env, user_a, user_b, "REASSIGN-FROZEN");
 
-    let proof: Option<PositionProof> = env
+    let proof: FreezePositionForTransferResult = env
         .clearing
         .update(
             env.controller,
@@ -497,7 +496,10 @@ fn admin_reassign_account_rejects_frozen_position_transfers() {
             },),
         )
         .unwrap();
-    assert!(proof.is_some(), "the position must be frozen for the test");
+    assert!(
+        matches!(proof, FreezePositionForTransferResult::Ok(Some(_))),
+        "the position must be frozen for the test"
+    );
 
     let balance_before = settlement_balance(&env, user_a, "ICP");
     let old_custody = custody_account(&env, user_a);

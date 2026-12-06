@@ -78,8 +78,8 @@ use crate::{
                 SubmitMatchedTradeParams,
             },
             results::{
-                AcceptPositionTransferResult, SeriesPriceHistory, SeriesTradeHistoryPage,
-                SeriesTradedVolume, SubmitMatchedTradeResult,
+                AcceptPositionTransferResult, FreezePositionForTransferResult, SeriesPriceHistory,
+                SeriesTradeHistoryPage, SeriesTradedVolume, SubmitMatchedTradeResult,
             },
         },
     },

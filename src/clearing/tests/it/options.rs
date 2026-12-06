@@ -14,14 +14,17 @@ use clearing::{
         settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
         trade::{
             errors::TradeError,
-            params::{CancelLimitOrderParams, SubmitMarketOrderParams, SubmitMatchedTradeParams},
-            results::SubmitMatchedTradeResult,
+            params::{
+                CancelLimitOrderParams, FreezePositionForTransferParams, SubmitMarketOrderParams,
+                SubmitMatchedTradeParams,
+            },
+            results::{FreezePositionForTransferResult, SubmitMatchedTradeResult},
         },
     },
     types::{
         margin::Position,
-        state::StableState,
-        trade::{LimitOrder, OrderId, Side, TradeId},
+        state::{PositionProof, StableState},
+        trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
     },
 };
 use pocket_ic::{common::rest::BlobCompression, CanisterInstallMode, ErrorCode, RejectResponse};
@@ -375,9 +378,40 @@ fn both_legs_of_an_option_trade_and_settle() {
     assert_eq!(options.position(*alice, call), 4);
     assert_eq!(options.position(*bob, call), -4);
 
+    a_short_option_is_not_frozen_for_transfer(&options);
     the_short_call_is_bought_back_through_the_book(&options);
     the_short_put_is_reduced_by_a_matched_trade(&options);
     the_put_settles_in_the_money(&options);
+}
+
+/// Freezing the short put for a transfer is refused before anything is frozen, so no proof is
+/// left that the other clearing would not accept.
+fn a_short_option_is_not_frozen_for_transfer(options: &Options) {
+    let Options { env, bob, put, .. } = options;
+    let frozen: FreezePositionForTransferResult = env
+        .clearing
+        .update(
+            env.controller,
+            "freeze_position_for_transfer",
+            (FreezePositionForTransferParams {
+                transfer_id: TransferId::from("short-put".to_owned()),
+                user: (*bob).into(),
+                series_id: put.clone(),
+                outcome_id: None,
+                valuation_price: None,
+            },),
+        )
+        .unwrap();
+    assert!(
+        matches!(
+            &frozen,
+            FreezePositionForTransferResult::Err(
+                TradeError::ShortOptionRequiresMarginEngine { series_id }
+            ) if series_id == put
+        ),
+        "{frozen:?}"
+    );
+    assert_eq!(options.position(*bob, put), -5);
 }
 
 /// The short call rests a buy for all four at $2, blocking the premium of $8, and the long sells
@@ -502,8 +536,43 @@ fn the_upgrade_closes_options_opened_by_the_earlier_rule() {
             let held = account.get_reserved_margin_usd(DOMAIN);
             account.set_reserved_margin_usd(DOMAIN, held + reserve);
         }
+        // A short put frozen for a transfer before the upgrade.
+        let transfer_id = TransferId::from("frozen".to_owned());
+        state.frozen_transfers.insert(
+            transfer_id.clone(),
+            PositionProof {
+                transfer_id,
+                user: (*bob).into(),
+                series_id: put.clone(),
+                outcome_id: None,
+                qty: -2,
+                clearing_id: env.clearing.canister_id(),
+                signature: vec![],
+                valuation_price: None,
+            },
+        );
         state.options_on_margin_model = None;
     });
+    // The proof is gone with the positions: the transfer id is free, and freezing under it
+    // finds nothing to freeze.
+    let frozen: FreezePositionForTransferResult = env
+        .clearing
+        .update(
+            env.controller,
+            "freeze_position_for_transfer",
+            (FreezePositionForTransferParams {
+                transfer_id: TransferId::from("frozen".to_owned()),
+                user: (*bob).into(),
+                series_id: put.clone(),
+                outcome_id: None,
+                valuation_price: None,
+            },),
+        )
+        .unwrap();
+    assert!(
+        matches!(frozen, FreezePositionForTransferResult::Ok(None)),
+        "{frozen:?}"
+    );
 
     for _ in 0..2 {
         assert_eq!(options.position(*alice, put), 0);

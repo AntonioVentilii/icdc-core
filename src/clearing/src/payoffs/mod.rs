@@ -11,6 +11,7 @@ use shared::{
     types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SettlementInput},
 };
 pub(crate) use types::RoundingMode;
+use utils::checked_scale_price;
 pub(crate) use utils::scale_price;
 
 use crate::types::margin::Position;
@@ -276,17 +277,15 @@ pub fn get_trade_premium(series: &Series, price: &Price, qty: i128) -> Result<u1
         return Ok(0);
     }
 
-    let price_usd = scale_price(
+    checked_scale_price(
         price.value(),
         u32::from(USD_DECIMALS),
         u32::from(price.decimals()),
         RoundingMode::Ceil,
-    );
-
-    qty.unsigned_abs()
-        .checked_mul(price_usd)
-        .filter(|premium| i128::try_from(*premium).is_ok())
-        .ok_or_else(|| PayoffError::MathError("option premium".to_owned()))
+    )
+    .and_then(|price_usd| qty.unsigned_abs().checked_mul(price_usd))
+    .filter(|premium| i128::try_from(*premium).is_ok())
+    .ok_or_else(|| PayoffError::MathError("option premium".to_owned()))
 }
 
 /// What a resting order of `qty` contracts at `price` blocks until it fills or is cancelled
@@ -729,6 +728,23 @@ mod tests {
             get_trade_premium(&series, &price, i128::MAX),
             Err(PayoffError::MathError(_))
         ));
+        // A price too large to scale to `USD_DECIMALS` is refused before any multiplication, for
+        // one contract and for the reserve of an order alike.
+        let oversized = Price::new(u128::MAX, 0);
+        assert!(matches!(
+            get_trade_premium(&series, &oversized, 1),
+            Err(PayoffError::MathError(_))
+        ));
+        assert!(matches!(
+            get_order_reserve(&series, &oversized, 1, &None),
+            Err(PayoffError::MathError(_))
+        ));
+        // The largest price that fits still gives its premium.
+        let largest = Price::new(u128::MAX / 100_000, 0);
+        assert_eq!(
+            get_trade_premium(&series, &largest, 1).unwrap(),
+            (u128::MAX / 100_000) * 10_000
+        );
     }
 
     /// A resting buy order of an option blocks the premium it will pay; a resting sell blocks

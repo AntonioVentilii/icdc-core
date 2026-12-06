@@ -14,7 +14,7 @@ Design phase 3 of [`docs/risk/margin-model.md`](../risk/margin-model.md) (sectio
 2. An option reserves no margin per position. A long is paid for. A short is margined on the whole account by liquidation and risk-based initial margin (phases 5 and 6 of the design), and by nothing else.
 3. Until those run, **no trade or order may open or grow a short `Call` or `Put`**: it is refused with `ShortOptionRequiresMarginEngine`. A short may be reduced or closed. A long can be bought only from a holder who is selling one. Every long needs a short, and no short can be opened, so in practice options only trade to close until phases 5 and 6.
 4. At expiry the long receives the payoff and the short pays it. The two legs of every contract sum to zero.
-5. At the upgrade to this release, option positions opened by the earlier rule are closed with no cashflow and resting option orders are cancelled, once.
+5. At the upgrade to this release, option positions opened by the earlier rule are closed with no cashflow, those frozen for a transfer included, and resting option orders are cancelled, once.
 
 **What does not change.** `Binary`, `Categorical` and `Linear` series, in trading, margin and settlement. The oracle fixing as the settlement price. Equity (cash plus collateral, no unrealized profit), withdrawals, deleveraging-only mode, the marks and everything that publishes them.
 
@@ -30,11 +30,11 @@ Design phase 3 of [`docs/risk/margin-model.md`](../risk/margin-model.md) (sectio
 
 ### 1.2 Decided on 6 December 2026
 
-1. **Where the premium moves.** In `AccountState::cash_balances_usd` of the series' balance domain: the buyer's balance goes down by the premium and the seller's up by the same figure, in the same message that changes the two positions. The figure is one number, `qty x price` in USD base units with the price rounded up to `USD_DECIMALS`, exactly what a resting buy order blocked for it. The buyer passes the existing check on post-trade equity (`ensure_post_trade_margin`): equity after the premium must cover the reserved margin after the trade. Equity counts collateral with its haircut, so a buyer holding only collateral ends with a negative cash balance backed by that collateral, as a realised loss does today.
+1. **Where the premium moves.** In `AccountState::cash_balances_usd` of the series' balance domain: the buyer's balance goes down by the premium and the seller's up by the same figure, in the same message that changes the two positions. The figure is one number, `qty x price` in USD base units with the price rounded up to `USD_DECIMALS`, exactly what a resting buy order blocked for it. It is computed with checked arithmetic from the scaling of the price on (`checked_scale_price`), so a price too large to scale is an error, never a wrapped figure. The buyer passes the existing check on post-trade equity (`ensure_post_trade_margin`): equity after the premium must cover the reserved margin after the trade. Equity counts collateral with its haircut, so a buyer holding only collateral ends with a negative cash balance backed by that collateral, as a realised loss does today.
 2. **No interim margin for a short option.** A short option is margined by liquidation and risk-based initial margin and by nothing that stands in for them: no full collateral on a put, no cap on a call, no formula. Until both run, a change of position that ends more short than it started is refused with a dedicated error, `ShortOptionRequiresMarginEngine`, which says that the action needs phases 5 and 6. Reducing and closing a short are allowed. The condition is one function, `risk::margin_engine_active`, that phases 5 and 6 switch on; every path that can grow a short asks it. The reason is the design's own order of phases: margin for sellers is phase 6, liquidation phase 5, and "margin is never reduced before the machinery to liquidate exists" (section 15).
 3. **A long option is not counted in equity** until the margin engine consumes marks, which is phase 6. Section 4 counts a long option "at mark in equity"; the mark enters equity with the engine that margins on it, together with section 5.3 (a model mark never becomes withdrawable cash). This is the order of the phases, not a different rule: until then a long option is worth nothing to its account until it is sold or settles.
 4. **Settlement fees are charged on the long's payoff only.** The insurance and protocol fees are a share of what a position receives at settlement. A short option receives nothing (it pays), so it is charged none.
-5. **Positions and orders open at the upgrade.** Once, behind a stored marker: every resting order on a `Call` or `Put` series is cancelled and the margin it blocked released, and every open option position is closed with no cashflow and its reserve released. Nobody paid a premium for those positions, so nobody is owed one.
+5. **Positions and orders open at the upgrade.** Once, behind a stored marker: every resting order on a `Call` or `Put` series is cancelled and the margin it blocked released, and every open option position is closed with no cashflow and its reserve released. Nobody paid a premium for those positions, so nobody is owed one. A position frozen for a transfer is a position held outside the book until another clearing accepts it, so the proofs of option positions are dropped in the same step.
 
 ## 2. Scope
 
@@ -48,7 +48,8 @@ Design phase 3 of [`docs/risk/margin-model.md`](../risk/margin-model.md) (sectio
 
 - `execute_trade_impl`, for the buyer and the seller of every trade (limit and market fills, matched trades);
 - `submit_limit_order`, for the position the order would leave if it filled whole, so a sell from a flat account does not rest;
-- `accept_position_transfer`, so a transfer cannot bring a short in.
+- `freeze_position_for_transfer`, on the clearing a position leaves: a short option is not frozen, so no proof is issued that the other clearing would refuse. The position stays where it is. The endpoint now answers with `FreezePositionForTransferResult` (`Ok` with the proof, or with nothing when there is no such position; `Err` with the reason), where it returned an optional proof and could not say why there was none;
+- `accept_position_transfer`, so a transfer cannot bring a short in. The check runs before the position entry is created, so a refusal leaves nothing behind.
 
 A sell order that only reduced its maker's long when it was placed is checked again at each fill, like every trade: if the long is gone by then, the fill is refused and the order rests untouched. A `Social` series moves no cash and is not gated.
 
@@ -83,30 +84,30 @@ One PR: this plan and the clearing change. The trade and the settlement change t
 
 ## 5. Files
 
-| File                                                                    | Content                                                                                             |
-| ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `src/clearing/src/payoffs/mod.rs`                                       | `get_trade_premium`, `get_order_reserve`, option margin and the signed `get_settlement_value`       |
-| `src/clearing/src/risk/mod.rs`                                          | `margin_engine_active`                                                                              |
-| `src/clearing/src/trade/rules.rs`, `types/trade.rs`                     | `check_short_option` and its error `ShortOptionNeedsMarginEngine`                                   |
-| `src/clearing/src/trade/service.rs`                                     | The gate in `execute_trade_impl`, the premium in `apply_trade`                                      |
-| `src/clearing/src/api/trade/{api,errors}.rs`                            | The gate and the order reserve in the order paths; `TradeError::ShortOptionRequiresMarginEngine`    |
-| `src/clearing/src/api/settlement/api.rs`                                | The signed value and the fee base                                                                   |
-| `src/clearing/src/migrations/options.rs`, `memory.rs`, `types/state.rs` | The upgrade step and its marker (section 7)                                                         |
-| `src/clearing/src/api/trade/tests/options.rs`                           | The unit tests of section 8                                                                         |
-| `src/clearing/tests/it/options.rs`, `tests/it/utils/`                   | The integration tests of section 8; `add_option_series` on `TradeHelperTrait`                       |
-| `src/clearing/clearing.did`                                             | Regenerated                                                                                         |
-| `docs/ai/{domain,patterns,reusability,migrations,testing}.md`           | Options in the domain rules, the gate as a pattern, the new shared functions, the marker, the tests |
+| File                                                                    | Content                                                                                                                                               |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/clearing/src/payoffs/{mod,utils}.rs`                               | `get_trade_premium`, `get_order_reserve`, option margin, the signed `get_settlement_value`, `checked_scale_price`                                     |
+| `src/clearing/src/risk/mod.rs`                                          | `margin_engine_active`                                                                                                                                |
+| `src/clearing/src/trade/rules.rs`, `types/trade.rs`                     | `check_short_option` and its error `ShortOptionNeedsMarginEngine`                                                                                     |
+| `src/clearing/src/trade/service.rs`                                     | The gate in `execute_trade_impl`, the premium in `apply_trade`                                                                                        |
+| `src/clearing/src/api/trade/{api,errors,results}.rs`                    | The gate and the order reserve in the order paths and the transfers; `TradeError::ShortOptionRequiresMarginEngine`, `FreezePositionForTransferResult` |
+| `src/clearing/src/api/settlement/api.rs`                                | The signed value and the fee base                                                                                                                     |
+| `src/clearing/src/migrations/options.rs`, `memory.rs`, `types/state.rs` | The upgrade step and its marker (section 7)                                                                                                           |
+| `src/clearing/src/api/trade/tests/options.rs`                           | The unit tests of section 8                                                                                                                           |
+| `src/clearing/tests/it/options.rs`, `tests/it/utils/`                   | The integration tests of section 8; `add_option_series` on `TradeHelperTrait`                                                                         |
+| `src/clearing/clearing.did`                                             | Regenerated                                                                                                                                           |
+| `docs/ai/{domain,patterns,reusability,migrations,testing}.md`           | Options in the domain rules, the gate as a pattern, the new shared functions, the marker, the tests                                                   |
 
 Three unit tests used a `Call` series as a stand-in for "any series" (`trade/service.rs`, `api/trade/api.rs`) or asserted the earlier option margin (`payoffs/mod.rs`). The first two now use a `Linear` series, which still reserves on both sides as they assume; the third asserts the new margin.
 
 ## 6. Endpoints
 
-No new endpoint. Changed behaviour of `submit_limit_order`, `submit_market_order`, `submit_matched_trade`, `accept_position_transfer` and `settle_series` on `Call` and `Put` series. One new `TradeError` variant, `ShortOptionRequiresMarginEngine { series_id }`: a new variant in a returned type is an incompatible Candid change, so the PR carries the breaking-change marker.
+No new endpoint. Changed behaviour of `submit_limit_order`, `submit_market_order`, `submit_matched_trade`, `freeze_position_for_transfer`, `accept_position_transfer` and `settle_series` on `Call` and `Put` series. One new `TradeError` variant, `ShortOptionRequiresMarginEngine { series_id }`, and a new return type for `freeze_position_for_transfer`, `FreezePositionForTransferResult`: both are incompatible Candid changes, so the PR carries the breaking-change marker.
 
 ## 7. Storage and upgrade
 
 - `StableState.options_on_margin_model: Option<bool>`, an `opt` field: absent in a blob written before this change, `Some(true)` in every blob written from it on. No other persisted type changes shape: `Position`, `LimitOrder`, `SettlementPosition` and `Series` stay as they are, and an option position holds `reserved_margin_usd = 0`.
-- `restore_state` passes the decoded state through `migrations::options::move_options_to_margin_model`, a pure function of the state: without the marker it cancels option orders, closes option positions, releases what both held and sets the marker; with it, it returns the state unchanged (rule 15). It reads the state's `series` for the payoff type; a position or an order whose series the state does not know is left alone.
+- `restore_state` passes the decoded state through `migrations::options::move_options_to_margin_model`, a pure function of the state: without the marker it cancels option orders, closes option positions, releases what both held, drops the proofs of option positions in `frozen_transfers` and sets the marker; with it, it returns the state unchanged (rule 15). It reads the state's `series` for the payoff type; a position, a proof or an order whose series the state does not know is left alone.
 - A settlement plan already built for an option series when the upgrade lands is applied as built: its cashflows were computed by the rule in force when the fixing arrived.
 
 ## 8. Tests
@@ -114,7 +115,7 @@ No new endpoint. Changed behaviour of `submit_limit_order`, `submit_market_order
 Unit, on the pure functions (`payoffs/mod.rs`):
 
 - Margin: long, short and flat, call and put, at several prices: always zero.
-- The premium: rounding up, both signs of the quantity, prices with more and fewer decimals than `USD_DECIMALS`, zero for the other payoffs and for `Social`, overflow as an error. The order reserve: the premium for a buy, nothing for a sell, the margin for the other payoffs.
+- The premium: rounding up, both signs of the quantity, prices with more and fewer decimals than `USD_DECIMALS`, zero for the other payoffs and for `Social`, overflow as an error, including a price too large to scale (and the checked scaling against the plain one in `payoffs/utils.rs`). The order reserve: the premium for a buy, nothing for a sell, the margin for the other payoffs.
 - Settlement value for **both sides of every position**: long and short, call and put, in, at and out of the money, several quantities; each pair of legs sums to zero; rounding applied alike to both; `Social` moves nothing.
 
 Unit, on the trade with state (`api/trade/tests/options.rs`), each asserting cash, reserved margin and position of **both** parties:
@@ -124,17 +125,18 @@ Unit, on the trade with state (`api/trade/tests/options.rs`), each asserting cas
 - a buyer without the premium, and a buyer whose equity is reserved elsewhere: rejected, neither account changed; with exactly the premium the trade goes through;
 - the gate: every shape through `execute_trade_impl`, refused exactly when the seller ends more short, with nothing changed; the pure check on each kind of change, with the engine active and not, on other payoffs and on `Social`;
 - a replayed trade id moves nothing twice (rule 15);
+- freezing for a transfer: a short option is refused and stays in place with no proof issued, a long is frozen, a short of another payoff is frozen, and a short option is frozen once the engine is active;
 - a resting buy blocks the premium and pays it as it fills, partly then fully; a resting sell of a long blocks nothing; a fill that would grow a short on either side leaves the order and both accounts untouched; cancelling releases the premium;
 - settlement through the pipeline, both legs, at five fixings; fees on the long's payoff only;
 - a conservation loop: 25 pseudo-random sequences of 40 trades among four accounts for each kind, then settlement at six fixings with and without fees. Every trade leaves the total cash and the total position unchanged and reserves nothing; settlement takes out of the accounts exactly the fees it charges.
 
-Unit, upgrade (`migrations/options.rs`): a state written by the earlier rule is restored (option positions closed, reserves and blocked margin released, cash and other payoffs untouched); a second run changes nothing; a state with the marker keeps its options; a blob written before decodes without the marker.
+Unit, upgrade (`migrations/options.rs`): a state written by the earlier rule is restored (option positions closed, reserves and blocked margin released, the proof of a frozen option dropped and that of another payoff kept, cash and other payoffs untouched); a second run changes nothing; a state with the marker keeps its options; a blob written before decodes without the marker.
 
 Integration (PocketIC, `tests/it/options.rs`):
 
 - no call opens a short: a sell order, a market sell into a resting buy and a matched trade are refused with the dedicated error on a put and on a call, and both accounts stay as they were; the buy order blocks its premium and gives it back;
-- both legs end to end: with a long and a short of each option in place, the short buys back through the book and through a matched trade, a replayed trade moves nothing, the short may not grow again, and the put settles in the money with the long paid, less the fees, what the short pays;
-- the upgrade: a state with option positions and a resting option order by the earlier rule, and a binary position on each side, is upgraded: options closed, margin back, the binary untouched, later upgrades change nothing.
+- both legs end to end: with a long and a short of each option in place, freezing the short for a transfer is refused, the short buys back through the book and through a matched trade, a replayed trade moves nothing, the short may not grow again, and the put settles in the money with the long paid, less the fees, what the short pays;
+- the upgrade: a state with option positions and a resting option order by the earlier rule, and a binary position on each side, is upgraded: options closed, the proof of a frozen short dropped, margin back, the binary untouched, later upgrades change nothing.
 
 No call of the canister opens a short today, and no endpoint was added to make one for the tests. The two integration tests that need one write it where an upgrade reads it: they take the state the canister saved to stable memory, add the positions, and upgrade without running `pre_upgrade`. Only a test harness can write a canister's stable memory.
 

@@ -13,9 +13,15 @@ use shared::types::{
 use crate::{
     api::{
         settlement::api::{apply_settlement_accounting_logic, prepare_settlement_impl},
-        trade::{submit_market_order_impl, tests::utils::*},
+        trade::{
+            freeze_position_for_transfer_impl, params::FreezePositionForTransferParams,
+            submit_market_order_impl, tests::utils::*,
+        },
     },
-    memory::{ACCOUNT_STATES, EXECUTED_TRADES, LIMIT_ORDERS, POSITIONS, SETTLEMENT_PLANS},
+    memory::{
+        ACCOUNT_STATES, EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, POSITIONS, SERIES,
+        SETTLEMENT_PLANS,
+    },
     payoffs::get_order_reserve,
     trade::{
         orders::cancel_resting_orders,
@@ -25,7 +31,7 @@ use crate::{
     },
     types::{
         margin::Position,
-        trade::{LimitOrder, OrderId, ShortOptionNeedsMarginEngine, Side, TradeId},
+        trade::{LimitOrder, OrderId, ShortOptionNeedsMarginEngine, Side, TradeId, TransferId},
         user::User,
     },
     TradeError,
@@ -365,6 +371,94 @@ fn the_gate_leaves_other_payoffs_and_social_series_alone() {
     let mut social = option_series(PayoffType::Call);
     social.balance_domain = BalanceDomain::Social;
     assert_eq!(check_short_option(&social, &[(0, -5)], false), Ok(()));
+}
+
+fn freeze(series: &Series, user: User, transfer: &str) -> FreezePositionForTransferParams {
+    FreezePositionForTransferParams {
+        transfer_id: TransferId::from(transfer.to_owned()),
+        user,
+        series_id: series.series_id.clone(),
+        outcome_id: None,
+        valuation_price: None,
+    }
+}
+
+/// A short option is not frozen for a transfer the other clearing would refuse: the position
+/// stays where it is and no proof is issued. A long is frozen, and so is a short once the margin
+/// engine runs.
+#[test]
+fn a_short_option_is_not_frozen_for_transfer_until_the_margin_engine_runs() {
+    let holder = create_test_user(1);
+    let clearing = Principal::anonymous();
+    for kind in KINDS {
+        let series = option_series(kind);
+        reset(&[holder]);
+        FROZEN_TRANSFERS.with(|m| m.borrow_mut().clear());
+        SERIES.with(|s| {
+            s.borrow_mut()
+                .insert(series.series_id.clone(), series.clone());
+        });
+
+        hold(holder, &series, -3);
+        let refused =
+            freeze_position_for_transfer_impl(freeze(&series, holder, "short"), clearing, false);
+        assert!(
+            matches!(&refused, Err(TradeError::ShortOptionRequiresMarginEngine { series_id }) if *series_id == series.series_id),
+            "{refused:?}"
+        );
+        assert_eq!(position(holder, &series), -3);
+        assert!(FROZEN_TRANSFERS.with(|m| m.borrow().is_empty()));
+
+        // With the engine running the same position is frozen, and a retry returns its proof.
+        for _ in 0..2 {
+            let proof =
+                freeze_position_for_transfer_impl(freeze(&series, holder, "short"), clearing, true)
+                    .expect("frozen")
+                    .expect("a proof");
+            assert_eq!(proof.qty, -3);
+            assert_eq!(position(holder, &series), 0);
+        }
+
+        hold(holder, &series, 4);
+        let proof =
+            freeze_position_for_transfer_impl(freeze(&series, holder, "long"), clearing, false)
+                .expect("a long is frozen")
+                .expect("a proof");
+        assert_eq!(proof.qty, 4);
+        assert_eq!(position(holder, &series), 0);
+
+        // Nothing held: nothing to freeze, and no error.
+        let nothing =
+            freeze_position_for_transfer_impl(freeze(&series, holder, "none"), clearing, false);
+        assert!(matches!(nothing, Ok(None)), "{nothing:?}");
+        SERIES.with(|s| s.borrow_mut().remove(&series.series_id));
+    }
+}
+
+/// A short of another payoff is frozen as before.
+#[test]
+fn a_short_of_another_payoff_is_frozen_for_transfer() {
+    let holder = create_test_user(1);
+    let series = option_series(PayoffType::Binary);
+    reset(&[holder]);
+    FROZEN_TRANSFERS.with(|m| m.borrow_mut().clear());
+    SERIES.with(|s| {
+        s.borrow_mut()
+            .insert(series.series_id.clone(), series.clone());
+    });
+    hold(holder, &series, -3);
+
+    let proof = freeze_position_for_transfer_impl(
+        freeze(&series, holder, "binary"),
+        Principal::anonymous(),
+        false,
+    )
+    .expect("frozen")
+    .expect("a proof");
+
+    assert_eq!(proof.qty, -3);
+    assert_eq!(position(holder, &series), 0);
+    SERIES.with(|s| s.borrow_mut().remove(&series.series_id));
 }
 
 /// A trade id that already executed is answered without moving the premium a second time.

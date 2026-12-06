@@ -89,6 +89,10 @@ type keeping its shape. The pattern:
   `restore_state` on every restore: it does its work when the marker is absent
   and returns the state unchanged when it is there, so it runs once (rule 15 of
   the standard).
+- Everything that holds the thing being changed is covered, not only its main
+  map: the option step closes positions, cancels orders, and drops the proofs of
+  option positions frozen for a transfer (`frozen_transfers`), which are
+  positions held outside the book.
 - Tests: the transform on a state written by the earlier rule, a second run that
   changes nothing, a state with the marker left alone, and a blob without the
   field that decodes with `None`.

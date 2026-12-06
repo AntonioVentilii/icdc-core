@@ -17,8 +17,8 @@ use super::{
         SubmitLimitOrderParams, SubmitMarketOrderParams, SubmitMatchedTradeParams,
     },
     results::{
-        AcceptPositionTransferResult, SeriesPriceCandle, SeriesPriceHistory,
-        SeriesTradeHistoryPage, SeriesTradedVolume, SubmitMatchedTradeResult,
+        AcceptPositionTransferResult, FreezePositionForTransferResult, SeriesPriceCandle,
+        SeriesPriceHistory, SeriesTradeHistoryPage, SeriesTradedVolume, SubmitMatchedTradeResult,
     },
 };
 use crate::{
@@ -26,7 +26,7 @@ use crate::{
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
         ACCEPTED_TRANSFERS, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS,
-        EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, POSITIONS, REGISTRY_CANISTER,
+        EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, POSITIONS, REGISTRY_CANISTER, SERIES,
         SERIES_TRADED_VOLUME, SERIES_TRADE_HISTORY,
     },
     payoffs::{get_order_reserve, get_required_margin, scale_price, RoundingMode},
@@ -445,11 +445,26 @@ pub async fn submit_matched_trade(params: SubmitMatchedTradeParams) -> SubmitMat
 ///
 /// Once frozen, the position is removed from active state and a [`PositionProof`] is issued.
 /// This method is gated to canister controllers.
+///
+/// # Errors
+/// [`TradeError::ShortOptionRequiresMarginEngine`] for a short `Call` or `Put` position while the
+/// margin engine is not running: the clearing that would accept it refuses it for the same
+/// reason, so it is refused here, before anything is frozen.
 #[update(guard = "caller_is_controller")]
 #[must_use]
 pub fn freeze_position_for_transfer(
     params: FreezePositionForTransferParams,
-) -> Option<PositionProof> {
+) -> FreezePositionForTransferResult {
+    freeze_position_for_transfer_impl(params, canister_self(), margin_engine_active()).into()
+}
+
+/// The core of [`freeze_position_for_transfer`]: `clearing_id` is the canister that issues the
+/// proof, `margin_engine_active` is [`margin_engine_active`] at the call.
+pub(crate) fn freeze_position_for_transfer_impl(
+    params: FreezePositionForTransferParams,
+    clearing_id: Principal,
+    margin_engine_active: bool,
+) -> Result<Option<PositionProof>, TradeError> {
     let FreezePositionForTransferParams {
         transfer_id,
         user,
@@ -464,36 +479,41 @@ pub fn freeze_position_for_transfer(
             m.borrow().get(&transfer_id).cloned()
         })
     {
-        return Some(existing);
+        return Ok(Some(existing));
+    }
+
+    let key = (user, series_id.clone(), outcome_id.clone());
+    let Some(net_qty) = POSITIONS.with(|positions| positions.borrow().get(&key).map(|p| p.net_qty))
+    else {
+        return Ok(None);
+    };
+
+    // The position arrives on the other clearing as one opened from nothing. A series this
+    // clearing no longer knows has no payoff to check.
+    if let Some(series) = SERIES.with(|s| s.borrow().get(&series_id).cloned()) {
+        check_short_option(&series, &[(0, net_qty)], margin_engine_active)?;
     }
 
     // Otherwise, freeze now.
-    let proof_opt = POSITIONS.with(|positions: &RefCell<PositionsMap>| {
-        let mut positions = positions.borrow_mut();
-
-        positions
-            .remove(&(user, series_id.clone(), outcome_id.clone()))
-            .map(|pos| PositionProof {
-                transfer_id: transfer_id.clone(),
-                user,
-                series_id,
-                outcome_id,
-                qty: pos.net_qty,
-                clearing_id: canister_self(),
-                // Proofs are unsigned in the current cross-clearing protocol version.
-                signature: vec![],
-                valuation_price,
-            })
-    });
+    POSITIONS.with(|positions| positions.borrow_mut().remove(&key));
+    let proof = PositionProof {
+        transfer_id: transfer_id.clone(),
+        user,
+        series_id,
+        outcome_id,
+        qty: net_qty,
+        clearing_id,
+        // Proofs are unsigned in the current cross-clearing protocol version.
+        signature: vec![],
+        valuation_price,
+    };
 
     // Persist proof so retries are stable.
-    if let Some(proof) = &proof_opt {
-        FROZEN_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, PositionProof>>| {
-            m.borrow_mut().insert(transfer_id, proof.clone());
-        });
-    }
+    FROZEN_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, PositionProof>>| {
+        m.borrow_mut().insert(transfer_id, proof.clone());
+    });
 
-    proof_opt
+    Ok(Some(proof))
 }
 
 /// Accepts a position transfer from another clearing canister.

@@ -5,7 +5,9 @@
 //! (`docs/plans/margin-options-implementation.md`). A position opened before holds a reserve
 //! sized by the earlier rule and no premium was paid for it, and a resting order blocks margin by
 //! that rule too. [`move_options_to_margin_model`] closes those positions with no cashflow,
-//! cancels those orders and releases what both held, once: a blob written from this release on
+//! cancels those orders and releases what both held, and drops the proofs of option positions
+//! frozen for a transfer (a frozen position is a position, held outside the book until another
+//! clearing accepts it), once: a blob written from this release on
 //! carries [`StableState::options_on_margin_model`] and is left as it is.
 //!
 //! # Retirement
@@ -21,12 +23,12 @@ use shared::types::{BalanceDomain, PayoffType, Series, SeriesId};
 
 use crate::types::{margin::AccountState, state::StableState, user::User};
 
-/// Closes the option positions and cancels the option orders of a state written before options
-/// followed the margin model, releasing the margin they held. A state that carries the marker is
-/// returned unchanged, so a second run changes nothing.
+/// Closes the option positions, frozen ones included, and cancels the option orders of a state
+/// written before options followed the margin model, releasing the margin they held. A state that
+/// carries the marker is returned unchanged, so a second run changes nothing.
 ///
-/// A position or an order whose series the state does not know is left alone: its payoff cannot
-/// be told.
+/// A position, a proof or an order whose series the state does not know is left alone: its
+/// payoff cannot be told.
 #[must_use]
 pub fn move_options_to_margin_model(mut state: StableState) -> StableState {
     if state.options_on_margin_model == Some(true) {
@@ -61,6 +63,11 @@ pub fn move_options_to_margin_model(mut state: StableState) -> StableState {
         }
     }
 
+    let series = &state.series;
+    state
+        .frozen_transfers
+        .retain(|_, proof| !is_option(series, &proof.series_id));
+
     state.options_on_margin_model = Some(true);
     state
 }
@@ -93,7 +100,8 @@ mod tests {
         migrations::{into_current, tests::legacy_state},
         types::{
             margin::Position,
-            trade::{LimitOrder, OrderId, Side},
+            state::PositionProof,
+            trade::{LimitOrder, OrderId, Side, TransferId},
         },
     };
 
@@ -165,8 +173,9 @@ mod tests {
     }
 
     /// A state written before options followed the margin model: two accounts holding both legs
-    /// of a call and of a put with reserves, a binary position each, and resting orders on an
-    /// option and on the binary series; plus a position on a series the state does not know.
+    /// of a call and of a put with reserves, a binary position each, resting orders on an option
+    /// and on the binary series, and a position frozen for transfer on each of the two; plus a
+    /// position on a series the state does not know.
     fn earlier_state() -> StableState {
         let (alice, bob) = (user(1), user(2));
         let mut state = into_current(legacy_state(BTreeMap::new()));
@@ -188,6 +197,22 @@ mod tests {
             position(bob, "binary", -10, 40_000),
             position(bob, "gone", -1, 7),
         ];
+        for (id, series_id, qty) in [("frozen-call", "call", -2), ("frozen-binary", "binary", 4)] {
+            let transfer_id = TransferId::from(id.to_owned());
+            state.frozen_transfers.insert(
+                transfer_id.clone(),
+                PositionProof {
+                    transfer_id,
+                    user: alice,
+                    series_id: SeriesId::from(series_id.to_owned()),
+                    outcome_id: None,
+                    qty,
+                    clearing_id: Principal::anonymous(),
+                    signature: vec![],
+                    valuation_price: None,
+                },
+            );
+        }
         for resting in [
             order("option-order", alice, "put", 50_000),
             order("binary-order", bob, "binary", 3_000),
@@ -235,6 +260,9 @@ mod tests {
         );
         let orders: Vec<&OrderId> = state.limit_orders.keys().collect();
         assert_eq!(orders, vec![&OrderId::from("binary-order".to_owned())]);
+        // The proof of the frozen option is gone; the one of another payoff stays.
+        let frozen: Vec<&TransferId> = state.frozen_transfers.keys().collect();
+        assert_eq!(frozen, vec![&TransferId::from("frozen-binary".to_owned())]);
         // What is still reserved is what the remaining positions and orders hold.
         assert_eq!(
             state.accounts[&alice].get_reserved_margin_usd(DOMAIN),
