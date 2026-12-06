@@ -31,6 +31,10 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `minter.rs`: minter `Config`, `MinterArg`, `UpgradeArg`, `MintParams`, `MintResult`, `ConfigResult`.
 - `status.rs`: `CanisterStatus`.
 
+### Guards (`guards.rs`)
+
+- `caller_is_not_anonymous`, `caller_is_controller`: the endpoint guards every canister uses. Each canister's `guards.rs` re-exports them.
+
 ### Migrations (`migrations/mod.rs`)
 
 - `LegacySeries`, `upgrade_series`, `resolution_from_description`, `NO_RESOLUTION_PLACEHOLDER`: the shared series backfill both canisters apply in `restore_state`.
@@ -76,19 +80,20 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 ### Guards (`guards.rs`)
 
-- `caller_is_not_anonymous`, `caller_is_controller`, `caller_is_risk_admin`, `caller_is_risk_admin_or_controller`.
+- Re-exports the two shared guards.
+- `caller_is_risk_admin`, `caller_is_risk_admin_or_controller`.
 - `caller_is_equity_reader`: a controller, or a principal on `EQUITY_READERS` (set by `set_equity_readers`); guards `aggregate_total_equity`, the one query that returns another principal's own figure.
 
 ## Registry (`src/registry/src/`)
 
-- `guards.rs`: `caller_is_not_anonymous`, `caller_is_controller`, `has_engine_role`, `has_engine_role_on`, `is_engine_creator`, `is_engine_oracle_admin`.
+- `guards.rs`: the two shared guards (re-exported), `has_engine_role`, `has_engine_role_on`, `is_engine_creator`, `is_engine_oracle_admin`.
 - `api/groups.rs`: `is_trading_authorized` (the query the clearing calls before a trade); `api/oracles.rs`: `is_oracle_authorized`; `api/access.rs`: `set_social_limits`, `get_social_limits`.
 - `utils.rs`: `canonical_id_part` (normalise an identifier part).
 - `memory.rs`: `SERIES_STORE`, `ORACLE_STORE`, `GROUPS_STORE`, `ENGINE_STORE`, `SOCIAL_CREATION_LOG`, `SOCIAL_LIMITS`, the id counters, `save_state`, `restore_state`.
 
 ## Minter (`src/minter/src/`)
 
-- `state/mod.rs`: `read_config`, `set_config`, `apply_upgrade`. `utils.rs`: `to_account`. `guards.rs`: `caller_is_authorized` plus the two common guards.
+- `state/mod.rs`: `read_config`, `set_config`, `apply_upgrade`. `utils.rs`: `to_account`. `guards.rs`: `caller_is_authorized`, and the two shared guards (re-exported).
 
 ## Test fixtures
 
@@ -100,4 +105,5 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `utils.sh`: `check_network` (accept `local`, `staging` or `ic`, with or without leading dashes).
 - `init.common.sh`: shared init configuration (token IDs, decimals, prices).
 - `init.market.common.sh`: `resolve_maker_identity`, `place_outcome_orders`, `fetch_and_parse_markets`, `deposit_all_collateral`, `compute_required_base_units`, `read_ledger_balance`, `place_scalar_orders_random`, `place_categorical_orders_random` and their helpers. Market seeders (`init.market.*.sh`) build on these.
-- `build.*.sh`, `download.*.sh`, `did.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`, `send.tokens.sh`: one job each, called from `package.json` and CI.
+- `list.did.sh [REVISION]`: prints each canister built here with its `.did` file (the `src/` entries of `dfx.json`, at a git revision if given), one `<canister><TAB><path>` per line. Every script that walks the Candid interfaces (`lint.did.sh`, `check.did.compat.sh`) reads them from it.
+- `build.*.sh`, `download.*.sh`, `did.sh`, `check.did.compat.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`, `send.tokens.sh`: one job each, called from `package.json` and CI.
