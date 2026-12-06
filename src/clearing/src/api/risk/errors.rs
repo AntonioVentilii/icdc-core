@@ -48,3 +48,27 @@ pub enum RiskError {
     /// multiplier but only a risk administrator may propose lowering it).
     Unauthorized(String),
 }
+
+/// Why a series has no mark (`docs/risk/margin-model.md`, section 5.2). A series without a mark
+/// answers with one of these, never with a figure.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum MarkError {
+    /// The clearing does not know this series.
+    UnknownSeries,
+    /// The payoff has no mark: `Binary` and `Categorical` series stay fully collateralized.
+    NoMarkForPayoff,
+    /// The series' underlying maps to no price index.
+    NoIndex(String),
+    /// The index of this underlying has never had a value.
+    IndexNotEstablished(String),
+    /// No money-market rate is set for this currency.
+    RateNotSet(String),
+    /// A `Call` or `Put` series without a strike.
+    MissingStrike,
+    /// No floored volatility for this underlying yet: too little history, or an estimate still
+    /// provisional.
+    VolatilityUnavailable(String),
+    /// A fixed-point computation failed, or its result is not a price (a forward or a discount
+    /// that is not positive).
+    ArithmeticError(String),
+}

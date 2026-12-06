@@ -18,7 +18,7 @@ use crate::{
         params::{
             canonical_underlying, DEFAULT_STALE_MULTIPLIER, DEFAULT_XRC_INDEX_INTERVAL_NS,
             JUMP_LIMIT_BOUNDS, MAX_XRC_SYMBOL_LEN, MIN_SOURCES_MAX, MIN_SOURCES_MIN,
-            STALE_AFTER_MAX_NS, STALE_AFTER_MIN_NS, XRC_CANISTER_ID,
+            STALE_AFTER_MAX_NS, STALE_AFTER_MIN_NS, USD, XRC_CANISTER_ID,
         },
     },
 };
@@ -247,7 +247,7 @@ pub fn index_underlying_of(series_underlying: &str) -> Option<String> {
     let canonical = series_underlying.trim().to_ascii_uppercase();
     let base = match canonical.split_once('/') {
         None => canonical.as_str(),
-        Some((base, "USD")) => base,
+        Some((base, quote)) if quote == USD => base,
         Some(_) => return None,
     };
     canonical_underlying(base).ok()

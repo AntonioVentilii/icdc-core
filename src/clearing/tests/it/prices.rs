@@ -64,13 +64,13 @@ struct XrcMockInitPayload {
 }
 
 #[derive(CandidType)]
-enum MockResponse {
+pub(crate) enum MockResponse {
     ExchangeRate(MockRate),
     Error(ExchangeRateError),
 }
 
 #[derive(CandidType)]
-struct MockRate {
+pub(crate) struct MockRate {
     base_asset: Option<XrcAsset>,
     quote_asset: Option<XrcAsset>,
     metadata: Option<ExchangeRateMetadata>,
@@ -78,7 +78,7 @@ struct MockRate {
 }
 
 /// A mock answer of `dollars` per BTC, from 7 exchanges, with 8 decimals.
-fn btc_at(dollars: u64) -> MockResponse {
+pub(crate) fn btc_at(dollars: u64) -> MockResponse {
     MockResponse::ExchangeRate(MockRate {
         base_asset: Some(XrcAsset {
             symbol: "BTC".to_owned(),
@@ -108,16 +108,16 @@ fn xrc_mock_path() -> String {
         .to_string()
 }
 
-struct Prices<'a> {
-    risk: Risk<'a>,
-    admin: Principal,
+pub(crate) struct Prices<'a> {
+    pub(crate) risk: Risk<'a>,
+    pub(crate) admin: Principal,
     xrc: PicCanister,
 }
 
 impl<'a> Prices<'a> {
     /// A risk administrator, BTC configured with a collateral asset, the mock answering `dollars`,
     /// and rounds every minute.
-    fn new(env: &'a TestSetup, dollars: u64) -> Self {
+    pub(crate) fn new(env: &'a TestSetup, dollars: u64) -> Self {
         let risk = Risk { env };
         let admin = test_user(63);
         risk.make_admin(admin);
@@ -215,7 +215,7 @@ impl<'a> Prices<'a> {
             .unwrap();
     }
 
-    fn configure(&self) -> RiskChangeResult {
+    pub(crate) fn configure(&self) -> RiskChangeResult {
         self.risk.update(
             self.admin,
             "set_index_params",
@@ -232,7 +232,7 @@ impl<'a> Prices<'a> {
     /// Lets one round of the index timer run, with its call to the mock. How many ticks the timer,
     /// the call and its reply take is up to `PocketIC` (one on a freshly deployed instance, several
     /// on one started from a saved fixture), so this ticks until the round records its attempt.
-    fn round(&self) {
+    pub(crate) fn round(&self) {
         let pic = &self.env().pic;
         let attempt_at = || self.index().last_attempt.map(|attempt| attempt.at_ns);
         let before = attempt_at();
@@ -248,7 +248,7 @@ impl<'a> Prices<'a> {
         }
     }
 
-    fn answer(&self, response: MockResponse) {
+    pub(crate) fn answer(&self, response: MockResponse) {
         let env = self.env();
         env.pic
             .reinstall_canister(

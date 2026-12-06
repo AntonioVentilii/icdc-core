@@ -9,7 +9,7 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
-use crate::risk::{fixed::Fixed, index::IndexParams};
+use crate::risk::{fixed::Fixed, index::IndexParams, marks::MarkParams};
 
 /// Maximum number of actions proposed by risk administrators waiting at the same time.
 pub const MAX_PENDING_ACTIONS: usize = 256;
@@ -54,6 +54,19 @@ pub enum TimelockedAction {
     },
     /// Lengthen the time between two rounds of index updates.
     ChangeXrcIndexInterval { from_ns: u64, to_ns: u64 },
+    /// Change the money-market rate of a currency that already has one. A rate has no safe
+    /// direction, so every change after the first waits here.
+    ChangeMoneyMarketRate {
+        currency: String,
+        from: Fixed,
+        to: Fixed,
+    },
+    /// Change the mark parameters of an underlying in a way that loosens any of them.
+    ChangeMarkParams {
+        underlying: String,
+        from: MarkParams,
+        to: MarkParams,
+    },
 }
 
 /// What a pending action applies to. At most one action per key waits at a time: a new proposal
@@ -68,6 +81,8 @@ pub enum ActionKey {
     RiskAdmin(Principal),
     IndexParams(String),
     XrcIndexInterval,
+    MoneyMarketRate(String),
+    MarkParams(String),
 }
 
 impl TimelockedAction {
@@ -89,6 +104,10 @@ impl TimelockedAction {
                 ActionKey::IndexParams(underlying.clone())
             }
             Self::ChangeXrcIndexInterval { .. } => ActionKey::XrcIndexInterval,
+            Self::ChangeMoneyMarketRate { currency, .. } => {
+                ActionKey::MoneyMarketRate(currency.clone())
+            }
+            Self::ChangeMarkParams { underlying, .. } => ActionKey::MarkParams(underlying.clone()),
         }
     }
 
@@ -115,7 +134,7 @@ mod tests {
     use candid::Principal;
 
     use super::{ActionKey, TimelockedAction};
-    use crate::risk::fixed::Fixed;
+    use crate::risk::{fixed::Fixed, marks::MarkParams};
 
     #[test]
     fn keys_separate_parameters_and_underlyings() {
@@ -141,6 +160,23 @@ mod tests {
             }
             .key()
         );
+        let rate = |currency: &str| TimelockedAction::ChangeMoneyMarketRate {
+            currency: currency.to_owned(),
+            from: Fixed::ZERO,
+            to: Fixed::ONE,
+        };
+        assert_eq!(
+            rate("USD").key(),
+            ActionKey::MoneyMarketRate("USD".to_owned())
+        );
+        assert_ne!(rate("USD").key(), rate("EUR").key());
+        let mark_params = TimelockedAction::ChangeMarkParams {
+            underlying: "BTC".to_owned(),
+            from: MarkParams::default(),
+            to: MarkParams::default(),
+        };
+        assert_eq!(mark_params.key(), ActionKey::MarkParams("BTC".to_owned()));
+        assert_ne!(mark_params.key(), lower("BTC").key());
         let admin = TimelockedAction::AddRiskAdmin {
             principal: Principal::from_slice(&[1]),
         };

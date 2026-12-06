@@ -1,8 +1,11 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{AssetId, DecimalValue};
+use shared::types::{AssetId, DecimalValue, SeriesId};
 
-use super::errors::RiskError;
+use super::{
+    errors::{MarkError, RiskError},
+    params::{MoneyMarketRate, SignedDecimalValue},
+};
 use crate::risk::index::IndexAttempt;
 
 macro_rules! risk_result {
@@ -50,6 +53,8 @@ risk_result!(PendingActionsResult, Vec<PendingActionView>);
 risk_result!(IndexResult, Box<IndexView>);
 risk_result!(IndicesResult, Vec<IndexView>);
 risk_result!(PriceParamsResult, PriceParamsView);
+risk_result!(MarksResult, Vec<SeriesMarkView>);
+risk_result!(MarkSettingsResult, MarkSettingsView);
 
 /// Whether a requested change took effect or waits behind the timelock.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -131,6 +136,16 @@ pub enum PendingActionKindView {
     ChangeXrcIndexInterval {
         from_ns: u64,
         to_ns: u64,
+    },
+    ChangeMoneyMarketRate {
+        currency: String,
+        from: SignedDecimalValue,
+        to: SignedDecimalValue,
+    },
+    ChangeMarkParams {
+        underlying: String,
+        from: MarkParamsView,
+        to: MarkParamsView,
     },
 }
 
@@ -238,4 +253,99 @@ pub struct PriceParamsView {
     pub xrc_canister: Principal,
     pub xrc_index_interval_ns: u64,
     pub stale_multiplier: DecimalValue,
+}
+
+/// How the book of an underlying's series may move their marks.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct MarkParamsView {
+    /// How far from the model forward the book may take the mark of a `Linear` series.
+    pub mark_band: DecimalValue,
+    /// How far from the model volatility an implied volatility may lie and still be used.
+    pub iv_band: DecimalValue,
+    /// Size, in USD at the model forward, a side of the book must hold for its quote to count.
+    pub impact_notional_usd: DecimalValue,
+    /// Time constant of the average of the observed basis.
+    pub basis_time_constant_ns: u64,
+}
+
+/// The mark parameters in force for an underlying: its own, or the defaults.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct UnderlyingMarkParamsView {
+    pub underlying: String,
+    pub params: MarkParamsView,
+}
+
+/// Everything marks are configured with.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct MarkSettingsView {
+    pub rates: Vec<MoneyMarketRate>,
+    pub underlyings: Vec<UnderlyingMarkParamsView>,
+}
+
+/// Where a mark comes from.
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MarkSourceView {
+    /// The carry-adjusted forward, or Black-76 on it with the model volatility.
+    Model,
+    /// The mid of the book of a liquid `Linear` series, within `mark_band` of the model.
+    Book,
+    /// Black-76 with the volatility implied by both quotes of the book, within `iv_band` of the
+    /// model's.
+    BookImplied,
+}
+
+/// What a mark carries beyond its price, by payoff.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub enum MarkDetailView {
+    Linear {
+        /// The mark liquidation reads: `forward x (1 + basis_average)`.
+        liquidation_mark: DecimalValue,
+        /// The exponential average of the basis the book was observed at, as a fraction of the
+        /// forward.
+        basis_average: SignedDecimalValue,
+    },
+    Option {
+        /// The volatility the price uses, daily, per unit of volatility time.
+        volatility: DecimalValue,
+        /// Volatility time to expiry, in days.
+        volatility_time: DecimalValue,
+        /// The value today of one USD paid at expiry.
+        discount: DecimalValue,
+    },
+}
+
+/// The mark of a series: its price for margin, profit and loss, and liquidation. Published, not
+/// yet consumed.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct MarkView {
+    /// When the mark was computed.
+    pub time_ns: u64,
+    /// The index value the mark is built on, in USD per unit of the underlying.
+    pub index: DecimalValue,
+    /// The index is stale: the mark stands on its last value.
+    pub index_stale: bool,
+    /// The carry-adjusted model forward.
+    pub forward: DecimalValue,
+    /// The mark, in USD per unit of the underlying.
+    pub mark: DecimalValue,
+    pub source: MarkSourceView,
+    /// The price at which the bids hold the impact notional, if they do.
+    pub impact_bid: Option<DecimalValue>,
+    /// The price at which the asks hold the impact notional, if they do.
+    pub impact_ask: Option<DecimalValue>,
+    pub detail: MarkDetailView,
+}
+
+/// A mark, or the reason there is none.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub enum MarkResult {
+    Ok(Box<MarkView>),
+    Err(MarkError),
+}
+
+/// The answer of `get_marks` for one series.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct SeriesMarkView {
+    pub series_id: SeriesId,
+    pub mark: MarkResult,
 }

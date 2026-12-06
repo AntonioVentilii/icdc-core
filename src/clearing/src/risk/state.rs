@@ -21,6 +21,7 @@ use crate::{
             MAX_PENDING_UPLOADS, MAX_PROVENANCE_LEN,
         },
         index::PriceState,
+        marks::MarkState,
         params::{
             canonical_underlying, check_mpor_days, check_timelock_duration, GlobalRiskParams,
             UnderlyingRiskParams, EVENT_WEIGHT_BOUNDS, MULTIPLIER_BOUNDS,
@@ -108,6 +109,9 @@ pub struct RiskState {
     pub next_action_id: u64,
     /// Price indices (phase 2). Optional so a phase-1 blob still decodes.
     pub prices: Option<PriceState>,
+    /// Rates, mark parameters and basis averages (phase 3). Optional so a phase-2 blob still
+    /// decodes.
+    pub marks: Option<MarkState>,
 }
 
 fn no_longer_valid(reason: impl Into<String>) -> RiskError {
@@ -884,6 +888,14 @@ impl RiskState {
             TimelockedAction::ChangeXrcIndexInterval { from_ns, to_ns } => {
                 self.apply_xrc_interval_change(*from_ns, *to_ns)?;
             }
+            TimelockedAction::ChangeMoneyMarketRate { currency, from, to } => {
+                self.apply_rate_change(currency, *from, *to)?;
+            }
+            TimelockedAction::ChangeMarkParams {
+                underlying,
+                from,
+                to,
+            } => self.apply_mark_params_change(underlying, from, to)?,
         }
 
         self.pending.remove(&action_id);

@@ -42,6 +42,12 @@ ICDC is a Central Counterparty: positions are internal, never tokenised, so the 
 
 When the price index of an underlying has had a value and is stale (`RiskState::is_deleveraging_only`, `src/clearing/src/risk/prices.rs`), risk may only shrink: a trade or a limit order that grows a position on a series of that underlying is rejected with `TradeError::DeleveragingOnly` (`check_deleveraging_only` in `src/clearing/src/trade/rules.rs`, called by `execute_trade_impl` and `submit_limit_order`), and a new withdrawal by an account holding collateral priced by that index or a position on such a series is rejected with `WithdrawCollateralError::DeleveragingOnly`. Reducing and closing stay open, a withdrawal already holding a reservation is still paid out, and Binary and Categorical series are never gated. Design: section 5.4 of [`docs/risk/margin-model.md`](../risk/margin-model.md).
 
+## 5b. Marks
+
+The mark of a series is its price for margin, profit and loss, and liquidation (`Marker` in `src/clearing/src/risk/marks.rs`, read through `get_marks`). It is computed when asked and never stored. `Linear`: the carry-adjusted forward `F = S x (1 + (r_USD - r_base) x T)`, or the mid of the book within `mark_band` of it once the book is liquid; its liquidation mark is `F x (1 + the average of the observed basis)`. `Call` and `Put`: Black-76 on `F`, discounted at the USD rate, with the floored volatility over volatility time, or with the volatility the book implies when both quotes lie within `iv_band` of it. Binary and Categorical series have no mark. Every mark says whether it comes from the model or from the book.
+
+**Nothing consumes a mark yet.** Equity is still cash plus collateral, margin is still full collateral, and settlement still uses the oracle fixing. Do not read a mark into equity, margin or a withdrawal before the phase that is planned for it (liquidation: phase 5, margin: phase 6, with section 5.3 of the design, which keeps gains on a model mark from being withdrawn). Design: section 5.2 of [`docs/risk/margin-model.md`](../risk/margin-model.md); plan: [`docs/plans/margin-phase-3-implementation.md`](../plans/margin-phase-3-implementation.md).
+
 ## 6. Invariants
 
 Assert these in tests (see [`testing.md`](testing.md)) and never break them in code:

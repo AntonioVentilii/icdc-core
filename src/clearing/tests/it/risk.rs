@@ -50,16 +50,28 @@ pub(crate) fn btc_params() -> SetUnderlyingRiskParamsParams {
     }
 }
 
-/// First date of the synthetic history: 100 days before the current `PocketIC` day, so no point
-/// lies in the future.
+/// Days of the synthetic history most tests load: enough for a provisional volatility.
+const SYNTHETIC_DAYS: u32 = 40;
+
+/// First date of a synthetic history of `days` days: it ends 60 days before the current
+/// `PocketIC` day, so no point lies in the future.
+fn first_date_of(env: &TestSetup, days: u32) -> u32 {
+    u32::try_from(env.pic.get_time().as_nanos_since_unix_epoch() / NS_PER_DAY).unwrap() - days - 60
+}
+
 fn first_date(env: &TestSetup) -> u32 {
-    u32::try_from(env.pic.get_time().as_nanos_since_unix_epoch() / NS_PER_DAY).unwrap() - 100
+    first_date_of(env, SYNTHETIC_DAYS)
 }
 
 /// 40 daily prices from `first_date`, alternating +1% and -1%, in micro-dollars.
 fn synthetic_points(first_date: u32) -> Vec<PricePointInput> {
+    synthetic_points_of(first_date, SYNTHETIC_DAYS)
+}
+
+/// `days` daily prices from `first_date`, alternating +1% and -1%, in micro-dollars.
+fn synthetic_points_of(first_date: u32, days: u32) -> Vec<PricePointInput> {
     let mut price: u128 = 100_000_000;
-    (0..40_u32)
+    (0..days)
         .map(|i| {
             if i > 0 {
                 price = if i % 2 == 0 {
@@ -200,6 +212,11 @@ impl Risk<'_> {
 
     /// Uploads, seals and activates the synthetic history through the timelock.
     fn backfill(&self, admin: Principal) {
+        self.backfill_days(admin, SYNTHETIC_DAYS);
+    }
+
+    /// Uploads, seals and activates a synthetic history of `days` days through the timelock.
+    pub(crate) fn backfill_days(&self, admin: Principal, days: u32) {
         let RiskIdResult::Ok(upload_id) = self.update::<RiskIdResult>(
             admin,
             "begin_history_upload",
@@ -211,7 +228,7 @@ impl Risk<'_> {
         ) else {
             panic!("begin_history_upload failed");
         };
-        let points = synthetic_points(first_date(self.env));
+        let points = synthetic_points_of(first_date_of(self.env, days), days);
         assert!(matches!(
             self.update::<RiskCountResult>(
                 admin,
@@ -221,7 +238,7 @@ impl Risk<'_> {
                     points: points.clone(),
                 },
             ),
-            RiskCountResult::Ok(40)
+            RiskCountResult::Ok(count) if count == days
         ));
         let RiskIdResult::Ok(activation) = self.update::<RiskIdResult>(
             admin,

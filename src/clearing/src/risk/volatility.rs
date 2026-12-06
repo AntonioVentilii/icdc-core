@@ -2,6 +2,8 @@
 //! (`docs/risk/margin-model.md`, sections 3 and 6). All figures are daily, per unit of volatility
 //! time.
 
+use std::collections::BTreeMap;
+
 use crate::risk::{
     calendar::{day_of, day_weight, CalendarEvent, NS_PER_DAY},
     fixed::{Fixed, FixedError},
@@ -18,6 +20,9 @@ pub const MIN_RETURNS: usize = EWMA_SEED_RETURNS + 1;
 /// published (`hs_min_observations` of the design, section 13). Below it the estimate is
 /// provisional: a "long run" over a few weeks of data would mislead anyone backtesting against it.
 pub const LONG_RUN_MIN_RETURNS: usize = 250;
+
+/// The longest interval [`volatility_time_until`] measures: ten years.
+pub const MAX_VOLATILITY_TIME_DAYS: u32 = 3_660;
 
 /// A volatility estimate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -150,6 +155,61 @@ pub fn volatility_time(
     Ok(total)
 }
 
+/// Volatility time from `now_ns` to `until_ns`, in days: what the option marks measure time to
+/// expiry in (phase 3 plan, decision 6).
+///
+/// Each UTC day contributes its day weight times the share of the day inside the interval. Each
+/// calendar event at or after `now_ns` and before `until_ns` adds `(weight - 1) x day_weight` to
+/// its own day, in full: the ramp of [`volatility_time`] spares margin a jump when an event
+/// enters the MPOR, and an option's value has no such horizon. Each day's total is clamped at
+/// zero, as there.
+///
+/// Fails with [`FixedError::Overflow`] beyond [`MAX_VOLATILITY_TIME_DAYS`], so the loop over days
+/// is bounded whatever the expiry.
+pub fn volatility_time_until(
+    now_ns: u64,
+    until_ns: u64,
+    weekend_weight: Fixed,
+    events: &[CalendarEvent],
+) -> Result<Fixed, FixedError> {
+    if until_ns <= now_ns {
+        return Ok(Fixed::ZERO);
+    }
+    let first_day = day_of(now_ns);
+    let last_day = day_of(until_ns - 1);
+    if last_day - first_day >= MAX_VOLATILITY_TIME_DAYS {
+        return Err(FixedError::Overflow);
+    }
+
+    let mut extra_by_day: BTreeMap<u32, Fixed> = BTreeMap::new();
+    for event in events {
+        if event.time_ns < now_ns || event.time_ns >= until_ns {
+            continue;
+        }
+        let day = day_of(event.time_ns);
+        let extra = event
+            .weight
+            .checked_sub(Fixed::ONE)?
+            .checked_mul(day_weight(day, weekend_weight))?;
+        let total = extra_by_day.entry(day).or_insert(Fixed::ZERO);
+        *total = total.checked_add(extra)?;
+    }
+
+    let mut total = Fixed::ZERO;
+    for day in first_day..=last_day {
+        let day_start = u64::from(day).saturating_mul(NS_PER_DAY);
+        let day_end = day_start.saturating_add(NS_PER_DAY);
+        let inside = day_end.min(until_ns) - day_start.max(now_ns);
+        let share = Fixed::from_ratio(i128::from(inside), i128::from(NS_PER_DAY))?;
+        let extra = extra_by_day.get(&day).copied().unwrap_or(Fixed::ZERO);
+        let day_total = day_weight(day, weekend_weight)
+            .checked_mul(share)?
+            .checked_add(extra)?;
+        total = total.checked_add(day_total.max(Fixed::ZERO))?;
+    }
+    Ok(total)
+}
+
 /// `k_eff = k x global_k`. The staleness factor of section 3 joins in phase 2.
 pub fn effective_multiplier(k: Fixed, global_k: Fixed) -> Result<Fixed, FixedError> {
     k.checked_mul(global_k)
@@ -170,7 +230,7 @@ mod tests {
 
     use super::{
         effective_multiplier, estimate, normalized_squared_returns, volatility_time,
-        EWMA_SEED_RETURNS, LONG_RUN_MIN_RETURNS,
+        volatility_time_until, EWMA_SEED_RETURNS, LONG_RUN_MIN_RETURNS, MAX_VOLATILITY_TIME_DAYS,
     };
     use crate::risk::{
         calendar::{CalendarEvent, NS_PER_DAY},
@@ -183,6 +243,63 @@ mod tests {
 
     fn fx(raw_fraction_of_one: i128) -> Fixed {
         Fixed::from_raw(raw_fraction_of_one)
+    }
+
+    #[test]
+    fn volatility_time_to_a_moment_counts_shares_of_days_and_whole_events() {
+        let fx_weekend = fx(300_000_000_000);
+        let monday_noon = u64::from(MONDAY) * NS_PER_DAY + NS_PER_DAY / 2;
+        let until = |days: u64| monday_noon + days * NS_PER_DAY;
+        let time = |until_ns: u64, events: &[CalendarEvent]| {
+            volatility_time_until(monday_noon, until_ns, fx_weekend, events).unwrap()
+        };
+        // Nothing is left at or after the moment itself.
+        assert_eq!(time(monday_noon, &[]), Fixed::ZERO);
+        assert_eq!(time(monday_noon - 1, &[]), Fixed::ZERO);
+        // Half of Monday, then whole days.
+        assert_eq!(time(monday_noon + NS_PER_DAY / 4, &[]), fx(SCALE / 4));
+        assert_eq!(time(until(1), &[]), Fixed::ONE);
+        // Monday noon to the next Monday noon: 5 weekdays and a weekend at 0.3.
+        assert_eq!(time(until(7), &[]), fx(5_600_000_000_000));
+        assert_eq!(
+            volatility_time_until(monday_noon, until(7), Fixed::ONE, &[]).unwrap(),
+            Fixed::from_int(7)
+        );
+
+        // An event of weight 3 on Wednesday adds two days in full, with no ramp; one before now,
+        // or at or after the moment, adds nothing.
+        let event = |time_ns: u64, weight: i64| CalendarEvent {
+            id: 0,
+            time_ns,
+            weight: Fixed::from_int(weight),
+            label: "event".to_owned(),
+        };
+        let wednesday = event(until(2), 3);
+        assert_eq!(
+            time(until(7), slice::from_ref(&wednesday)),
+            fx(7_600_000_000_000)
+        );
+        assert_eq!(
+            time(until(2), slice::from_ref(&wednesday)),
+            Fixed::from_int(2)
+        );
+        assert_eq!(
+            time(until(7), &[event(monday_noon - 1, 3)]),
+            fx(5_600_000_000_000)
+        );
+        // On a Saturday the extra weight is scaled by the weekend's: 2 x 0.3.
+        assert_eq!(time(until(7), &[event(until(5), 3)]), fx(6_200_000_000_000));
+        // A holiday of weight 0 on Tuesday removes that day and no more.
+        assert_eq!(
+            time(until(7), &[event(until(1), 0), event(until(1), 0)]),
+            fx(4_600_000_000_000)
+        );
+
+        // Beyond ten years the interval is refused instead of walked.
+        assert!(volatility_time_until(0, u64::MAX, Fixed::ONE, &[]).is_err());
+        let ten_years = u64::from(MAX_VOLATILITY_TIME_DAYS) * NS_PER_DAY;
+        assert!(volatility_time_until(0, ten_years, Fixed::ONE, &[]).is_ok());
+        assert!(volatility_time_until(0, ten_years + 1, Fixed::ONE, &[]).is_err());
     }
 
     #[test]

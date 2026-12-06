@@ -1,6 +1,6 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{AssetId, DecimalValue};
+use shared::types::{AssetId, DecimalValue, SeriesId};
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct SetUnderlyingRiskParamsParams {
@@ -165,4 +165,46 @@ pub struct SetStaleMultiplierParams {
 #[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug)]
 pub struct SetXrcCanisterParams {
     pub canister_id: Principal,
+}
+
+/// A decimal that may be negative: `value / 10^decimals`.
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignedDecimalValue {
+    /// The numeric value (mantissa), with its sign.
+    pub value: i128,
+    /// The number of decimal places (exponent).
+    pub decimals: u8,
+}
+
+/// A currency and its money-market rate: what `set_money_market_rate` takes and what
+/// `get_mark_params` lists. One type for both, since Candid would give them one name anyway.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct MoneyMarketRate {
+    /// Currency code, for example `USD` or `BTC`. Canonicalized to upper case.
+    pub currency: String,
+    /// Annual simple rate as a fraction: `0.04` is 4%. Between -5% and 100%.
+    pub rate: SignedDecimalValue,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct SetMarkParamsParams {
+    pub underlying: String,
+    /// How far from the model forward the book may take the mark of a `Linear` series, as a
+    /// fraction.
+    pub mark_band: DecimalValue,
+    /// How far from the model volatility an implied volatility may lie and still be used, as a
+    /// fraction.
+    pub iv_band: DecimalValue,
+    /// Size, in USD at the model forward, a side of the book must hold for its quote to count.
+    pub impact_notional_usd: DecimalValue,
+    /// Time constant of the average of the observed basis.
+    pub basis_time_constant_ns: u64,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct GetMarksParams {
+    /// The ids of the series to mark, at most 100. The field is not called `series_ids`: a
+    /// record of that one field already exists under other names, and Candid, which names types
+    /// by their shape, would rename those in the interface.
+    pub series: Vec<SeriesId>,
 }
