@@ -249,13 +249,14 @@ dependencies = [
 
 [[package]]
 name = "clearing"
-version = "0.1.11"
+version = "0.2.0"
 dependencies = [
  "candid",
  "hex",
  "ic-cdk",
  "ic-cdk-macros",
  "ic-cdk-timers",
+ "ic-xrc-types",
  "icrc-ledger-types",
  "num-traits",
  "pocket-ic",
@@ -891,6 +892,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ic-xrc-types"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b1a2b2eaa332201f4abbd1192a307f7a5b6ea55d077a7f489ac62bf8e358b5a2"
+dependencies = [
+ "candid",
+ "serde",
+]
+
+[[package]]
 name = "ic0"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1272,7 +1283,7 @@ dependencies = [
 
 [[package]]
 name = "minter"
-version = "0.1.11"
+version = "0.2.0"
 dependencies = [
  "candid",
  "ic-cdk",
@@ -1543,7 +1554,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.52.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1615,7 +1626,7 @@ checksum = "dc897dd8d9e8bd1ed8cdad82b5966c3e0ecae09fb1907d58efaa013543185d0a"
 
 [[package]]
 name = "registry"
-version = "0.1.11"
+version = "0.2.0"
 dependencies = [
  "candid",
  "ic-cdk",
@@ -1989,7 +2000,7 @@ dependencies = [
 
 [[package]]
 name = "shared"
-version = "0.1.11"
+version = "0.2.0"
 dependencies = [
  "candid",
  "hex",
@@ -2096,7 +2107,6 @@ dependencies = [
  "cfg-if",
  "libc",
  "psm",
- "windows-sys 0.52.0",
  "windows-sys 0.59.0",
 ]
 

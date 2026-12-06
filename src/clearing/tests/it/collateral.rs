@@ -28,7 +28,7 @@ use shared::types::{
 use crate::utils::{
     assertions::{assert_decimal_eq, assert_ok_value},
     balances::{ledger_balance, settlement_balance},
-    constants::{CKUSDC_LEDGER, ICP_FEE, ICP_LEDGER},
+    constants::ICP_FEE,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
@@ -150,7 +150,7 @@ fn deposit_collateral_rejects_disallowed_domain() {
         "expected Ok, got {domains_upd:?}"
     );
 
-    let icp_ledger = Principal::from_text(ICP_LEDGER).unwrap();
+    let icp_ledger = env.ledgers["ICP"].canister_id();
     let approve_params = ApproveArgs {
         from_subaccount: None,
         spender: env.clearing.canister_id().into(),
@@ -202,7 +202,7 @@ fn deposit_and_domain_isolation() {
     let env = TestSetup::with_all_ledgers();
     let user = test_user(54);
 
-    let icp_ledger = Principal::from_text(ICP_LEDGER).unwrap();
+    let icp_ledger = env.ledgers["ICP"].canister_id();
 
     // ICP is already registered by default, but we might want to update metrics if needed?
     // Actually, TestSetup::default() already sets metrics. So we can just remove this.
@@ -233,7 +233,7 @@ fn deposit_and_domain_isolation() {
     icp_approve_res.expect("ICP Approval error");
     env.pic.tick();
 
-    let ckusdc_ledger = Principal::from_text(CKUSDC_LEDGER).unwrap();
+    let ckusdc_ledger = env.ledgers["ckUSDC"].canister_id();
     let ckusdc_approve_bytes = env
         .pic
         .update_call(
@@ -385,8 +385,10 @@ fn withdraw_icp_args(withdrawal_id: &str, amount: u128) -> Vec<u8> {
 }
 
 /// Two withdrawals of the same asset with different ids, submitted in the same
-/// round: the second reaches the canister while the first is suspended at its
-/// ledger transfer, and is refused instead of interleaving with it.
+/// round: whichever reaches the canister second finds the other suspended at
+/// its ledger transfer, and is refused instead of interleaving with it. The
+/// order of two messages in one round is the subnet's choice, not the
+/// clearing's, so the test does not assume which of the two goes first.
 #[test]
 fn concurrent_withdrawals_of_the_same_asset_are_serialised() {
     let env = TestSetup::with_icp();
@@ -420,23 +422,23 @@ fn concurrent_withdrawals_of_the_same_asset_are_serialised() {
     let second: WithdrawCollateralResult =
         decode_one(&env.pic.await_call(second).unwrap()).unwrap();
 
-    assert!(
-        matches!(first, WithdrawCollateralResult::Ok),
-        "got {first:?}"
-    );
-    assert!(
-        matches!(
-            second,
-            WithdrawCollateralResult::Err(WithdrawCollateralError::OperationInProgress)
-        ),
-        "got {second:?}"
-    );
+    let refused_id = match (&first, &second) {
+        (
+            WithdrawCollateralResult::Ok,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::OperationInProgress),
+        ) => "concurrent_2",
+        (
+            WithdrawCollateralResult::Err(WithdrawCollateralError::OperationInProgress),
+            WithdrawCollateralResult::Ok,
+        ) => "concurrent_1",
+        _ => panic!("expected one Ok and one OperationInProgress, got {first:?} and {second:?}"),
+    };
 
     let after_first = ledger_balance(&env, "ICP", wallet(user));
 
-    // The refused request left nothing behind: once the first call has
+    // The refused request left nothing behind: once the other call has
     // returned, the same id goes through on its own.
-    let retried = withdraw_icp(&env, user, "concurrent_2", withdrawal);
+    let retried = withdraw_icp(&env, user, refused_id, withdrawal);
     assert!(
         matches!(retried, WithdrawCollateralResult::Ok),
         "got {retried:?}"

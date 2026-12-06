@@ -13,15 +13,18 @@ use super::{
         GetHistoryUploadPointsParams, GetPriceHistoryParams, HistoryUploadParams,
         ListRiskAuditParams, PendingActionParams, ProposeHistoryRemovalParams,
         RemoveCalendarEventParams, RiskAdminParams, SealHistoryUploadParams,
-        SetGlobalRiskMultiplierParams, SetRiskMultiplierParams, SetTimelockDurationParams,
-        SetUnderlyingRiskParamsParams, UnderlyingParams,
+        SetGlobalRiskMultiplierParams, SetIndexParamsParams, SetRiskMultiplierParams,
+        SetStaleMultiplierParams, SetTimelockDurationParams, SetUnderlyingRiskParamsParams,
+        SetXrcCanisterParams, SetXrcIndexIntervalParams, UnderlyingParams,
     },
     results::{
         CalendarEventView, CalendarEventsResult, HistoryUploadStatusView, HistoryUploadView,
+        IndexParamsView, IndexResult, IndexStatusView, IndexValueView, IndexView, IndicesResult,
         PendingActionKindView, PendingActionView, PendingActionsResult, PriceHistoryResult,
-        PricePointView, RiskAuditEntryView, RiskChangeResult, RiskChangeView, RiskCountResult,
-        RiskGovernanceResult, RiskGovernanceView, RiskIdResult, RiskIdsResult, RiskUnitResult,
-        UnderlyingRiskParamsResult, UnderlyingRiskParamsView, VolatilityResult, VolatilityView,
+        PriceParamsResult, PriceParamsView, PricePointView, RiskAuditEntryView, RiskChangeResult,
+        RiskChangeView, RiskCountResult, RiskGovernanceResult, RiskGovernanceView, RiskIdResult,
+        RiskIdsResult, RiskUnitResult, UnderlyingRiskParamsResult, UnderlyingRiskParamsView,
+        VolatilityResult, VolatilityView,
     },
 };
 use crate::{
@@ -30,6 +33,7 @@ use crate::{
     risk::{
         fixed::Fixed,
         history::{PricePoint, UploadStatus},
+        index::{IndexParams, IndexStatus, IndexValue, UnderlyingIndex},
         params::canonical_underlying,
         state::{MultiplierCaller, NewEvent, RiskChangeOutcome, UnderlyingParamsInput},
         timelock::TimelockedAction,
@@ -508,6 +512,21 @@ fn pending_kind_view(action: &TimelockedAction) -> Result<PendingActionKindView,
         TimelockedAction::AddRiskAdmin { principal } => PendingActionKindView::AddRiskAdmin {
             principal: *principal,
         },
+        TimelockedAction::ChangeIndexParams {
+            underlying,
+            from,
+            to,
+        } => PendingActionKindView::ChangeIndexParams {
+            underlying: underlying.clone(),
+            from: index_params_view(from)?,
+            to: index_params_view(to)?,
+        },
+        TimelockedAction::ChangeXrcIndexInterval { from_ns, to_ns } => {
+            PendingActionKindView::ChangeXrcIndexInterval {
+                from_ns: *from_ns,
+                to_ns: *to_ns,
+            }
+        }
     })
 }
 
@@ -659,4 +678,171 @@ pub fn list_risk_audit(params: ListRiskAuditParams) -> Vec<RiskAuditEntryView> {
             })
             .collect()
     })
+}
+
+// ----- Price indices -----
+
+fn index_params_view(params: &IndexParams) -> Result<IndexParamsView, RiskError> {
+    Ok(IndexParamsView {
+        xrc_symbol: params.xrc_symbol.clone(),
+        min_sources: params.min_sources,
+        jump_limit: decimal(params.jump_limit)?,
+        stale_after_ns: params.stale_after_ns,
+    })
+}
+
+fn index_value_view(value: IndexValue) -> Result<IndexValueView, RiskError> {
+    Ok(IndexValueView {
+        price: decimal(value.price)?,
+        observed_at_ns: value.observed_at_ns,
+        sources: value.sources,
+    })
+}
+
+fn index_view(
+    underlying: &str,
+    index: &UnderlyingIndex,
+    now_ns: u64,
+) -> Result<IndexView, RiskError> {
+    Ok(IndexView {
+        underlying: underlying.to_owned(),
+        params: index_params_view(&index.params)?,
+        status: match index.status(now_ns) {
+            IndexStatus::Live => IndexStatusView::Live,
+            IndexStatus::JumpPending => IndexStatusView::JumpPending,
+            IndexStatus::Stale => IndexStatusView::Stale,
+        },
+        value: index.value.map(index_value_view).transpose()?,
+        pending_jump: index.pending_jump.map(index_value_view).transpose()?,
+        last_attempt: index.last_attempt.clone(),
+    })
+}
+
+/// Configures the price index of an underlying, fed by the Exchange Rate Canister. The first
+/// configuration and a change that only tightens it apply at once; a loosening, or a change of
+/// symbol, waits behind the timelock.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn set_index_params(params: SetIndexParamsParams) -> RiskChangeResult {
+    let SetIndexParamsParams {
+        underlying,
+        xrc_symbol,
+        min_sources,
+        jump_limit,
+        stale_after_ns,
+    } = params;
+    fixed("jump_limit", &jump_limit)
+        .and_then(|jump_limit| {
+            let params = IndexParams {
+                xrc_symbol,
+                min_sources,
+                jump_limit,
+                stale_after_ns,
+            };
+            RISK_STATE.with(|s| {
+                s.borrow_mut()
+                    .set_index_params(&underlying, params, msg_caller(), now_ns())
+            })
+        })
+        .map(change_view)
+        .into()
+}
+
+/// Shortens the time between index rounds at once, or proposes lengthening it through the
+/// timelock. Bounded to 1 minute to 1 hour.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn set_xrc_index_interval(params: SetXrcIndexIntervalParams) -> RiskChangeResult {
+    let SetXrcIndexIntervalParams { interval_ns } = params;
+    RISK_STATE
+        .with(|s| {
+            s.borrow_mut()
+                .set_xrc_index_interval(interval_ns, msg_caller(), now_ns())
+        })
+        .map(change_view)
+        .into()
+}
+
+/// Sets the IM multiplier applied while an index is stale, within the multiplier bounds. Not yet
+/// an input to margin.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn set_stale_multiplier(params: SetStaleMultiplierParams) -> RiskUnitResult {
+    let SetStaleMultiplierParams { multiplier } = params;
+    fixed("stale_multiplier", &multiplier)
+        .and_then(|multiplier| {
+            RISK_STATE.with(|s| {
+                s.borrow_mut()
+                    .set_stale_multiplier(multiplier, msg_caller(), now_ns())
+            })
+        })
+        .into()
+}
+
+/// Points the indices at another Exchange Rate Canister, for a test or local deployment.
+#[update(guard = "caller_is_controller")]
+#[must_use]
+pub fn set_xrc_canister(params: SetXrcCanisterParams) -> RiskUnitResult {
+    let SetXrcCanisterParams { canister_id } = params;
+    RISK_STATE
+        .with(|s| {
+            s.borrow_mut()
+                .set_xrc_canister(canister_id, msg_caller(), now_ns())
+        })
+        .into()
+}
+
+/// The price index of an underlying: value, status, pending jump and last attempt.
+#[query]
+#[must_use]
+pub fn get_index(params: UnderlyingParams) -> IndexResult {
+    let UnderlyingParams { underlying: raw } = params;
+    canonical_underlying(&raw)
+        .and_then(|underlying| {
+            RISK_STATE.with(|s| {
+                let state = s.borrow();
+                let prices = state.price_state();
+                let index = prices
+                    .indices
+                    .get(&underlying)
+                    .ok_or_else(|| RiskError::UnknownUnderlying(underlying.clone()))?;
+                index_view(&underlying, index, now_ns()).map(Box::new)
+            })
+        })
+        .into()
+}
+
+/// Every price index.
+#[query]
+#[must_use]
+pub fn list_indices() -> IndicesResult {
+    let now = now_ns();
+    RISK_STATE
+        .with(|s| {
+            let state = s.borrow();
+            let prices = state.price_state();
+            prices
+                .indices
+                .iter()
+                .map(|(underlying, index)| index_view(underlying, index, now))
+                .collect::<Result<Vec<_>, RiskError>>()
+        })
+        .into()
+}
+
+/// The global parameters of the price indices.
+#[query]
+#[must_use]
+pub fn get_price_params() -> PriceParamsResult {
+    RISK_STATE
+        .with(|s| {
+            let state = s.borrow();
+            let prices = state.price_state();
+            Ok(PriceParamsView {
+                xrc_canister: prices.xrc_canister,
+                xrc_index_interval_ns: prices.xrc_index_interval_ns,
+                stale_multiplier: decimal(prices.stale_multiplier)?,
+            })
+        })
+        .into()
 }

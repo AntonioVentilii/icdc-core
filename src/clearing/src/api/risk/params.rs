@@ -10,7 +10,7 @@ pub struct SetUnderlyingRiskParamsParams {
     pub weekend_weight: DecimalValue,
     pub floor_ratio: DecimalValue,
     pub mpor_days: u32,
-    /// Collateral asset whose oracle price feeds the daily history, if any.
+    /// Collateral asset priced by this underlying's index, if any.
     pub oracle_asset_id: Option<AssetId>,
 }
 
@@ -137,4 +137,32 @@ pub struct GetHistoryUploadPointsParams {
     pub from_date: Option<u32>,
     /// Maximum number of points. Defaults to 1,000, capped at 5,000.
     pub limit: Option<u32>,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct SetIndexParamsParams {
+    pub underlying: String,
+    /// Symbol of the underlying at the Exchange Rate Canister, quoted against USD.
+    pub xrc_symbol: String,
+    /// Minimum number of exchanges that must have answered for a rate to be accepted.
+    pub min_sources: u32,
+    /// Largest move from the current index accepted without confirmation, as a fraction.
+    pub jump_limit: DecimalValue,
+    /// Age after which the index is stale.
+    pub stale_after_ns: u64,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct SetXrcIndexIntervalParams {
+    pub interval_ns: u64,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct SetStaleMultiplierParams {
+    pub multiplier: DecimalValue,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct SetXrcCanisterParams {
+    pub canister_id: Principal,
 }
