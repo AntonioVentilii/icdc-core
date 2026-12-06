@@ -70,7 +70,7 @@ Every contract on ICDC settles in cash in USD, so for us any currency forward is
 
 ### 5.1 Index
 
-The index `S` of each underlying is the robust median of several sources (section 9.5): outliers beyond `outlier_band` from the median are dropped, and a new index value may move at most `jump_limit` from the previous one per update. A move beyond the limit is accepted only once a second update confirms it.
+The index `S` of each underlying is the robust median of several sources (section 9.5; for crypto at launch, XRC computes that median itself): outliers beyond `outlier_band` from the median are dropped, and a new index value may move at most `jump_limit` from the previous one per update. A move beyond the limit is accepted only once a second update confirms it.
 
 ### 5.2 Mark
 
@@ -84,7 +84,7 @@ Unrealized gains on a position whose mark comes from a model (any option marked 
 
 ### 5.4 Staleness and deleveraging-only mode
 
-If the index of an underlying cannot be built (fewer than `pusher_quorum` sources agree, or the latest value is older than `stale_after`), the underlying enters **deleveraging-only mode**:
+If the index of an underlying cannot be built (fewer sources than its quorum agree, or the latest value is older than `stale_after`), the underlying enters **deleveraging-only mode**:
 
 1. new risk-increasing trades are rejected, except trades that take over a position being liquidated;
 2. IM for any remaining risk-increasing activity is multiplied by `stale_multiplier`; MM is **not** raised, so staleness by itself never pushes an account into liquidation;
@@ -329,14 +329,14 @@ The guiding constraint is cost: the design picks the cheapest option that stays 
 | HTTPS outcalls to a data API                                                       | Whatever the API provides                                                       | Depends on `max_response_bytes`: about 110M cycles for a 10 KB response, up to about 20B at the 2 MB default       | Every node calls the API, so free tiers run out 13 times faster; API keys sit in canister state |
 | Off-chain price pushers (the existing oracle mechanism with authorized principals) | Any source, at any frequency                                                    | One batched update call per push, around 10M to 15M cycles                                                         | Trust rests on the pushers, mitigated below                                                     |
 
-Decision:
+Decision, taken on 5 December 2026:
 
-1. **Live index from pushers, with a quorum.** Pushers read public sources (crypto from at least five exchanges; FX from intraday feeds for the G10 currencies and from the official daily fixings for the NDF currencies) and push all prices in one batched call. The canister builds the index with the robust median of section 5.1 and requires `pusher_quorum` agreeing sources. At launch the pushers are operated by the ICDC team, which is a stated trust limitation: independently operated pushers are added as they become available, and the set of pushers changes only through the timelock of section 12.
-2. **On-chain check for crypto: XRC.** The canister asks XRC for each crypto index every `xrc_check_interval` and once more immediately before executing any liquidation. A liquidation does not execute while the pushed index disagrees with XRC beyond `xrc_band`. This guards the moment a manipulated price would do damage.
-3. **On-chain check for FX: daily XRC where supported.** The daily XRC fiat rate is appended to the history and compared with the pushed index at the same fixing; a persistent gap flags the underlying for review. TWD, CLP and ARS have no XRC check.
+1. **Crypto at launch: the index is XRC, every 5 minutes, with no pusher.** The canister asks XRC for each crypto underlying and for the stablecoins every `xrc_index_interval`. XRC already takes a robust median across several exchanges, and reports how many answered, which plays the role of the source quorum of section 5.1. The jump limit and the staleness rules of section 5 apply to the XRC value as to any other. Nothing runs outside the Internet Computer: no server, no pusher key to protect, no operator to trust. Phase 5 asks XRC once more immediately before executing any liquidation.
+2. **FX when it is added: pushers, run as a Rust binary on a small always-on server.** XRC has fiat rates only once a day, so intraday FX needs pushers. The pusher is a single Rust binary (the language of the canisters, with `ic-agent` and the canister's own Candid types) that reads the sources once a minute and pushes all prices in one batched call; the canister builds the index with the robust median of section 5.1 and requires `pusher_quorum` agreeing sources. It runs on a small always-on virtual server. Considered and rejected: Cloudflare Workers (the owner prefers not to depend on Cloudflare), nibrun (its machines sleep after five idle minutes, which stops a loop that must run every minute) and Kyushu (an experimental request handler, not meant for production by its author, and it needs a server anyway). At launch the pushers are operated by the ICDC team, which is a stated trust limitation: independently operated pushers are added as they become available, and the set of pushers changes only through the timelock of section 12. Crypto may then also be pushed, with XRC turning into the check of the pushed index (agreement within `xrc_band`).
+3. **FX daily check against XRC, where supported.** The daily XRC fiat rate is compared with the index at the same fixing; a persistent gap flags the underlying for review. It is not appended to the history, which keeps one fixing per series. TWD, CLP and ARS have no XRC rate.
 4. **No HTTPS outcalls for live prices.**
 
-Indicative cycle budget for the 20 underlyings of section 9.1: one batched push per minute about 20B cycles per day, XRC crypto checks every 15 minutes about 0.1T cycles per day, XRC daily fiat sampling about 0.3B cycles per day: together roughly 45T cycles (about 45 XDR) per year, before the cost of the heartbeat itself, which is measured in phase 6. Data licensing of each free source is checked before use.
+Indicative cycle budget at launch: XRC charges 260M cycles per crypto request, so six requests (BTC, ETH, SOL, ICP, USDC, USDT) every 5 minutes cost about 0.45T cycles per day, roughly 165T cycles (about 165 XDR) per year. Once FX is added, one batched push per minute adds about 20B cycles per day and the daily XRC fiat comparison about 0.3B. The heartbeat itself is measured in phase 6. Data licensing of each free source is checked before use.
 
 ## 10. Lifecycle
 
@@ -453,21 +453,21 @@ Per underlying, all stored on chain and readable through a query endpoint. Crypt
 
 Global:
 
-| Parameter                             | Default                                      | Meaning                                                         |
-| ------------------------------------- | -------------------------------------------- | --------------------------------------------------------------- |
-| `heartbeat_interval`                  | 1 minute                                     | Re-margining and liquidation cadence                            |
-| `global_k`                            | 1.0, bounded to `[1, 3]`                     | Multiplier applied to every underlying                          |
-| `pusher_quorum`                       | 2 of 3                                       | Agreeing sources needed to build an index                       |
-| `xrc_check_interval`                  | 15 minutes                                   | XRC check of crypto indices, plus once before every liquidation |
-| `xrc_band`                            | 2%                                           | Maximum gap between pushed index and XRC before a liquidation   |
-| `liquidation_fee`                     | 0.5% of notional, capped at remaining equity | Paid to the default fund                                        |
-| `liquidation_slippage`                | 1%                                           | Book execution limit around the mark                            |
-| `liquidation_discount`                | 2%                                           | Discount at which the default fund takes a position over        |
-| `default_fund_fee_share`              | 20%                                          | Share of every fee paid to the default fund at or above target  |
-| `default_fund_fee_share_below_target` | 50%                                          | Share while the fund is below target                            |
-| `default_fund_target`                 | Cover 2                                      | Size target of the default fund plus protocol tranche           |
-| `protocol_tranche`                    | 10% of the target                            | Protocol money consumed before the default fund                 |
-| `timelock_duration`                   | 48 hours                                     | Delay of margin-lowering and other sensitive changes            |
+| Parameter                             | Default                                      | Meaning                                                        |
+| ------------------------------------- | -------------------------------------------- | -------------------------------------------------------------- |
+| `heartbeat_interval`                  | 1 minute                                     | Re-margining and liquidation cadence                           |
+| `global_k`                            | 1.0, bounded to `[1, 3]`                     | Multiplier applied to every underlying                         |
+| `xrc_index_interval`                  | 5 minutes                                    | Cadence of the XRC index for crypto and stablecoins            |
+| `pusher_quorum`                       | 2 of 3                                       | Agreeing sources needed to build a pushed index (FX)           |
+| `xrc_band`                            | 2%                                           | Maximum gap between a pushed crypto index and XRC              |
+| `liquidation_fee`                     | 0.5% of notional, capped at remaining equity | Paid to the default fund                                       |
+| `liquidation_slippage`                | 1%                                           | Book execution limit around the mark                           |
+| `liquidation_discount`                | 2%                                           | Discount at which the default fund takes a position over       |
+| `default_fund_fee_share`              | 20%                                          | Share of every fee paid to the default fund at or above target |
+| `default_fund_fee_share_below_target` | 50%                                          | Share while the fund is below target                           |
+| `default_fund_target`                 | Cover 2                                      | Size target of the default fund plus protocol tranche          |
+| `protocol_tranche`                    | 10% of the target                            | Protocol money consumed before the default fund                |
+| `timelock_duration`                   | 48 hours                                     | Delay of margin-lowering and other sensitive changes           |
 
 Defaults are starting points to be calibrated per underlying (section 14) and are subject to the bounds and timelocks of section 12.
 
@@ -486,7 +486,7 @@ Defaults are starting points to be calibrated per underlying (section 14) and ar
 Each phase is its own small, verifiable change. Margin is never reduced before the machinery to liquidate exists.
 
 1. **Governance and history.** Role separation, parameter bounds, the timelock, removal of the default-fund withdrawal path; price history storage, the timelocked backfill endpoint with provenance, daily sampling; EWMA, floor, pre-filled event calendar and manual multiplier.
-2. **Prices.** Robust index with pusher quorum, XRC checks, carry-adjusted marks, implied-volatility marks with model fallback, deleveraging-only mode; collateral moved onto the same pipeline.
+2. **Prices.** Crypto and stablecoin index from XRC every 5 minutes with jump limit and staleness, carry-adjusted marks, implied-volatility marks with model fallback, deleveraging-only mode; collateral moved onto the same pipeline. The FX pusher (section 9.5, decision 2) comes with the first FX underlying.
 3. **Options on the margin model.** The premium paid at trade time, and `Call` and `Put` settlement and margin rebuilt on this model, with tests that prove both sides of every position.
 4. **Stress library.** Fixed stressed periods and stress scenarios per underlying, for the default fund and the historical-simulation check (section 8).
 5. **Liquidation and default fund, on the current margin.** Heartbeat re-margining, IM and MM checks, incremental liquidation, default-fund takeover, waterfall with auto-deleveraging, open interest cap; settlement routed through the waterfall.
