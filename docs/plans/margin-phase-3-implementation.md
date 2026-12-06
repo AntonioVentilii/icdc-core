@@ -4,7 +4,7 @@ Marks: section 5.2 of [`docs/risk/margin-model.md`](../risk/margin-model.md). It
 
 **A note on the number.** This is the third implementation plan, so it is called phase 3. In section 15 of the design, marks are the rest of phase 2 ("carry-adjusted marks, implied-volatility marks with model fallback"); the design's own phase 3, options on the margin model, is not started here.
 
-**Status.** Approved on 6 December 2026, with every decision of section 1 and the reading of the basis average in section 10 as written here. Section 2 (the fixed-point maths) is built by PR D1, which carries this plan; sections 3 to 9 are built by PR D2.
+**Status.** Approved on 6 December 2026, with every decision of section 1 and the reading of the basis average in section 10 as written here. Section 2 (the fixed-point maths) is built by PR D1, which carries this plan; sections 3 to 9 are built by PR D2. The six choices D2 added while building them were approved by the maintainer on 6 December 2026, and each is marked where it stands: the first mark parameters of an underlying compared with the defaults (section 3.5), `get_marks { series }` and `SignedDecimalValue` (section 7), the ten-year bound of volatility time (section 3.4), a crossed book counting as liquid within twice the band (decision 7), and one `USD` constant (section 4).
 
 **What changes for users.** Nothing in D1: no state, no endpoint, no Candid. D2 adds public queries that publish a mark per series, and risk-administrator endpoints for the parameters behind them.
 
@@ -18,7 +18,7 @@ Marks: section 5.2 of [`docs/risk/margin-model.md`](../risk/margin-model.md). It
 4. **Money-market rates are one annual simple rate per currency**, in a map keyed by currency code (`USD`, `BTC`, `EUR`). Every series is quoted against USD today, so `r_quote` is the rate of `USD` and `r_base` the rate of the base. A crypto base has a rate too (its funding or staking yield), set explicitly, zero included. **A mark needs both rates set**: a missing rate is an error for that series, not a silent zero that would publish spot as if it were a forward.
 5. **Rates have no safe direction** (approved on 6 December 2026). A higher rate raises some marks and lowers others, so no change can be called a tightening. The first setting of a currency's rate applies at once (nothing depended on it); every later change waits behind the timelock, whatever its sign. The cost is a mark that lags a central-bank move by the timelock: 50 basis points over a three-month forward is about 0.12% of the price, inside `mark_band`. The alternative, a small step allowed at once, needs a limit on how often it can be taken and is left out until it is needed.
 6. **Time for carry is calendar time, time for options is volatility time.** `T` in the forward is `(expiry - now) / 365 days`. The option's time is the volatility time from now to expiry: each UTC day's weight (section 6.3 of the design) times the share of that day still ahead, plus the full extra weight of every calendar event between now and expiry. The ramp of `volatility_time` is not applied: it exists so margin does not jump when an event enters the MPOR, and an option's value has no such horizon.
-7. **A series is liquid when its book quotes both sides in size, close together** (approved on 6 December 2026). The quote on each side is the impact price: the price of the resting order at which the cumulative size from the best price reaches `impact_notional` (in USD, at the model forward). A single small order therefore cannot set the mark. A `Linear` series is liquid when both impact prices exist and are no further apart than twice `mark_band`: a book wider than the whole band says nothing the model does not. No new spread parameter is needed.
+7. **A series is liquid when its book quotes both sides in size, close together** (approved on 6 December 2026). The quote on each side is the impact price: the price of the resting order at which the cumulative size from the best price reaches `impact_notional` (in USD, at the model forward). A single small order therefore cannot set the mark. A `Linear` series is liquid when both impact prices exist and are no further apart than twice `mark_band`: a book wider than the whole band says nothing the model does not. A crossed book (the impact bid above the impact ask) is as wide as it is crossed, so it counts as liquid within the same distance (approved by the maintainer on 6 December 2026). No new spread parameter is needed.
 8. **`Linear`: two figures, as the design names two uses.**
    - `mark`: the mid of the two impact prices when the series is liquid, bounded within `mark_band` of the model forward `F`; `F` otherwise. Each mark says which (`Book` or `Model`).
    - `liquidation_mark`: `F x (1 + basis_average)`. The observed basis is `mid / F - 1`, bounded to `mark_band` before it is averaged. Once per index round the average moves towards it by `1 - exp(-dt / basis_time_constant)`, where `dt` is the time since it last moved; in a round where the series is not liquid it decays towards zero by the same factor, so a mark with no book returns to the model. It starts at zero, so the first quote cannot move it at once.
@@ -81,7 +81,7 @@ Decision 8. The average of the basis is updated in the index round (`risk/xrc.rs
 
 ### 3.4 `Call`, `Put`
 
-Decisions 9 to 11, on `risk/black76.rs`. The strike comes from `Series::strike`; a series without one answers with an error. The view carries the price, the volatility used (daily, per unit of volatility time), the volatility time to expiry, the forward, the discount and the source (`BookImplied` or `Model`). Volatility time is measured up to ten years ahead; an option expiring later answers with an arithmetic error instead of a loop over every day to its expiry.
+Decisions 9 to 11, on `risk/black76.rs`. The strike comes from `Series::strike`; a series without one answers with an error. The view carries the price, the volatility used (daily, per unit of volatility time), the volatility time to expiry, the forward, the discount and the source (`BookImplied` or `Model`). Volatility time is measured up to ten years ahead; an option expiring later answers with an arithmetic error instead of a loop over every day to its expiry (approved by the maintainer on 6 December 2026).
 
 ### 3.5 Governance
 
@@ -92,7 +92,7 @@ Decisions 9 to 11, on `risk/black76.rs`. The strike comes from `Series::strike`;
 | Narrow `mark_band` or `iv_band`, raise `impact_notional`, lengthen `basis_time_constant` | Immediate                                             |
 | Any loosening of the mark parameters                                                     | Timelocked (`ChangeMarkParams`, `from` and `to`)      |
 
-A pending change records the value it changes from and is rejected at execution if that value moved; an immediate tightening withdraws a pending change on the same key (phase 1's rules). Every change is audited. An underlying that never had mark parameters set is on the defaults of section 4, and the same rule holds against them: its first setting applies at once only if it loosens none of them.
+A pending change records the value it changes from and is rejected at execution if that value moved; an immediate tightening withdraws a pending change on the same key (phase 1's rules). Every change is audited. An underlying that never had mark parameters set is on the defaults of section 4, and the same rule holds against them: its first setting applies at once only if it loosens none of them (approved by the maintainer on 6 December 2026).
 
 ## 4. Parameters
 
@@ -113,7 +113,7 @@ Per underlying (`MarkParams`):
 
 `mark_band` and `iv_band` are the design's (section 13). `impact_notional` and `basis_time_constant` are new: the design says "liquid" and "exponential average" without a number (approved on 6 December 2026, with their defaults).
 
-Constants in `risk/params.rs`: the 365-day year of the carry, and `USD`, the quote of every index, which `index.rs` and `xrc.rs` each spelled out before. Constants of the maths (the switch at 2, the 60 levels, the tolerances, the cap of 100 iterations, the search bound of 8) live next to the function that owns them, in D1.
+Constants in `risk/params.rs`: the 365-day year of the carry, and `USD`, the quote of every index, which `index.rs` and `xrc.rs` each spelled out before (approved by the maintainer on 6 December 2026). Constants of the maths (the switch at 2, the 60 levels, the tolerances, the cap of 100 iterations, the search bound of 8) live next to the function that owns them, in D1.
 
 ## 5. Pull requests
 
@@ -161,12 +161,12 @@ Updates:
 
 Queries, public:
 
-- `get_marks { series }`, at most 100 ids (the field is not `series_ids`, because a record of that one field already exists under two other names and Candid, which names types by their shape, would have renamed those): one entry per id, in order, each either a mark or the reason there is none (unknown series, payoff without a mark, no index, a rate not set, provisional volatility, an arithmetic error). One series failing does not fail the others, and no failure is replaced by a figure. A single series is a list of one, so there is no second endpoint for it.
+- `get_marks { series }`, at most 100 ids (the field is not `series_ids`, because a record of that one field already exists under two other names and Candid, which names types by their shape, would have renamed those;approved by the maintainer on 6 December 2026): one entry per id, in order, each either a mark or the reason there is none (unknown series, payoff without a mark, no index, a rate not set, provisional volatility, an arithmetic error). One series failing does not fail the others, and no failure is replaced by a figure. A single series is a list of one, so there is no second endpoint for it.
 - `get_mark_params`: the rate of every currency that has one, and the mark parameters in force for every underlying (its own, or the defaults).
 
 A mark entry: the series, the time, the index value and whether it is stale, the forward, `mark` and its source; for `Linear` the `liquidation_mark` and the basis average; for options the fields of section 3.4. Both impact prices are returned when they exist, so a reader can see why a book was or was not used.
 
-A rate and the basis average can be negative, and `DecimalValue` cannot: they travel as `SignedDecimalValue` (`value`, an integer with its sign, and `decimals`), a new type of the risk API. The argument of `set_money_market_rate` and an entry of the rates `get_mark_params` lists are one type, `MoneyMarketRate`, for the same reason `get_marks` avoids `series_ids`.
+A rate and the basis average can be negative, and `DecimalValue` cannot: they travel as `SignedDecimalValue` (`value`, an integer with its sign, and `decimals`), a new type of the risk API (approved by the maintainer on 6 December 2026). The argument of `set_money_market_rate` and an entry of the rates `get_mark_params` lists are one type, `MoneyMarketRate`, for the same reason `get_marks` avoids `series_ids`.
 
 The new variants of `PendingActionKindView` change a type that existing queries return, so D2 carries the breaking-change marker.
 
@@ -200,7 +200,7 @@ D2, integration (PocketIC, `xrc_mock`): rates and parameters set through the tim
 - **"Liquid" is defined by impact prices and the band** (decision 7), with one new parameter, `impact_notional`; the average of the basis has another, `basis_time_constant`.
 - **A discount factor on options** (decision 11).
 - **Rates change only through the timelock after their first setting**, in both directions (decision 5).
-- **The first mark parameters of an underlying are immediate only when they loosen none of the defaults** (section 3.5). The approved plan made any first setting immediate; since the defaults are in force until then, that would have let one loosening per underlying skip the timelock.
+- **The first mark parameters of an underlying are immediate only when they loosen none of the defaults** (section 3.5). The approved plan made any first setting immediate; since the defaults are in force until then, that would have let one loosening per underlying skip the timelock. The maintainer approved this rule on 6 December 2026.
 - **No option mark while the volatility is provisional** (decision 9), and no mark at all without both rates (decision 4).
 - **Marks are published, not consumed**, and section 5.3 waits for the phase that consumes them (decision 12).
 - **The option's forward is the model forward**, also when a `Linear` series of the same expiry has a liquid book: one input fewer that a book can move.
