@@ -69,11 +69,20 @@ jobs:
             target
           key: ${{ steps.cache-unit.outputs.cache-primary-key }}
 
+  # The suite is split into parallel slices to cut the wait, not the runner
+  # minutes: each slice pays Prepare and Build again. The slice count is the
+  # length of the `shard` list; `scripts/test.integration.sh` deals the tests
+  # out by name, so a new test lands in a slice without touching this file.
   integration:
-    name: Integration Tests
+    name: Integration Tests (${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-24.04
+    strategy:
+      # Let every slice finish, so one push shows all the failing tests.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     concurrency:
-      group: tests-integration-${{ github.ref }}
+      group: tests-integration-${{ matrix.shard }}-${{ github.ref }}
       # A newer push to the same branch makes this run worthless, so stop it
       # and free the runner. `main` runs to completion: it saves the caches.
       cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
@@ -117,10 +126,13 @@ jobs:
 
       - name: Run tests
         if: steps.changes.outputs.rust == 'true'
-        run: npm run test:integration
+        env:
+          SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+        run: npm run test:integration -- --shard "$SHARD"
 
+      # Every slice builds the same `target/`, so one of them saves it.
       - name: Save cargo cache
-        if: github.ref == 'refs/heads/main' && steps.changes.outputs.rust == 'true' && steps.cache-integration.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/main' && matrix.shard == 1 && steps.changes.outputs.rust == 'true' && steps.cache-integration.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
