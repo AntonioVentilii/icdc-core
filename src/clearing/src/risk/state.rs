@@ -874,9 +874,11 @@ impl RiskState {
 
     /// Appends today's point for every underlying whose oracle asset has a price updated within
     /// [`SAMPLE_MAX_AGE_NS`]. `price_of` returns the asset's USD price and its last update time.
-    /// Returns the number of points appended. Not called in phase 1 (see `risk::sampler`).
+    /// Returns the number of points appended, each of which is audited under `caller`, the
+    /// principal the sampler runs as. Not called in phase 1 (see `risk::sampler`).
     pub fn sample_daily(
         &mut self,
+        caller: Principal,
         now_ns: u64,
         price_of: &dyn Fn(&AssetId) -> Option<OraclePrice>,
     ) -> usize {
@@ -898,8 +900,13 @@ impl RiskState {
             if !fresh || price <= Fixed::ZERO {
                 continue;
             }
-            let history = self.histories.entry(underlying).or_default();
+            let history = self.histories.entry(underlying.clone()).or_default();
             if history.append_if_new(PricePoint { date: today, price }) {
+                self.audit(
+                    caller,
+                    now_ns,
+                    format!("sampled {underlying} on day {today} at {price}"),
+                );
                 appended += 1;
             }
         }
@@ -907,6 +914,20 @@ impl RiskState {
     }
 
     // ----- Readings -----
+
+    /// The active daily price history of a configured underlying from `from_date` on, oldest
+    /// first. Empty when the underlying has no history yet.
+    pub fn price_history(
+        &self,
+        raw_underlying: &str,
+        from_date: u32,
+    ) -> Result<&[PricePoint], RiskError> {
+        let underlying = self.known_underlying(raw_underlying)?;
+        Ok(self
+            .histories
+            .get(&underlying)
+            .map_or(&[][..], |h| h.range(from_date, u32::MAX)))
+    }
 
     pub fn volatility(
         &self,
@@ -972,6 +993,10 @@ mod tests {
 
     fn admin() -> Principal {
         Principal::from_slice(&[1])
+    }
+
+    fn sampler() -> Principal {
+        Principal::from_slice(&[9])
     }
 
     fn not_controller(_: &Principal) -> bool {
@@ -1521,8 +1546,19 @@ mod tests {
         let price = DecimalValue::new(10_500_000, 2);
 
         let fresh = |a: &AssetId| (a == &asset).then(|| (price.clone(), Some(NOW - 1)));
-        assert_eq!(state.sample_daily(NOW, &fresh), 1);
-        assert_eq!(state.sample_daily(NOW + 1, &fresh), 0, "one point per day");
+        assert_eq!(state.sample_daily(sampler(), NOW, &fresh), 1);
+        let entry = state.audit.last().unwrap();
+        assert_eq!((entry.caller, entry.time_ns), (sampler(), NOW));
+        assert_eq!(
+            entry.description,
+            "sampled BTC on day 20766 at 105000.000000000000"
+        );
+        let audited = state.audit.len();
+        assert_eq!(
+            state.sample_daily(sampler(), NOW + 1, &fresh),
+            0,
+            "one point per day"
+        );
         assert_eq!(
             state.histories["BTC"].points,
             vec![PricePoint {
@@ -1533,18 +1569,51 @@ mod tests {
 
         let stale = |_: &AssetId| Some((price.clone(), Some(NOW - SAMPLE_MAX_AGE_NS - 1)));
         assert_eq!(
-            state.sample_daily(NOW + NS_PER_DAY, &stale),
+            state.sample_daily(sampler(), NOW + NS_PER_DAY, &stale),
             0,
             "stale prices are skipped"
         );
         let unknown_age = |_: &AssetId| Some((price.clone(), None));
-        assert_eq!(state.sample_daily(NOW + NS_PER_DAY, &unknown_age), 0);
+        assert_eq!(
+            state.sample_daily(sampler(), NOW + NS_PER_DAY, &unknown_age),
+            0
+        );
         let future = |_: &AssetId| Some((price.clone(), Some(NOW + NS_PER_DAY + 1)));
         assert_eq!(
-            state.sample_daily(NOW + NS_PER_DAY, &future),
+            state.sample_daily(sampler(), NOW + NS_PER_DAY, &future),
             0,
             "prices stamped in the future are skipped"
         );
+        assert_eq!(
+            state.audit.len(),
+            audited,
+            "a run that appends nothing audits nothing"
+        );
+    }
+
+    #[test]
+    fn price_history_rejects_an_unknown_underlying() {
+        let mut state = RiskState::default();
+        assert_eq!(
+            state.price_history("BTC", 0),
+            Err(RiskError::UnknownUnderlying("BTC".to_owned()))
+        );
+
+        let asset = AssetId::from("ckBTC".to_owned());
+        state
+            .set_underlying_params("BTC", input(Some(asset)), admin(), NOW)
+            .unwrap();
+        assert_eq!(
+            state.price_history("BTC", 0),
+            Ok(&[][..]),
+            "configured, no history yet"
+        );
+
+        let price = DecimalValue::new(10_500_000, 2);
+        let fresh = |_: &AssetId| Some((price.clone(), Some(NOW - 1)));
+        assert_eq!(state.sample_daily(sampler(), NOW, &fresh), 1);
+        assert_eq!(state.price_history("btc", 20_766).unwrap().len(), 1);
+        assert!(state.price_history("BTC", 20_767).unwrap().is_empty());
     }
 
     fn event(time_ns: u64, weight: i64, label: &str) -> NewEvent {
