@@ -40,5 +40,13 @@ if [[ ${#slice[@]} -eq 0 ]]; then
   exit 1
 fi
 
+# A slice that silently selected fewer tests would pass while skipping them, so
+# check that the filters select exactly the slice before running it.
+selected=$(cargo test --test it -- --list --format terse --exact "${slice[@]}" | grep -c ': test$' || true)
+if [[ $selected -ne ${#slice[@]} ]]; then
+  echo "Shard $shard/$shards selects $selected tests instead of ${#slice[@]}." >&2
+  exit 1
+fi
+
 echo "Shard $shard/$shards: ${#slice[@]} of $index tests."
 cargo test --test it -- --exact "${slice[@]}"
