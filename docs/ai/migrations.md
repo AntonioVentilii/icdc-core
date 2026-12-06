@@ -75,6 +75,24 @@ The compulsory `Series::resolution` field was added with:
 These are one-shot and slated for deletion once all canisters are past the
 introducing release.
 
+## A one-shot change of saved data: options on the margin model
+
+Not every migration changes a type. When options moved to the margin model, the
+positions and orders saved by the earlier rule had to be closed once, with every
+type keeping its shape. The pattern:
+
+- A marker saved with the state, as a new `opt` field
+  (`StableState::options_on_margin_model`): absent in a blob written before,
+  `Some(true)` in every blob `save_state` writes from then on.
+- A pure function of the decoded state in `migrations/`
+  (`clearing::migrations::options::move_options_to_margin_model`), called by
+  `restore_state` on every restore: it does its work when the marker is absent
+  and returns the state unchanged when it is there, so it runs once (rule 15 of
+  the standard).
+- Tests: the transform on a state written by the earlier rule, a second run that
+  changes nothing, a state with the marker left alone, and a blob without the
+  field that decodes with `None`.
+
 ## Checklist for a schema change
 
 - [ ] Is the new field `opt`? If yes, no migration needed: just add it.

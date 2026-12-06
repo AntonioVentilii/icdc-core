@@ -1798,6 +1798,14 @@ type TradeError = variant {
 	SelfTradingNotAllowed;
 	// The specified order was not found.
 	OrderNotFound : text;
+	// The trade or order would open or grow a short `Call` or `Put` position. A seller of
+	// options is margined by liquidation and risk-based initial margin
+	// (`docs/risk/margin-model.md`, phases 5 and 6), which are not active yet: until they are,
+	// a short option position can only be reduced or closed.
+	ShortOptionRequiresMarginEngine : record {
+		// The option series.
+		series_id : text
+	};
 	// A `Linear` (forward/NDF/future) order price exceeds the series
 	// settlement cap. The agreed forward rate must stay within `[0, cap]` so
 	// the short leg is fully collateralized under the bounded-linear model.

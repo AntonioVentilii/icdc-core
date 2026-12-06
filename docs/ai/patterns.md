@@ -40,6 +40,10 @@ The risk engine (`src/clearing/src/risk/`, endpoints in `src/clearing/src/api/ri
 - **Bounds are constants next to the parameter** (`src/clearing/src/risk/params.rs`, `Bounds`); no endpoint accepts a value outside them.
 - **Money-adjacent maths uses `Fixed`** (`src/clearing/src/risk/fixed.rs`), never floating point, so a figure can be reproduced exactly. A query that converts a `Fixed` that can fail returns a `Result`; never substitute a default that looks like a real figure. A function that approximates (`Fixed::exp`, `norm_cdf` in `risk/normal.rs`, `Black76` in `risk/black76.rs`) says in its doc comment how it computes and how far it can be off, keeps its constants (series length, tolerance, iteration cap) next to it, bounds every loop, and is tested against reference values computed independently, with the tolerance it documents.
 
+## Something an action needs is not built yet
+
+Build to the final design, with no stopgap. When an action depends on something that does not exist yet, refuse it with its own error variant that names what it needs, and put the condition in one function that the later work switches on. A short option is the example: it is margined by liquidation and risk-based initial margin, which are later phases, so `check_short_option` (`src/clearing/src/trade/rules.rs`) refuses a short that grows with `TradeError::ShortOptionRequiresMarginEngine`, and every call site passes `margin_engine_active()` (`src/clearing/src/risk/mod.rs`), the one place that says whether the engine runs. Never write the `false` at the call sites, and never invent an interim rule (a cap, a full-collateral reserve) to let the action through. The pure check takes the condition as an argument, so both answers are tested today.
+
 ## Errors
 
 - Errors are typed enums with a doc comment per variant. Cross-cutting cases are `CommonError` (`src/clearing/src/types/errors.rs:6`); a domain error wraps it as a variant (`TradeError::Common`, `src/clearing/src/api/trade/errors.rs:14`) rather than repeating `Unauthorized` or `MathOverflow`.

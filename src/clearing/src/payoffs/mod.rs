@@ -180,21 +180,25 @@ pub fn get_unit_payoff(
     }
 }
 
-/// Calculates the actual payout at settlement for a given position.
-///
-/// This function returns the total amount of collateral (in USD base units)
-/// to be credited to the user's account at the end of the series.
+/// Calculates the value of a position at settlement, in USD base units: what the account receives
+/// when it is positive, what it pays when it is negative.
 ///
 /// For Binary/Categorical products (Full Collateral model):
 /// - Long: Payout = Qty * `UnitPayoff` (where `UnitPayoff` is 0 or 1)
 /// - Short: Payout = Qty * (1.0 - `UnitPayoff`)
 ///
-/// Total System Payout (Long + Short) always equals 1 unit of collateral.
+/// Total System Payout (Long + Short) always equals 1 unit of collateral. `Linear` splits its cap
+/// the same way. These three are never negative: the loss of a leg is the part of its reserved
+/// margin that does not come back.
+///
+/// For `Call` and `Put` the long receives `Qty * UnitPayoff` and the short pays the same amount,
+/// so the two legs of a contract sum to zero. An option reserves nothing per position
+/// ([`get_required_margin`]), so the value is the whole cashflow.
 pub fn get_settlement_value(
     series: &Series,
     position: &Position,
     settlement: &SettlementInput,
-) -> Result<u128, PayoffError> {
+) -> Result<i128, PayoffError> {
     // A Social series moves no cash on either leg. `get_unit_payoff` already
     // returns zero for it, but the short's payout below is `1 - unit`, which
     // would turn that zero into a full unit for every short contract.
@@ -209,17 +213,17 @@ pub fn get_settlement_value(
 
     let unit_payoff = get_unit_payoff(series, &position.outcome_id, settlement)?;
 
-    match series.payoff_type {
+    let payout = match series.payoff_type {
         PayoffType::Binary | PayoffType::Categorical => {
             // Full Collateral Payoff Relationship:
             // Long + Short = 1.0 unit.
             // This zero-sum relationship is the bedrock of system solvency.
             if qty >= 0 {
-                Ok(abs_qty * unit_payoff)
+                abs_qty * unit_payoff
             } else {
                 // Short on losing outcome: receives their 1 unit collateral back (1 - 0 = 1).
                 // Short on winning outcome: pays out their 1 unit (1 - 1 = 0).
-                Ok(abs_qty * max_payoff.saturating_sub(unit_payoff))
+                abs_qty * max_payoff.saturating_sub(unit_payoff)
             }
         }
         PayoffType::Linear => {
@@ -242,22 +246,71 @@ pub fn get_settlement_value(
             );
 
             if qty >= 0 {
-                Ok(abs_qty * unit_payoff)
+                abs_qty * unit_payoff
             } else {
-                Ok(abs_qty * cap_scaled.saturating_sub(unit_payoff))
+                abs_qty * cap_scaled.saturating_sub(unit_payoff)
             }
         }
-        _ => {
-            // Scalar products (Call/Put) usually only have positive unit payoffs for Longs
-            // and 0 for Shorts in this model.
-            Ok(abs_qty * unit_payoff)
+        PayoffType::Call | PayoffType::Put => {
+            let amount = abs_qty
+                .checked_mul(unit_payoff)
+                .and_then(|amount| i128::try_from(amount).ok())
+                .ok_or_else(|| PayoffError::MathError("option settlement value".to_owned()))?;
+            return Ok(if qty >= 0 { amount } else { -amount });
         }
+    };
+
+    i128::try_from(payout).map_err(|_| PayoffError::MathError("settlement value".to_owned()))
+}
+
+/// The premium of a trade of `qty` contracts at `price`, in USD base units: what the buyer of a
+/// `Call` or a `Put` pays the seller when the trade executes (`docs/risk/margin-model.md`,
+/// section 10.2). Zero for every other payoff, and for a Social series, which moves no cash.
+///
+/// The price is rounded up to `USD_DECIMALS`, and this one figure is what the buyer pays, what
+/// the seller receives and what a resting buy order reserves ([`get_order_reserve`]).
+pub fn get_trade_premium(series: &Series, price: &Price, qty: i128) -> Result<u128, PayoffError> {
+    if series.balance_domain == BalanceDomain::Social
+        || !matches!(series.payoff_type, PayoffType::Call | PayoffType::Put)
+    {
+        return Ok(0);
     }
+
+    let price_usd = scale_price(
+        price.value(),
+        u32::from(USD_DECIMALS),
+        u32::from(price.decimals()),
+        RoundingMode::Ceil,
+    );
+
+    qty.unsigned_abs()
+        .checked_mul(price_usd)
+        .filter(|premium| i128::try_from(*premium).is_ok())
+        .ok_or_else(|| PayoffError::MathError("option premium".to_owned()))
+}
+
+/// What a resting order of `qty` contracts at `price` blocks until it fills or is cancelled
+/// (`qty` positive for a buy, negative for a sell): the margin of the position it would open
+/// ([`get_required_margin`]), plus, for a buy, the premium it will pay ([`get_trade_premium`]).
+pub fn get_order_reserve(
+    series: &Series,
+    price: &Price,
+    qty: i128,
+    outcome_id: &Option<OutcomeId>,
+) -> Result<u128, PayoffError> {
+    let margin = get_required_margin(series, price, qty, outcome_id)?;
+    if qty <= 0 {
+        return Ok(margin);
+    }
+    margin
+        .checked_add(get_trade_premium(series, price, qty)?)
+        .ok_or_else(|| PayoffError::MathError("order reserve".to_owned()))
 }
 
 /// Calculates the required collateral (margin) to hold a position.
 ///
-/// This represents the maximum potential loss for a position given the trade price.
+/// This represents the maximum potential loss for a position given the trade price. `Call` and
+/// `Put` positions reserve nothing here.
 ///
 /// For Binary/Categorical products (Full Collateral model):
 /// - Long: Margin = Qty * Price
@@ -299,46 +352,11 @@ pub fn get_required_margin(
             }
         }
 
-        PayoffType::Call => {
-            let source_precision = u32::from(price.decimals());
-            let price_value = price.value();
-            let scaled_price = scale_price(
-                price_value,
-                asset_decimals,
-                source_precision,
-                RoundingMode::Ceil,
-            );
-            // Long Call has 0 maintenance if paid upfront, but here we track entry price as
-            // requirement.
-            Ok(abs_qty * scaled_price)
-        }
-
-        PayoffType::Put => {
-            let source_precision = u32::from(price.decimals());
-            let price_value = price.value();
-            let scaled_price = scale_price(
-                price_value,
-                asset_decimals,
-                source_precision,
-                RoundingMode::Ceil,
-            );
-
-            if qty < 0 {
-                if let Some(strike) = &series.strike {
-                    let scaled_strike = scale_price(
-                        strike.value(),
-                        asset_decimals,
-                        u32::from(strike.decimals()),
-                        RoundingMode::Ceil,
-                    );
-                    Ok(abs_qty * scaled_strike)
-                } else {
-                    Err(PayoffError::MissingStrike)
-                }
-            } else {
-                Ok(abs_qty * scaled_price)
-            }
-        }
+        // An option reserves nothing per position. The long is paid for in full when it trades
+        // (`get_trade_premium`), so it can owe nothing more. The short is margined on the whole
+        // account by the risk engine (`docs/risk/margin-model.md`, section 10.1), and no short
+        // can grow until that engine runs (`check_short_option`).
+        PayoffType::Call | PayoffType::Put => Ok(0),
 
         PayoffType::Categorical => {
             let unit_payoff = 10_u128.pow(asset_decimals);
@@ -406,7 +424,10 @@ mod tests {
     };
 
     use crate::{
-        payoffs::{get_required_margin, get_settlement_value, get_unit_payoff, PayoffError},
+        payoffs::{
+            get_order_reserve, get_required_margin, get_settlement_value, get_trade_premium,
+            get_unit_payoff, PayoffError,
+        },
         types::margin::Position,
     };
 
@@ -563,6 +584,175 @@ mod tests {
         );
     }
 
+    fn option_position(series: &Series, net_qty: i128) -> Position {
+        Position {
+            user: Principal::anonymous().into(),
+            series_id: series.series_id.clone(),
+            outcome_id: None,
+            net_qty,
+            reserved_margin_usd: 0,
+        }
+    }
+
+    /// Both sides of every option position at settlement: long and short, call and put, in, at
+    /// and out of the money. The long receives the payoff, the short pays it, and the two legs
+    /// of a contract sum to zero.
+    #[test]
+    fn option_settlement_pays_the_long_what_the_short_pays() {
+        // Struck at $100.00.
+        let strike = Price::new(100_0000_0000, 8);
+        // (fixing in dollars, payoff of one call, payoff of one put), in USD base units.
+        let fixings: [(u128, i128, i128); 5] = [
+            (150, 500_000, 0),
+            (101, 10_000, 0),
+            (100, 0, 0),
+            (99, 0, 10_000),
+            (40, 0, 600_000),
+        ];
+        for (kind, pick) in [(PayoffType::Call, 0_usize), (PayoffType::Put, 1)] {
+            let series = mock_series(kind, Some(strike.clone()), 8, PayoutUnit::usd());
+            for (fixing, call_payoff, put_payoff) in fixings {
+                let payoff = [call_payoff, put_payoff][pick];
+                let settlement = SettlementInput::Price(Price::new(fixing * 1_0000_0000, 8));
+                for qty in [1_i128, 7, 1_000] {
+                    let long =
+                        get_settlement_value(&series, &option_position(&series, qty), &settlement)
+                            .unwrap();
+                    let short =
+                        get_settlement_value(&series, &option_position(&series, -qty), &settlement)
+                            .unwrap();
+                    assert_eq!(long, qty * payoff, "long, fixing {fixing}");
+                    assert_eq!(short, -qty * payoff, "short, fixing {fixing}");
+                    assert_eq!(long + short, 0);
+                }
+            }
+            let flat = get_settlement_value(
+                &series,
+                &option_position(&series, 0),
+                &SettlementInput::Price(Price::new(150_0000_0000, 8)),
+            )
+            .unwrap();
+            assert_eq!(flat, 0);
+        }
+    }
+
+    /// A fixing finer than `USD_DECIMALS` rounds the payoff down once, for both legs alike.
+    #[test]
+    fn option_settlement_rounds_both_legs_alike() {
+        let series = mock_series(
+            PayoffType::Call,
+            Some(Price::new(100_0000_0000, 8)),
+            8,
+            PayoutUnit::usd(),
+        );
+        // $100.00019999 -> a payoff of 0.00019999, floored to 0.0001.
+        let settlement = SettlementInput::Price(Price::new(100_0001_9999, 8));
+        let long =
+            get_settlement_value(&series, &option_position(&series, 3), &settlement).unwrap();
+        let short =
+            get_settlement_value(&series, &option_position(&series, -3), &settlement).unwrap();
+        assert_eq!(long, 3);
+        assert_eq!(short, -3);
+    }
+
+    #[test]
+    fn option_settlement_of_a_social_series_moves_nothing() {
+        let mut series = mock_series(
+            PayoffType::Put,
+            Some(Price::new(100_0000_0000, 8)),
+            8,
+            PayoutUnit::usd(),
+        );
+        series.balance_domain = BalanceDomain::Social;
+        let settlement = SettlementInput::Price(Price::new(40_0000_0000, 8));
+        for qty in [5, -5] {
+            assert_eq!(
+                get_settlement_value(&series, &option_position(&series, qty), &settlement).unwrap(),
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn premium_is_the_price_rounded_up_times_the_quantity() {
+        let strike = Some(Price::new(100_0000_0000, 8));
+        for kind in [PayoffType::Call, PayoffType::Put] {
+            let series = mock_series(kind, strike.clone(), 8, PayoutUnit::usd());
+            // $5.25 a contract.
+            let price = Price::new(5_2500_0000, 8);
+            assert_eq!(get_trade_premium(&series, &price, 4).unwrap(), 210_000);
+            // The sign of the quantity does not matter: it is one figure for both parties.
+            assert_eq!(get_trade_premium(&series, &price, -4).unwrap(), 210_000);
+            assert_eq!(get_trade_premium(&series, &price, 0).unwrap(), 0);
+            // $0.00010001 rounds up to 0.0002.
+            let fine = Price::new(1_0001, 8);
+            assert_eq!(get_trade_premium(&series, &fine, 10).unwrap(), 20);
+            // A price with fewer decimals than USD.
+            assert_eq!(
+                get_trade_premium(&series, &Price::new(7, 0), 2).unwrap(),
+                140_000
+            );
+        }
+    }
+
+    #[test]
+    fn premium_is_zero_where_no_premium_is_paid() {
+        let price = Price::new(60_000_000, 8);
+        for kind in [
+            PayoffType::Binary,
+            PayoffType::Categorical,
+            PayoffType::Linear,
+        ] {
+            let series = mock_series(kind, None, 8, PayoutUnit::usd());
+            assert_eq!(get_trade_premium(&series, &price, 10).unwrap(), 0);
+        }
+        let mut social = mock_series(
+            PayoffType::Call,
+            Some(Price::new(100_000_000, 8)),
+            8,
+            PayoutUnit::usd(),
+        );
+        social.balance_domain = BalanceDomain::Social;
+        assert_eq!(get_trade_premium(&social, &price, 10).unwrap(), 0);
+    }
+
+    #[test]
+    fn premium_overflow_is_an_error() {
+        let series = mock_series(
+            PayoffType::Call,
+            Some(Price::new(100_000_000, 8)),
+            8,
+            PayoutUnit::usd(),
+        );
+        let price = Price::new(u128::MAX / 2, 8);
+        assert!(matches!(
+            get_trade_premium(&series, &price, i128::MAX),
+            Err(PayoffError::MathError(_))
+        ));
+    }
+
+    /// A resting buy order of an option blocks the premium it will pay; a resting sell blocks
+    /// nothing. The other payoffs block their margin, as before.
+    #[test]
+    fn order_reserve_is_the_margin_plus_the_premium_of_a_buy() {
+        let price = Price::new(60_000_000, 8); // 0.60
+        for kind in [PayoffType::Call, PayoffType::Put] {
+            let series = mock_series(kind, Some(Price::new(100_000_000, 8)), 8, PayoutUnit::usd());
+            assert_eq!(
+                get_order_reserve(&series, &price, 10, &None).unwrap(),
+                60_000
+            );
+            assert_eq!(get_order_reserve(&series, &price, -10, &None).unwrap(), 0);
+        }
+        let binary = mock_series(PayoffType::Binary, None, 8, PayoutUnit::usd());
+        for qty in [10, -10] {
+            assert_eq!(
+                get_order_reserve(&binary, &price, qty, &None).unwrap(),
+                get_required_margin(&binary, &price, qty, &None).unwrap()
+            );
+        }
+    }
+
     #[test]
     fn margin_logic() {
         let price = Price::new(60_000_000, 8); // 0.60 (8 decimals)
@@ -578,37 +768,16 @@ mod tests {
             4_000
         );
 
-        // Call Margin
-        let call_series = mock_series(
-            PayoffType::Call,
-            Some(Price::new(50_000_000, 8)),
-            8,
-            PayoutUnit::usd(),
-        );
-        // Long Call: premium (0.60)
-        assert_eq!(
-            get_required_margin(&call_series, &price, 10, &None).unwrap(),
-            60_000
-        );
-        // Short Call: premium (0.60)
-        assert_eq!(
-            get_required_margin(&call_series, &price, -10, &None).unwrap(),
-            60_000
-        );
-
-        // Put Margin
+        // An option reserves nothing per position, long or short, at any price.
         let strike = Price::new(100_000_000, 8); // $1.00
-        let put_series = mock_series(PayoffType::Put, Some(strike), 8, PayoutUnit::usd());
-        // Long Put: premium (0.60)
-        assert_eq!(
-            get_required_margin(&put_series, &price, 10, &None).unwrap(),
-            60_000
-        );
-        // Short Put: strike price ($1.00)
-        assert_eq!(
-            get_required_margin(&put_series, &price, -10, &None).unwrap(),
-            100_000
-        );
+        for payoff_type in [PayoffType::Call, PayoffType::Put] {
+            let series = mock_series(payoff_type, Some(strike.clone()), 8, PayoutUnit::usd());
+            for qty in [10, -10, 0] {
+                for price in [&price, &strike, &Price::new(1, 8)] {
+                    assert_eq!(get_required_margin(&series, price, qty, &None).unwrap(), 0);
+                }
+            }
+        }
     }
 
     #[test]
@@ -777,8 +946,8 @@ mod tests {
         assert_eq!(res_short, 1_200_000); // 10 * ($20 - $8)
 
         // Signed PnL = gross payout - reserved margin (settlement-layer identity).
-        let pnl_long = payout_long.cast_signed() - res_long.cast_signed();
-        let pnl_short = payout_short.cast_signed() - res_short.cast_signed();
+        let pnl_long = payout_long - res_long.cast_signed();
+        let pnl_short = payout_short - res_short.cast_signed();
         assert_eq!(pnl_long, 400_000); // +$40 = 10 * ($12 - $8)
         assert_eq!(pnl_short, -400_000); // -$40
         assert_eq!(
@@ -829,15 +998,11 @@ mod tests {
         let long = linear_pos(&series, 1);
         let short = linear_pos(&series, -1);
 
-        let pnl_long = get_settlement_value(&series, &long, &settle)
-            .unwrap()
-            .cast_signed()
+        let pnl_long = get_settlement_value(&series, &long, &settle).unwrap()
             - get_required_margin(&series, &entry, 1, &None)
                 .unwrap()
                 .cast_signed();
-        let pnl_short = get_settlement_value(&series, &short, &settle)
-            .unwrap()
-            .cast_signed()
+        let pnl_short = get_settlement_value(&series, &short, &settle).unwrap()
             - get_required_margin(&series, &entry, -1, &None)
                 .unwrap()
                 .cast_signed();
