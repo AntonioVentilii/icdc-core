@@ -40,11 +40,17 @@ runs:
       if: inputs.lint-tools == 'true'
       shell: bash
       run: scripts/setup cargo-sort
+      env:
+        # cargo-binstall queries the GitHub API; unauthenticated it is rate limited per runner IP.
+        GITHUB_TOKEN: ${{ github.token }}
 
     - name: Install zizmor
       if: inputs.lint-tools == 'true'
       shell: bash
       run: scripts/setup zizmor
+      env:
+        # cargo-binstall queries the GitHub API; unauthenticated it is rate limited per runner IP.
+        GITHUB_TOKEN: ${{ github.token }}
 
     - name: Install yq
       if: inputs.lint-tools == 'true'

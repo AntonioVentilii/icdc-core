@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.1.11](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.10...v0.1.11) (2026-12-03)
+
+
+### Bug Fixes
+
+* **ci:** stop cargo-binstall hanging in Prepare on GitHub API rate limits ([#191](https://github.com/AntonioVentilii/icdc-core/issues/191)) ([ce81efa](https://github.com/AntonioVentilii/icdc-core/commit/ce81efa56e8cee21d5c1a9bf1e0a97c0a9bbf219))
+
+
+### Miscellaneous Chores
+
+* **npm-deps-dev:** bump prettier from 3.9.6 to 3.9.10 ([#175](https://github.com/AntonioVentilii/icdc-core/issues/175)) ([5f30cfd](https://github.com/AntonioVentilii/icdc-core/commit/5f30cfdd97e289560e572ad5c440f1f995bb3763))
+
+## [0.1.10](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.9...v0.1.10) (2026-12-02)
+
+
+### Features
+
+* **clearing:** aggregate query for per-principal total equity in a domain ([#187](https://github.com/AntonioVentilii/icdc-core/issues/187)) ([ca6db95](https://github.com/AntonioVentilii/icdc-core/commit/ca6db956a13b2c2ca1c503818e470c2fc59dc46c))
+* **clearing:** refund a withdrawal only when the ledger proves nothing moved ([#184](https://github.com/AntonioVentilii/icdc-core/issues/184)) ([06dc937](https://github.com/AntonioVentilii/icdc-core/commit/06dc937c8d238ce7ef625825ac168a6fda742cb9))
+* **clearing:** resend withdrawal transfers that failed in transit ([#185](https://github.com/AntonioVentilii/icdc-core/issues/185)) ([b163940](https://github.com/AntonioVentilii/icdc-core/commit/b16394092983aeabe9ea068936370367dd35c247))
+* **clearing:** serialise custody operations on the same key across awaits ([#183](https://github.com/AntonioVentilii/icdc-core/issues/183)) ([3fd977d](https://github.com/AntonioVentilii/icdc-core/commit/3fd977d8ae5109b51668cc77d7e6e5ac31c1ad74))
+* **registry,clearing:** per-engine order size bounds and share cost floor ([#188](https://github.com/AntonioVentilii/icdc-core/issues/188)) ([4855200](https://github.com/AntonioVentilii/icdc-core/commit/4855200a09103e522f763929abdaa39b3f8692eb))
+
+
+### Documentation
+
+* **ai:** point to rule 3 of the standard for parallel PRs ([#171](https://github.com/AntonioVentilii/icdc-core/issues/171)) ([c965000](https://github.com/AntonioVentilii/icdc-core/commit/c9650001be83b035a306545a38a0e6bd848bf343))
+
+
+### Miscellaneous Chores
+
+* **cargo-deps:** bump candid from 0.10.37 to 0.10.39 ([#178](https://github.com/AntonioVentilii/icdc-core/issues/178)) ([3cb3a39](https://github.com/AntonioVentilii/icdc-core/commit/3cb3a39d55eadc6aef2c72530c9e1002f21d1268))
+* **cargo-deps:** bump sha2 from 0.11.0 to 0.11.1 ([#176](https://github.com/AntonioVentilii/icdc-core/issues/176)) ([d23b8d9](https://github.com/AntonioVentilii/icdc-core/commit/d23b8d9dabc97bce2acb511eca3b127078f308e7))
+
 ## [0.1.9](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.8...v0.1.9) (2026-11-29)
 
 
