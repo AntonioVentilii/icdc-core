@@ -7,6 +7,7 @@ use shared::types::{
 use crate::{
     api::trade::{api::validate_no_arbitrage, errors::TradeError, params::SubmitLimitOrderParams},
     memory::LIMIT_ORDERS,
+    trade::service::ensure_price_within_payoff_bound,
     types::{
         trade::{LimitOrder, OrderId, Side},
         user::User,
@@ -165,6 +166,91 @@ fn binary_arbitrage_validation() {
     assert!(result.is_err());
 }
 
+/// A contract pays at most one unit, so an order priced above it is refused on
+/// the sell side as well: there the short margin `unit - price` would be zero.
+/// A price of exactly one unit stays legal on both sides.
+#[test]
+fn sell_orders_above_one_unit_are_rejected() {
+    fn series_of(payoff_type: PayoffType, outcomes: Option<Vec<Outcome>>) -> Series {
+        Series {
+            resolution: Resolution::new("Resolved per oracle at expiry"),
+            series_id: SeriesId::from("sell_bound".to_owned()),
+            underlying: "BTC".to_owned(),
+            expiry_ns: 2_000_000_000,
+            start_ns: None,
+            payoff_type,
+            strike: None,
+            settlement_cap: None,
+            price_precision: 6,
+            payout_unit: PayoutUnit::usd(),
+            outcomes,
+            oracle_source: "oracle".to_owned(),
+            creator: Principal::anonymous(),
+            created_at_ns: 1_000_000_000,
+            title: "Sell bound".to_owned(),
+            description: Description::plain("Sell bound test"),
+            icon_url: None,
+            banner_url: None,
+            balance_domain: BalanceDomain::Settlement,
+            trading_access: vec![],
+            engine_id: None,
+            forked_from: None,
+            trading_rules: None,
+            locale: None,
+        }
+    }
+
+    fn sell(
+        series: &Series,
+        outcome_id: Option<OutcomeId>,
+        price: Price,
+    ) -> Result<(), TradeError> {
+        validate_no_arbitrage(
+            series,
+            &SubmitLimitOrderParams {
+                order_id: OrderId::from("sell_bound_order".to_owned()),
+                series_id: series.series_id.clone(),
+                outcome_id,
+                side: Side::Sell,
+                qty: 10,
+                price,
+            },
+        )
+    }
+
+    let binary = series_of(PayoffType::Binary, None);
+    let above = sell(&binary, None, Price::new(1_000_001, 6));
+    assert!(
+        matches!(
+            &above,
+            Err(TradeError::ArbitrageLimitExceeded { sum_usd, limit_usd })
+                if *sum_usd == 10_001 && *limit_usd == 10_000
+        ),
+        "expected ArbitrageLimitExceeded, got {above:?}"
+    );
+    assert!(sell(&binary, None, Price::new(1_000_000, 6)).is_ok());
+    assert!(sell(&binary, None, Price::new(990_000, 6)).is_ok());
+
+    let yes = OutcomeId::from("Yes".to_owned());
+    let outcome = |id: &OutcomeId| Outcome {
+        id: id.clone(),
+        title: id.as_str().to_owned(),
+        description: None,
+        icon_url: None,
+    };
+    let no = OutcomeId::from("No".to_owned());
+    let categorical = series_of(
+        PayoffType::Categorical,
+        Some(vec![outcome(&yes), outcome(&no)]),
+    );
+    let above = sell(&categorical, Some(yes.clone()), Price::new(11, 1));
+    assert!(
+        matches!(&above, Err(TradeError::ArbitrageLimitExceeded { .. })),
+        "expected ArbitrageLimitExceeded, got {above:?}"
+    );
+    assert!(sell(&categorical, Some(yes), Price::new(1, 0)).is_ok());
+}
+
 #[test]
 fn linear_order_price_cap_validation() {
     let series_id = SeriesId::from("linear_cap".to_owned());
@@ -218,4 +304,81 @@ fn linear_order_price_cap_validation() {
         validate_no_arbitrage(&series, &order("lin_buy_over", Side::Buy, 25_000_000)),
         Err(TradeError::PriceExceedsSettlementCap { .. })
     ));
+}
+
+/// A trade priced above what one contract can pay (the cap of a `Linear`
+/// series, one unit of a `Binary` or `Categorical` one) is refused; exactly
+/// the bound passes. A `Social` series reserves no margin and is not bounded.
+#[test]
+fn trade_price_above_the_payoff_bound_is_rejected() {
+    fn series_of(
+        payoff_type: PayoffType,
+        settlement_cap: Option<Price>,
+        balance_domain: BalanceDomain,
+    ) -> Series {
+        Series {
+            resolution: Resolution::new("Settles to oracle spot at expiry"),
+            series_id: SeriesId::from("payoff_bound".to_owned()),
+            underlying: "USDBRL".to_owned(),
+            expiry_ns: 2_000_000_000,
+            start_ns: None,
+            payoff_type,
+            strike: None,
+            settlement_cap,
+            price_precision: 6,
+            payout_unit: PayoutUnit::usd(),
+            outcomes: None,
+            oracle_source: "oracle".to_owned(),
+            creator: Principal::anonymous(),
+            created_at_ns: 1_000_000_000,
+            title: "Bound".to_owned(),
+            description: Description::plain("Payoff bound test"),
+            icon_url: None,
+            banner_url: None,
+            balance_domain,
+            trading_access: vec![],
+            engine_id: None,
+            forked_from: None,
+            trading_rules: None,
+            locale: None,
+        }
+    }
+
+    // Linear, cap $20.00.
+    let linear = series_of(
+        PayoffType::Linear,
+        Some(Price::new(20_000_000, 6)),
+        BalanceDomain::Settlement,
+    );
+    let above_cap = ensure_price_within_payoff_bound(&linear, &Price::new(25_000_000, 6));
+    assert!(
+        matches!(
+            &above_cap,
+            Err(TradeError::PriceExceedsSettlementCap { price_usd, cap_usd })
+                if *price_usd == 250_000 && *cap_usd == 200_000
+        ),
+        "expected PriceExceedsSettlementCap, got {above_cap:?}"
+    );
+    assert!(ensure_price_within_payoff_bound(&linear, &Price::new(20_000_000, 6)).is_ok());
+    // The entry is rounded up, so one micro above the cap is already over it.
+    assert!(ensure_price_within_payoff_bound(&linear, &Price::new(20_000_001, 6)).is_err());
+
+    // Binary and Categorical, one unit.
+    for payoff_type in [PayoffType::Binary, PayoffType::Categorical] {
+        let series = series_of(payoff_type, None, BalanceDomain::Settlement);
+        let above_unit = ensure_price_within_payoff_bound(&series, &Price::new(1_000_001, 6));
+        assert!(
+            matches!(
+                &above_unit,
+                Err(TradeError::ArbitrageLimitExceeded { sum_usd, limit_usd })
+                    if *sum_usd == 10_001 && *limit_usd == 10_000
+            ),
+            "expected ArbitrageLimitExceeded, got {above_unit:?}"
+        );
+        assert!(ensure_price_within_payoff_bound(&series, &Price::new(1_000_000, 6)).is_ok());
+    }
+
+    // Social: no margin at any price, so no bound.
+    let social = series_of(PayoffType::Binary, None, BalanceDomain::Social);
+    assert!(ensure_price_within_payoff_bound(&social, &Price::new(50, 0)).is_ok());
 }

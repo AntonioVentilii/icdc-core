@@ -6,7 +6,7 @@ use ic_cdk::api::{canister_self, msg_caller};
 use ic_cdk_macros::{query, update};
 use shared::{
     constants::USD_DECIMALS,
-    types::{PayoffType, Series, SeriesId, TradingAccess},
+    types::{BalanceDomain, OutcomeId, PayoffType, Series, SeriesId, TradingAccess},
 };
 
 use super::{
@@ -678,10 +678,6 @@ pub(crate) fn validate_no_arbitrage(
         }
     }
 
-    if new_order.side != Side::Buy {
-        return Ok(());
-    }
-
     let asset_decimals = u32::from(USD_DECIMALS);
     let limit_usd = 10_u128.pow(asset_decimals);
 
@@ -691,6 +687,24 @@ pub(crate) fn validate_no_arbitrage(
         u32::from(new_order.price.decimals()),
         RoundingMode::Ceil,
     );
+
+    if new_order.side != Side::Buy {
+        // A contract never pays more than one unit, so no sell may be priced
+        // above it either: the short's margin is `unit - price`, which
+        // saturates to zero there and leaves the short leg with nothing
+        // reserved against a payout it can still owe.
+        if matches!(
+            series.payoff_type,
+            PayoffType::Binary | PayoffType::Categorical
+        ) && price_usd > limit_usd
+        {
+            return Err(TradeError::ArbitrageLimitExceeded {
+                sum_usd: price_usd,
+                limit_usd,
+            });
+        }
+        return Ok(());
+    }
 
     match series.payoff_type {
         PayoffType::Binary if price_usd > limit_usd => {
@@ -1148,12 +1162,24 @@ pub async fn redeem_complete_set(series_id: SeriesId, qty: i128) -> Result<bool,
 
 /// Internal logic for redeeming a complete set.
 ///
-/// This is the inverse of [`mint_complete_set_logic`]. If a user holds 1 unit of every
-/// outcome in a categorical series, they are guaranteed to receive exactly 1.0 unit of
-/// collateral at settlement.
+/// This is the inverse of [`mint_complete_set_logic`]. A holder of one unit of
+/// every outcome of a categorical series is certain to receive exactly 1.0 unit
+/// at settlement, whichever outcome resolves, so the set can be settled early
+/// at that value.
 ///
-/// This function allows the user to "close" the risk-free set early and reclaim the
-/// collateral to their cash balance.
+/// Redeeming is that early settlement: for each outcome the redeemed share of
+/// the position's reserved margin (its cost basis) is released, and the
+/// difference between the value of the sets and what they cost is realised
+/// into cash, exactly as [`apply_settlement_accounting_logic`] would do with
+/// `payout - reserved_margin`. A set minted at par costs 1.0 and realises
+/// nothing. A set assembled on the book realises its gain or its loss here:
+/// releasing the margin without that cash entry would let the buyer of a set
+/// priced above par walk away whole while the sellers keep the premium.
+///
+/// A `Social` series moves no cash, at settlement or here, so its sets are
+/// worth zero.
+///
+/// [`apply_settlement_accounting_logic`]: crate::api::settlement::api::apply_settlement_accounting_logic
 pub(crate) fn redeem_complete_set_logic(
     caller: User,
     series_id: &SeriesId,
@@ -1178,55 +1204,97 @@ pub(crate) fn redeem_complete_set_logic(
         ))
     })?;
 
-    // Verify user has enough of ALL outcomes
-    POSITIONS.with(|positions: &RefCell<PositionsMap>| {
-        let positions = positions.borrow();
-        for outcome in outcomes {
-            let outcome_id = &outcome.id;
-            let pos_qty = positions
-                .get(&(caller, series_id.clone(), Some(outcome_id.clone())))
-                .map_or(0, |p| p.net_qty);
-            if pos_qty < qty {
-                return Err(TradeError::Common(CommonError::InvalidInput(format!(
-                    "Insufficient quantity for outcome {}",
-                    outcome_id.as_str()
-                ))));
-            }
-        }
-        Ok(())
-    })?;
+    let overflow = || TradeError::Common(CommonError::MathOverflow);
+    let qty_units = qty.unsigned_abs();
 
-    // Deduct positions
+    // ---------- Validation: nothing is mutated here ----------
+    // Every outcome must hold at least `qty`, and the margin to release from
+    // each is computed up front so the mutation below cannot fail half way.
+    let releases: Vec<(OutcomeId, u128)> =
+        POSITIONS.with(|positions: &RefCell<PositionsMap>| {
+            let positions = positions.borrow();
+            outcomes
+                .iter()
+                .map(|outcome| {
+                    let position = positions
+                        .get(&(caller, series_id.clone(), Some(outcome.id.clone())))
+                        .filter(|position| position.net_qty >= qty)
+                        .ok_or_else(|| {
+                            TradeError::Common(CommonError::InvalidInput(format!(
+                                "Insufficient quantity for outcome {}",
+                                outcome.id.as_str()
+                            )))
+                        })?;
+
+                    // The redeemed share of the cost basis. Multiplying before
+                    // dividing keeps the precision; flooring leaves any dust
+                    // on the remaining position, and redeeming the whole
+                    // position releases its margin exactly.
+                    let release = position
+                        .reserved_margin_usd
+                        .checked_mul(qty_units)
+                        .ok_or_else(overflow)?
+                        / position.net_qty.unsigned_abs();
+
+                    Ok((outcome.id.clone(), release))
+                })
+                .collect::<Result<_, TradeError>>()
+        })?;
+
+    let released_usd = releases
+        .iter()
+        .try_fold(0_u128, |total, (_, release)| total.checked_add(*release))
+        .ok_or_else(overflow)?;
+
+    let unit_value_usd = if series.balance_domain == BalanceDomain::Social {
+        0
+    } else {
+        10_u128.pow(u32::from(USD_DECIMALS))
+    };
+    let redeemed_value_usd = qty_units.checked_mul(unit_value_usd).ok_or_else(overflow)?;
+
+    let cash_delta_usd = i128::try_from(redeemed_value_usd)
+        .ok()
+        .zip(i128::try_from(released_usd).ok())
+        .and_then(|(value, cost)| value.checked_sub(cost))
+        .ok_or_else(overflow)?;
+
+    let domain = series.balance_domain;
+    let new_cash_usd = ACCOUNT_STATES
+        .with(|accounts| {
+            accounts
+                .borrow()
+                .get(&caller)
+                .map_or(0, |account| account.get_cash_balance_usd(domain))
+                .checked_add(cash_delta_usd)
+        })
+        .ok_or_else(overflow)?;
+
+    // ---------- Mutation ----------
     POSITIONS.with(|positions: &RefCell<PositionsMap>| {
         let mut positions = positions.borrow_mut();
-        for outcome in outcomes {
-            let outcome_id = &outcome.id;
-            if let Some(pos) =
+        for (outcome_id, release) in &releases {
+            if let Some(position) =
                 positions.get_mut(&(caller, series_id.clone(), Some(outcome_id.clone())))
             {
-                // Calculate the share of margin to release.
-                // Note: We use the stored reserved_margin_usd / net_qty to get the unit margin.
-                let unit_margin = pos.reserved_margin_usd / (pos.net_qty.cast_unsigned());
-                let to_release = unit_margin * (qty.cast_unsigned());
-
-                pos.net_qty -= qty;
-                pos.reserved_margin_usd = pos.reserved_margin_usd.saturating_sub(to_release);
-
-                // Also update account total
-                ACCOUNT_STATES.with(|accounts| {
-                    let mut accounts = accounts.borrow_mut();
-                    if let Some(acc) = accounts.get_mut(&caller) {
-                        let domain = series.balance_domain;
-                        let current = acc.get_reserved_margin_usd(domain);
-                        acc.set_reserved_margin_usd(domain, current.saturating_sub(to_release));
-                    }
-                });
+                position.net_qty -= qty;
+                position.reserved_margin_usd =
+                    position.reserved_margin_usd.saturating_sub(*release);
             }
         }
     });
 
-    // We don't credit cash here anymore, as redemption simply releases the reserved margin.
-    // The underlying collateral remains in the 'balances' map.
+    ACCOUNT_STATES.with(|accounts| {
+        let mut accounts = accounts.borrow_mut();
+        let account = accounts
+            .entry(caller)
+            .or_insert_with(|| AccountState::new(caller));
+
+        let reserved = account.get_reserved_margin_usd(domain);
+        account.set_reserved_margin_usd(domain, reserved.saturating_sub(released_usd));
+        account.set_cash_balance_usd(domain, new_cash_usd);
+    });
+
     Ok(true)
 }
 

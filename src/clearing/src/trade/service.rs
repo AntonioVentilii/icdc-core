@@ -1,6 +1,9 @@
 use core::cell::RefCell;
 
-use shared::types::{BalanceDomain, Series};
+use shared::{
+    constants::USD_DECIMALS,
+    types::{BalanceDomain, PayoffType, Price, Series},
+};
 
 use crate::{
     api::trade::errors::TradeError,
@@ -8,7 +11,7 @@ use crate::{
         index_executed_trade, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS,
         EXECUTED_TRADES, NEXT_EVENT_ID, POSITIONS,
     },
-    payoffs::get_required_margin,
+    payoffs::{get_required_margin, scale_price, RoundingMode},
     trade::{
         rules::{check_deleveraging_only, check_trading_rules},
         types::ExecuteTradeParams,
@@ -18,6 +21,7 @@ use crate::{
         event::{Event, EventType, SeriesTradePoint},
         margin::{AccountState, Position, PositionsMap},
         trade::Side,
+        user::User,
     },
     utils::{
         series::{ensure_series_registered, SeriesAccess},
@@ -35,6 +39,7 @@ pub(crate) async fn internal_execute_trade(params: ExecuteTradeParams) -> Result
     // `execute_trade_impl`; checking it against the positions it created would
     // refuse it.
     if !EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id)) {
+        ensure_price_within_payoff_bound(&series, &params.price)?;
         for (user, side) in [(params.buyer, Side::Buy), (params.seller, Side::Sell)] {
             check_trading_rules(
                 &series,
@@ -79,6 +84,102 @@ pub(crate) fn execute_trade_impl(
         )?;
     }
     apply_trade(series, params)
+}
+
+/// Checks that an account can carry the reserved margin a trade leaves it with.
+///
+/// The equity that counts is the one the account has **after** the trade:
+/// the mutation subtracts `cash_delta` (the mark to market of the existing
+/// position) from the cash balance. Checking the equity from before the trade
+/// would let an account with a losing position add exposure against money it
+/// is about to lose.
+fn ensure_post_trade_margin(
+    user: User,
+    reserved_usd: u128,
+    reserved_delta: i128,
+    pre_trade_equity: i128,
+    cash_delta: i128,
+) -> Result<(), TradeError> {
+    let required = if reserved_delta > 0 {
+        reserved_usd + reserved_delta.cast_unsigned()
+    } else {
+        reserved_usd.saturating_sub(reserved_delta.unsigned_abs())
+    };
+
+    let post_trade_equity = pre_trade_equity
+        .checked_sub(cash_delta)
+        .ok_or(TradeError::Common(CommonError::MathOverflow))?;
+
+    if post_trade_equity < required.cast_signed() {
+        return Err(TradeError::InsufficientMargin {
+            user,
+            balance: post_trade_equity.max(0).cast_unsigned(),
+            required,
+        });
+    }
+
+    Ok(())
+}
+
+/// Rejects a trade priced above the most one contract of the series can pay.
+///
+/// The short leg reserves `bound - price` (one unit for `Binary` and
+/// `Categorical`, the settlement cap for `Linear`), which saturates to zero
+/// above the bound and would leave the short with nothing reserved against a
+/// payout it can still owe. Limit orders are checked when they are placed
+/// (`validate_no_arbitrage`), and a market order fills at its order's price;
+/// this is the same bound for a matched trade submitted by a venue, which
+/// reaches [`execute_trade_impl`] through [`internal_execute_trade`] only.
+///
+/// A `Social` series reserves no margin at any price and is not bounded.
+pub(crate) fn ensure_price_within_payoff_bound(
+    series: &Series,
+    price: &Price,
+) -> Result<(), TradeError> {
+    if series.balance_domain == BalanceDomain::Social {
+        return Ok(());
+    }
+
+    let asset_decimals = u32::from(USD_DECIMALS);
+    // Ceil, as `get_required_margin` does for the entry price.
+    let price_usd = scale_price(
+        price.value(),
+        asset_decimals,
+        u32::from(price.decimals()),
+        RoundingMode::Ceil,
+    );
+
+    match series.payoff_type {
+        PayoffType::Binary | PayoffType::Categorical => {
+            let limit_usd = 10_u128.pow(asset_decimals);
+            if price_usd > limit_usd {
+                return Err(TradeError::ArbitrageLimitExceeded {
+                    sum_usd: price_usd,
+                    limit_usd,
+                });
+            }
+        }
+        PayoffType::Linear => {
+            let cap = series.settlement_cap.as_ref().ok_or_else(|| {
+                TradeError::Common(CommonError::Internal(
+                    "Linear series missing settlement_cap".to_owned(),
+                ))
+            })?;
+            // Floor, as `get_required_margin` and the settlement clamp do.
+            let cap_usd = scale_price(
+                cap.value(),
+                asset_decimals,
+                u32::from(cap.decimals()),
+                RoundingMode::Floor,
+            );
+            if price_usd > cap_usd {
+                return Err(TradeError::PriceExceedsSettlementCap { price_usd, cap_usd });
+            }
+        }
+        PayoffType::Call | PayoffType::Put => {}
+    }
+
+    Ok(())
 }
 
 /// Internal implementation of trade execution.
@@ -208,56 +309,27 @@ fn apply_trade(series: &Series, params: ExecuteTradeParams) -> Result<bool, Trad
             return Ok(());
         }
 
-        // 1. Validate Buyer
-        // We check if the post-trade equity covers the target reserved margin.
-        let buyer_acc = accounts
-            .get(&buyer)
-            .cloned()
-            .unwrap_or_else(|| AccountState::new(buyer));
-
-        // Calculate target reserved margin based on the delta.
-        let target_buyer_reserved = if buyer_reserved_delta > 0 {
-            buyer_acc.get_reserved_margin_usd(domain) + (buyer_reserved_delta.cast_unsigned())
-        } else {
-            buyer_acc
-                .get_reserved_margin_usd(domain)
-                .saturating_sub(buyer_reserved_delta.unsigned_abs())
-        };
-
-        let buyer_equity = buyer_acc.calculate_raw_equity_i128(domain, &configs, &metrics);
-
-        if buyer_equity < (target_buyer_reserved.cast_signed()) {
-            return Err(TradeError::InsufficientMargin {
-                user: buyer,
-                balance: buyer_acc.calculate_equity_usd(domain, &configs, &metrics),
-                required: target_buyer_reserved,
-            });
+        // Both sides must be able to carry their post-trade reserved margin;
+        // a failure on either rejects the whole trade.
+        for (user, reserved_delta, cash_delta) in [
+            (buyer, buyer_reserved_delta, buyer_cash_delta),
+            (seller, seller_reserved_delta, seller_cash_delta),
+        ] {
+            let account = accounts
+                .get(&user)
+                .cloned()
+                .unwrap_or_else(|| AccountState::new(user));
+            let equity = account.calculate_raw_equity_i128(domain, &configs, &metrics);
+            ensure_post_trade_margin(
+                user,
+                account.get_reserved_margin_usd(domain),
+                reserved_delta,
+                equity,
+                cash_delta,
+            )?;
         }
 
-        // 2. Validate Seller
-        let seller_acc = accounts
-            .get(&seller)
-            .cloned()
-            .unwrap_or_else(|| AccountState::new(seller));
-
-        let target_seller_reserved = if seller_reserved_delta > 0 {
-            seller_acc.get_reserved_margin_usd(domain) + (seller_reserved_delta.cast_unsigned())
-        } else {
-            seller_acc
-                .get_reserved_margin_usd(domain)
-                .saturating_sub(seller_reserved_delta.unsigned_abs())
-        };
-
-        let seller_equity = seller_acc.calculate_raw_equity_i128(domain, &configs, &metrics);
-        if seller_equity < (target_seller_reserved.cast_signed()) {
-            return Err(TradeError::InsufficientMargin {
-                user: seller,
-                balance: seller_acc.calculate_equity_usd(domain, &configs, &metrics),
-                required: target_seller_reserved,
-            });
-        }
-
-        Ok(())
+        Ok::<(), TradeError>(())
     })?;
 
     // Mutation Phase: Apply all changes only after all validations pass.
