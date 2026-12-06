@@ -90,7 +90,7 @@ impl Default for UnderlyingRiskParams {
             lambda: Fixed::from_raw(940_000_000_000),
             weekend_weight: Fixed::ONE,
             floor_ratio: Fixed::from_raw(750_000_000_000),
-            mpor_days: 3,
+            mpor_days: 5,
             k: Fixed::ONE,
             oracle_asset_id: None,
         }

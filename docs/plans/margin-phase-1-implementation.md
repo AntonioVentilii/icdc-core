@@ -15,7 +15,7 @@ The fund-withdrawal block of section 12 ships separately (it is a one-line secur
 - Controllers keep two emergency powers on risk parameters: they can **raise** `k` and `global_k` immediately (an emergency brake that can only make margin stricter), and they can cancel any pending action. They cannot lower a multiplier or propose any other change.
 - Only controllers can add or remove a risk administrator. Adding goes through the timelock; removing is immediate (it can only reduce powers). A controller principal cannot be made a risk administrator, so the two roles never sit on the same key.
 - Treasury operations (`withdraw_fund` and the rest of `admin`) stay controller-only, so a risk administrator can never move funds.
-- **First risk administrator: to be decided.** The canister ships with no risk administrator, so every risk endpoint stays unusable until a controller proposes one and the timelock expires. Which principal that is (and whether it is a person, a multisig or a DAO-controlled canister) is not decided yet.
+- **First risk administrator: the maintainer, on a dedicated identity.** The canister ships with no risk administrator, so every risk endpoint stays unusable until a controller proposes one and the timelock expires. The first one is the maintainer's own principal on an identity used for nothing else, never the deploy identity (which is a controller and so cannot hold the role). A multisig or a DAO-controlled canister can replace it later through the same timelock.
 
 Limit, stated plainly: canister controllers can still upgrade the code. App-level roles bound what an admin key can do **through the API**; they do not and cannot bound what a code upgrade can do. Long-term governance of upgrades is open question 16.2 of the design.
 
@@ -28,7 +28,7 @@ Bounds are constants in code. A value outside them is rejected with `RiskError::
 | `lambda`              | 0.94                                | [0.80, 0.995]      |
 | `weekend_weight`      | 1.0 (set to 0.3 for FX underlyings) | [0, 1]             |
 | `floor_ratio`         | 0.75                                | [0.5, 1.5]         |
-| `mpor_days`           | 3                                   | [1, 10]            |
+| `mpor_days`           | 5                                   | [1, 10]            |
 | `k`, `global_k`       | 1.0                                 | [1, 3]             |
 | calendar event weight | none                                | [0, 10]            |
 | `timelock_duration`   | 48 hours                            | [24 hours, 7 days] |
@@ -97,10 +97,11 @@ The calendar is filled by an operator script, `scripts/calendar/`, never by date
 - `build.mjs` (Node, no dependencies) fetches each publisher's official schedule, parses its future events and writes a reviewable `calendar.json` with the source URL of every event. It never contacts the canister. No date is invented: a parser that no longer recognizes its page fails loudly, and the run exits non-zero unless `--allow-partial` is given. Times are converted to UTC with the time-zone database built into Node.
 - `load.sh` loads that file through `add_calendar_events`. Dry run is the default; `--apply` is the only write path. It reads `list_calendar_events` first and skips events already present, drops anything less than 10 minutes away, respects the 512-event cap net of what the canister prunes, and on a rejection for a past or duplicate event re-reads the canister and retries once. An underlying without risk parameters is reported and skipped.
 - `config.json` holds everything tunable: the provisional weights (central-bank decision 3, US CPI 2, US payrolls 2, to be recalibrated from realized variance), release times and time zones, the mapping of sources to underlyings (each FX underlying gets its central bank plus the US events, crypto gets the US events), and the publishers that cannot be read.
+- The seven publishers that cannot be read automatically (listed below) go into a hand-curated file, refreshed once a year from their official pages when they publish the next year's schedule; `build.mjs` merges it with what it reads.
 - Sources read automatically today: Federal Reserve (FOMC), ECB, Bank of England, Bank of Japan, RBA, SNB, Bank of Canada, RBI and Bank of Korea. Release times are published by the source except for the Bank of Japan, RBI and Bank of Korea, where a documented convention is used.
 - US CPI and payrolls come from the BLS release schedule through FRED, because the BLS site refuses automated clients. They need a free `FRED_API_KEY`; without it they are skipped with a warning and every other source still builds.
 - Not read automatically: RBNZ (403), Banxico (dates filled in by the browser), Banco Central do Brasil (no machine-readable schedule), Banco Central de Chile (bot challenge), MAS (only "no later than" dates), the Central Bank of the Republic of China (no English schedule) and the People's Bank of China (no fixed schedule). For NZD, MXN, BRL, CLP, SGD, TWD and CNY only the US events load until they are added by hand from the official pages.
-- The first real load waits for a risk administrator, which is still to be decided (section 1.1). It was exercised against a locally deployed canister up to the role guard.
+- The first real load waits for the first risk administrator to be proposed and to clear the timelock (section 1.1). It was exercised against a locally deployed canister up to the role guard.
 
 ## 2. Files
 
@@ -187,5 +188,5 @@ Integration (PocketIC): adding a risk administrator through the timelock by adva
 - **Long-run volatility and the floor wait for 250 returns** (section 1.4).
 - **Holidays are calendar events with weight below 1** rather than a separate holiday calendar (section 1.4).
 - **The `ln` error bound is below `10^-10`**, measured about `1.6 x 10^-11` (section 1.5).
-- **MPOR defaults are unchanged** (3 days for every underlying). Whether FX and crypto need different defaults is left to a separate decision.
+- **MPOR is 5 days for every underlying at launch**, instead of 3 with 5 only for currencies priced from a single daily fixing. One prudent value is simpler to operate; it is lowered per underlying, through the timelock, once liquidity is demonstrated.
 - **No pre-filled calendar in code.** The design asks for a calendar pre-filled with central-bank meetings and data releases. Those dates must come from the publishers' official schedules, so they are loaded through `add_calendar_events` by the operator script of section 1.6, not hard-coded here.

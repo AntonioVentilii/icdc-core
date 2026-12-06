@@ -367,30 +367,30 @@ Visibility follows from this: positions are readable by the owner, by agents hol
 
 Per underlying, all stored on chain and readable through a query endpoint:
 
-| Parameter                    | Default                                                                                                | Meaning                                                                    |
-| ---------------------------- | ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------- |
-| `lambda`                     | 0.94                                                                                                   | EWMA decay                                                                 |
-| `sampling_interval`          | 1 day                                                                                                  | Return sampling interval                                                   |
-| `weekend_weight`             | 0.3 for FX, 1 for crypto                                                                               | Volatility-time weight of closed days                                      |
-| `floor_ratio`                | 0.75 (1.0 for CNY, SGD)                                                                                | Volatility floor as a fraction of long-run volatility                      |
-| `mpor`                       | 3 days; 5 days for currencies whose live index is a single daily fixing (CNY, KRW, TWD, INR, BRL, CLP) | Margin period of risk; reviewed once liquidity is demonstrated             |
-| `risk_measure`               | ES 99% (alternative: VaR 99.5%)                                                                        | Tail measure of historical simulation                                      |
-| `hs_lookback`                | 2 years                                                                                                | Rolling part of the historical window                                      |
-| `stressed_weight`            | 25%                                                                                                    | Minimum weight of fixed stressed periods in the scenario set               |
-| `hs_min_observations`        | 250 daily returns                                                                                      | Below this, only the grid and stress apply                                 |
-| `confidence`                 | 99.5% (`z = 2.58`)                                                                                     | Grid confidence                                                            |
-| `vsr_up`, `vsr_down`         | crypto 0.45 and 0.30; FX 0.30 and 0.20                                                                 | Asymmetric volatility scan                                                 |
-| `extreme_fraction`           | 0.33                                                                                                   | Share of the extreme-move loss that counts                                 |
-| `som_multiple`               | 1.5                                                                                                    | Short option minimum, in multiples of `S x sigma_used x sqrt(MPOR)`        |
-| `stress_weight`              | 0.5                                                                                                    | Weight of fixed stress scenarios                                           |
-| `liquidity_threshold`        | 0.1                                                                                                    | Share of average daily volume above which the concentration add-on applies |
-| `mm_ratio`                   | 0.8                                                                                                    | Maintenance as a fraction of initial                                       |
-| `k`                          | 1.0, bounded to `[1, 3]`                                                                               | Manual risk multiplier                                                     |
-| `event_calendar`             | pre-filled (section 6.3)                                                                               | Scheduled events with weights                                              |
-| `outlier_band`, `jump_limit` | crypto 2% and 10%; FX 0.5% and 3%                                                                      | Index robustness (section 5.1)                                             |
-| `stale_after`                | 15 minutes                                                                                             | Index staleness bound                                                      |
-| `stale_multiplier`           | 1.5                                                                                                    | IM multiplier in deleveraging-only mode                                    |
-| `mark_band`, `iv_band`       | 1% and 25%                                                                                             | Bounds of book-derived marks around the model                              |
+| Parameter                    | Default                                | Meaning                                                                                             |
+| ---------------------------- | -------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `lambda`                     | 0.94                                   | EWMA decay                                                                                          |
+| `sampling_interval`          | 1 day                                  | Return sampling interval                                                                            |
+| `weekend_weight`             | 0.3 for FX, 1 for crypto               | Volatility-time weight of closed days                                                               |
+| `floor_ratio`                | 0.75 (1.0 for CNY, SGD)                | Volatility floor as a fraction of long-run volatility                                               |
+| `mpor`                       | 5 days for every underlying at launch  | Margin period of risk; lowered per underlying, through the timelock, once liquidity is demonstrated |
+| `risk_measure`               | ES 99% (alternative: VaR 99.5%)        | Tail measure of historical simulation                                                               |
+| `hs_lookback`                | 2 years                                | Rolling part of the historical window                                                               |
+| `stressed_weight`            | 25%                                    | Minimum weight of fixed stressed periods in the scenario set                                        |
+| `hs_min_observations`        | 250 daily returns                      | Below this, only the grid and stress apply                                                          |
+| `confidence`                 | 99.5% (`z = 2.58`)                     | Grid confidence                                                                                     |
+| `vsr_up`, `vsr_down`         | crypto 0.45 and 0.30; FX 0.30 and 0.20 | Asymmetric volatility scan                                                                          |
+| `extreme_fraction`           | 0.33                                   | Share of the extreme-move loss that counts                                                          |
+| `som_multiple`               | 1.5                                    | Short option minimum, in multiples of `S x sigma_used x sqrt(MPOR)`                                 |
+| `stress_weight`              | 0.5                                    | Weight of fixed stress scenarios                                                                    |
+| `liquidity_threshold`        | 0.1                                    | Share of average daily volume above which the concentration add-on applies                          |
+| `mm_ratio`                   | 0.8                                    | Maintenance as a fraction of initial                                                                |
+| `k`                          | 1.0, bounded to `[1, 3]`               | Manual risk multiplier                                                                              |
+| `event_calendar`             | pre-filled (section 6.3)               | Scheduled events with weights                                                                       |
+| `outlier_band`, `jump_limit` | crypto 2% and 10%; FX 0.5% and 3%      | Index robustness (section 5.1)                                                                      |
+| `stale_after`                | 15 minutes                             | Index staleness bound                                                                               |
+| `stale_multiplier`           | 1.5                                    | IM multiplier in deleveraging-only mode                                                             |
+| `mark_band`, `iv_band`       | 1% and 25%                             | Bounds of book-derived marks around the model                                                       |
 
 Global:
 
