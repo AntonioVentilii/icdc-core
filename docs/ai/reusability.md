@@ -100,4 +100,5 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `utils.sh`: `check_network` (accept `local`, `staging` or `ic`, with or without leading dashes).
 - `init.common.sh`: shared init configuration (token IDs, decimals, prices).
 - `init.market.common.sh`: `resolve_maker_identity`, `place_outcome_orders`, `fetch_and_parse_markets`, `deposit_all_collateral`, `compute_required_base_units`, `read_ledger_balance`, `place_scalar_orders_random`, `place_categorical_orders_random` and their helpers. Market seeders (`init.market.*.sh`) build on these.
-- `build.*.sh`, `download.*.sh`, `did.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`, `send.tokens.sh`: one job each, called from `package.json` and CI.
+- `list.did.sh`: prints the `.did` files of the canisters built here (the `src/` entries of `dfx.json`), one per line. Every script that walks the Candid interfaces (`lint.did.sh`, `check.did.compat.sh`) reads them from it.
+- `build.*.sh`, `download.*.sh`, `did.sh`, `check.did.compat.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`, `send.tokens.sh`: one job each, called from `package.json` and CI.

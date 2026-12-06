@@ -207,7 +207,7 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 | `checks.yml`  | `format`                    | `npm run format`. Fails the job whenever it produces a diff: run `npm run format` locally and push.                                                                                               |
 | `checks.yml`  | `lint`                      | `npm run lint`: `prettier --check` + `scripts/lint.sh` (no em dash and no en dash used as a break, workspace dependencies, no generic `Result` names in `.did`, GitHub workflows, clippy, shell). |
 | `checks.yml`  | `did`                       | `npm run did`, then fails on any diff in the committed `.did` files: run `npm run did` locally and commit the result.                                                                             |
-| `checks.yml`  | `breaking-interface`        | On PRs only: if any `src/**/*.did` changed, `scripts/check.did.compat.sh` verifies it is still a Candid subtype of the base branch, unless the PR is marked breaking (see below).                 |
+| `checks.yml`  | `breaking-interface`        | On PRs only: `scripts/check.did.compat.sh` verifies each `.did` is still a Candid subtype of the base branch, unless the PR is marked breaking ([§7](#7-after-ci-fails)).                         |
 | `checks.yml`  | `checks-pass`               | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                              |
 | `tests.yml`   | `unit`                      | `npm run build` then `npm run test:unit` (`cargo test --lib --bins`).                                                                                                                             |
 | `tests.yml`   | `integration`               | `npm run build` then `npm run test:integration`.                                                                                                                                                  |
@@ -267,27 +267,30 @@ that improves the code, never raise it.
   not a nuisance. See [`testing.md`](testing.md) for the broader
   testing rules.
 - **`breaking-interface` failed** → a canister's candid interface is no
-  longer backward-compatible with the base branch (a method or type was
-  removed or changed, not just added). Reproduce locally against the
-  branch you are targeting:
+  longer backward compatible with the base branch: a method, a field or a
+  variant was removed or changed, or a variant was added to a result
+  (old clients cannot decode it). Reproduce locally against the branch
+  you are targeting, with the `didc` version pinned in
+  [`dev-tools.json`](../../dev-tools.json) on your `PATH`
+  (`scripts/setup didc` installs it on Linux):
 
   ```bash
-  scripts/setup didc            # once, installs the pinned didc
   scripts/check.did.compat.sh origin/main
   ```
 
   If the break is **unintentional**, restore compatibility (keep the old
-  method/variant, add rather than change). If it is **intentional**,
-  declare it with the Conventional Commits breaking-change convention:
-  the gate then stops requiring compatibility for the PR. You need
+  method or variant, add rather than change). If it is **intentional**,
+  declare it with the Conventional Commits breaking-change convention;
+  the job then stops requiring compatibility for the PR. It needs
   **both**:
-  - a `!` before the colon in the **PR title**, e.g.
+  - a `!` before the colon in the **PR title**
+    ([§1](#1-pr-title-conventional-commits)), e.g.
     `feat(clearing)!: change the settlement API`, and
-  - a `BREAKING CHANGE:` footer in the **PR body**, e.g.
+  - a `BREAKING CHANGE:` footer line in the **PR body**, e.g.
     `BREAKING CHANGE: the settlement API is now incompatible`.
 
-  After editing the title/body, push another commit (or re-run the job)
-  so CI re-reads them.
+  Editing the title or the body does not start CI: push another commit
+  or re-run the workflow so it reads them again.
 
 ## 8. Updating an existing PR
 

@@ -50,18 +50,11 @@ BASELINE_COMMIT="$(git rev-parse --verify --quiet "${BASELINE}^{commit}")" || {
   exit 1
 }
 
-# Candid interfaces we ship, taken from dfx.json and restricted to source-tree
-# files (excludes downloaded/generated interfaces such as the ledgers under
-# target/).
-CANDID_FILES=()
-while IFS= read -r candid; do
-  [[ -n "$candid" ]] && CANDID_FILES+=("$candid")
-done < <(jq -r '.canisters | to_entries[] | .value.candid? // empty | select(startswith("src/"))' dfx.json)
+candid_files="$("$(dirname "$0")/list.did.sh")"
+mapfile -t CANDID_FILES <<<"$candid_files"
 
-((${#CANDID_FILES[@]})) || {
-  echo "ERROR: No source candid files found in dfx.json (.canisters[].candid under src/)."
-  exit 1
-}
+old_did="$(mktemp)"
+trap 'rm -f "$old_did"' EXIT
 
 echo "Comparing candid interfaces against baseline: $BASELINE"
 
@@ -80,9 +73,6 @@ for candid in "${CANDID_FILES[@]}"; do
     continue
   fi
 
-  old_did="$(mktemp)"
-  # shellcheck disable=SC2064
-  trap "rm -f '$old_did'" EXIT
   git show "$BASELINE_COMMIT:$candid" >"$old_did"
 
   checked=$((checked + 1))
@@ -92,8 +82,6 @@ for candid in "${CANDID_FILES[@]}"; do
     echo "  - $candid: INCOMPATIBLE (not a subtype of the baseline interface)"
     incompatible+=("$candid")
   fi
-  rm -f "$old_did"
-  trap - EXIT
 done
 
 echo "Checked $checked candid interface(s)."
