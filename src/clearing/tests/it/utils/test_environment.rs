@@ -113,7 +113,9 @@ impl LedgerSet {
     /// Where the fixture for this set is saved. A fixed path under
     /// `target/` rather than a temporary directory: the saved state lives in
     /// a `static`, which is never dropped, so a temporary directory would be
-    /// left behind by every run.
+    /// left behind by every run. The path is per checkout, not per process:
+    /// two runs of the integration tests at once in the same checkout would
+    /// overwrite each other's fixtures (each worktree has its own `target/`).
     fn state_dir(self) -> PathBuf {
         let name = match self {
             Self::None => "default",
