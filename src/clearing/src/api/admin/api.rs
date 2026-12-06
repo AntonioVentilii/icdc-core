@@ -42,7 +42,7 @@ use crate::{
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
         ASSET_METRICS, COLLATERAL_ASSETS, CONFIG, DOMAIN_POLICIES, EQUITY_READERS,
-        FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, REGISTRY_CANISTER, TREASURY,
+        FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, REGISTRY_CANISTER, RISK_STATE, TREASURY,
     },
     trade::orders::cancel_resting_orders,
     types::{
@@ -615,7 +615,8 @@ fn insert_asset_metrics_impl(asset_id: AssetId, metrics: AssetMetrics) {
 
 /// Updates the price of an asset.
 ///
-/// This method can be called by canister controllers or authorized oracles.
+/// This method can be called by canister controllers or authorized oracles. It is rejected for an
+/// asset priced by a risk index (`get_index`) once that index has a value.
 #[update(guard = "caller_is_not_anonymous")]
 pub async fn update_asset_price(params: UpdateAssetPriceParams) -> UpdateAssetPriceResult {
     update_asset_price_impl(params).await.into()
@@ -629,6 +630,10 @@ async fn update_asset_price_impl(
     let asset_config = COLLATERAL_ASSETS
         .with(|assets| assets.borrow().get(&params.asset_id).cloned())
         .ok_or(UpdateAssetPriceError::AssetNotFound)?;
+
+    if RISK_STATE.with(|s| s.borrow().is_priced_by_index(&params.asset_id)) {
+        return Err(UpdateAssetPriceError::PricedByIndex);
+    }
 
     if !is_controller(&caller) {
         let oracle_id = asset_config

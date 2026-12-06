@@ -13,6 +13,7 @@ mod engine;
 mod fork;
 mod migration;
 mod oracle_engine;
+mod prices;
 mod reassign;
 mod risk;
 mod settlement;

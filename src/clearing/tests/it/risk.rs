@@ -39,7 +39,7 @@ const PAST_TIMELOCK: Duration = Duration::from_secs(48 * 3_600 + 1);
 
 const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 
-fn btc_params() -> SetUnderlyingRiskParamsParams {
+pub(crate) fn btc_params() -> SetUnderlyingRiskParamsParams {
     SetUnderlyingRiskParamsParams {
         underlying: "btc".to_owned(),
         lambda: DecimalValue::new(94, 2),
@@ -89,12 +89,12 @@ fn off_chain_sha256(points: &[PricePointInput]) -> String {
 }
 
 /// Thin wrappers over the risk endpoints.
-struct Risk<'a> {
-    env: &'a TestSetup,
+pub(crate) struct Risk<'a> {
+    pub(crate) env: &'a TestSetup,
 }
 
 impl Risk<'_> {
-    fn update<T>(&self, caller: Principal, method: &str, arg: impl CandidType) -> T
+    pub(crate) fn update<T>(&self, caller: Principal, method: &str, arg: impl CandidType) -> T
     where
         T: for<'de> Deserialize<'de> + CandidType,
     {
@@ -116,7 +116,7 @@ impl Risk<'_> {
         )
     }
 
-    fn execute(&self, caller: Principal, action_id: u64) -> RiskUnitResult {
+    pub(crate) fn execute(&self, caller: Principal, action_id: u64) -> RiskUnitResult {
         self.update(
             caller,
             "execute_pending_action",
@@ -124,13 +124,13 @@ impl Risk<'_> {
         )
     }
 
-    fn pass_timelock(&self) {
+    pub(crate) fn pass_timelock(&self) {
         self.env.pic.advance_time(PAST_TIMELOCK);
         self.env.pic.tick();
     }
 
     /// Grants the role through the timelock, executed by the controller.
-    fn make_admin(&self, principal: Principal) {
+    pub(crate) fn make_admin(&self, principal: Principal) {
         let RiskIdResult::Ok(action) = self.propose_admin(principal) else {
             panic!("add_risk_admin failed");
         };
@@ -543,15 +543,16 @@ fn risk_engine_lifecycle_through_the_timelock() {
     every_change_is_in_the_audit_log(&risk, admin, outsider, add_admin, activation);
 }
 
-/// Pending actions and the history survive an upgrade, and the sampler stays off after it.
+/// Pending actions and the history survive an upgrade, and an oracle price never feeds the history:
+/// only an index does.
 #[test]
-fn risk_state_survives_an_upgrade_and_the_sampler_stays_off() {
+fn risk_state_survives_an_upgrade_and_oracle_prices_stay_out_of_the_history() {
     let env = TestSetup::default();
     let risk = Risk { env: &env };
     let admin = test_user(62);
     risk.make_admin(admin);
 
-    // Feed BTC from an oracle asset with a fresh price: an armed sampler would record it.
+    // Map BTC to an oracle asset with a fresh price: without an index it must not be sampled.
     let mut params = btc_params();
     params.oracle_asset_id = Some("SMP".to_owned());
     assert!(matches!(
@@ -613,7 +614,7 @@ fn risk_state_survives_an_upgrade_and_the_sampler_stays_off() {
     let today = u32::try_from(now_ns / NS_PER_DAY).unwrap();
     assert!(
         risk.history(Some(today)).is_empty(),
-        "the sampler must not run in phase 1"
+        "an oracle price must not feed the history"
     );
 
     // The pending lowering still executes after the upgrade.

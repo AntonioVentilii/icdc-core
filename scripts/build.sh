@@ -15,3 +15,4 @@ gzip -c target/wasm32-unknown-unknown/release/minter.wasm >target/wasm32-unknown
 # Download dependencies for integration tests
 ./scripts/download.ledger.sh
 ./scripts/download.icp.sh
+./scripts/download.xrc_mock.sh

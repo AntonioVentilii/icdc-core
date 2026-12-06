@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 use shared::types::{AssetId, DecimalValue};
 
 use super::errors::RiskError;
+use crate::risk::index::IndexAttempt;
 
 macro_rules! risk_result {
     ($name:ident, $ok:ty) => {
@@ -46,6 +47,9 @@ risk_result!(RiskGovernanceResult, RiskGovernanceView);
 risk_result!(UnderlyingRiskParamsResult, Vec<UnderlyingRiskParamsView>);
 risk_result!(CalendarEventsResult, Vec<CalendarEventView>);
 risk_result!(PendingActionsResult, Vec<PendingActionView>);
+risk_result!(IndexResult, Box<IndexView>);
+risk_result!(IndicesResult, Vec<IndexView>);
+risk_result!(PriceParamsResult, PriceParamsView);
 
 /// Whether a requested change took effect or waits behind the timelock.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -119,6 +123,15 @@ pub enum PendingActionKindView {
     AddRiskAdmin {
         principal: Principal,
     },
+    ChangeIndexParams {
+        underlying: String,
+        from: IndexParamsView,
+        to: IndexParamsView,
+    },
+    ChangeXrcIndexInterval {
+        from_ns: u64,
+        to_ns: u64,
+    },
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -178,4 +191,50 @@ pub struct VolatilityView {
     pub mpor_volatility_time: DecimalValue,
     /// `k x global_k`.
     pub k_effective: DecimalValue,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct IndexParamsView {
+    pub xrc_symbol: String,
+    pub min_sources: u32,
+    pub jump_limit: DecimalValue,
+    pub stale_after_ns: u64,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct IndexValueView {
+    /// USD per unit of the underlying.
+    pub price: DecimalValue,
+    /// When the source observed the price.
+    pub observed_at_ns: u64,
+    /// Number of exchanges that answered.
+    pub sources: u32,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IndexStatusView {
+    Live,
+    /// Live, with a move beyond the jump limit waiting for confirmation.
+    JumpPending,
+    /// Never accepted, or older than `stale_after` (a jump held unconfirmed does not refresh it).
+    Stale,
+}
+
+/// The price index of an underlying.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct IndexView {
+    pub underlying: String,
+    pub params: IndexParamsView,
+    pub status: IndexStatusView,
+    pub value: Option<IndexValueView>,
+    /// A move beyond the jump limit, waiting for confirmation.
+    pub pending_jump: Option<IndexValueView>,
+    pub last_attempt: Option<IndexAttempt>,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct PriceParamsView {
+    pub xrc_canister: Principal,
+    pub xrc_index_interval_ns: u64,
+    pub stale_multiplier: DecimalValue,
 }

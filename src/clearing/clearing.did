@@ -581,6 +581,58 @@ type HttpResponse = record {
 	// The HTTP status code.
 	status_code : nat16
 };
+// The last rate offered to an index, kept so a failing source is visible.
+type IndexAttempt = record { at_ns : nat64; outcome : IndexAttemptOutcome };
+// What happened to the last rate offered to an index.
+type IndexAttemptOutcome = variant {
+	// The rate is not later than the current index.
+	NotNewer;
+	// The call itself failed.
+	CallFailed : text;
+	// Fewer exchanges answered than `min_sources`.
+	TooFewSources : record { required : nat32; received : nat32 };
+	// The answer could not be used (an error from the source, a malformed rate).
+	Rejected : text;
+	// The rate confirmed a pending jump and became the index.
+	JumpConfirmed;
+	// The rate became the index.
+	Accepted;
+	// The rate moved beyond the jump limit and waits for confirmation.
+	JumpPending
+};
+type IndexParamsView = record {
+	jump_limit : DecimalValue;
+	min_sources : nat32;
+	stale_after_ns : nat64;
+	xrc_symbol : text
+};
+type IndexResult = variant { Ok : IndexView; Err : RiskError };
+type IndexStatusView = variant {
+	// Never accepted, or older than `stale_after` (a jump held unconfirmed does not refresh it).
+	Stale;
+	Live;
+	// Live, with a move beyond the jump limit waiting for confirmation.
+	JumpPending
+};
+type IndexValueView = record {
+	// When the source observed the price.
+	observed_at_ns : nat64;
+	// Number of exchanges that answered.
+	sources : nat32;
+	// USD per unit of the underlying.
+	price : DecimalValue
+};
+// The price index of an underlying.
+type IndexView = record {
+	status : IndexStatusView;
+	// A move beyond the jump limit, waiting for confirmation.
+	pending_jump : opt IndexValueView;
+	value : opt IndexValueView;
+	underlying : text;
+	params : IndexParamsView;
+	last_attempt : opt IndexAttempt
+};
+type IndicesResult = variant { Ok : vec IndexView; Err : RiskError };
 // One principal's standing within a leaderboard window.
 //
 // The shape is intentionally an **aggregate**: it exposes only window totals
@@ -874,8 +926,14 @@ type PayoutUnit = variant {
 type PendingActionKindView = variant {
 	ChangeTimelockDuration : record { to_ns : nat64; from_ns : nat64 };
 	ActivateHistoryUpload : HistoryUploadParams;
+	ChangeIndexParams : record {
+		to : IndexParamsView;
+		from : IndexParamsView;
+		underlying : text
+	};
 	LowerGlobalRiskMultiplier : record { to : DecimalValue; from : DecimalValue };
 	AddRiskAdmin : RiskAdminParams;
+	ChangeXrcIndexInterval : record { to_ns : nat64; from_ns : nat64 };
 	LowerRiskMultiplier : record {
 		to : DecimalValue;
 		from : DecimalValue;
@@ -972,6 +1030,12 @@ type PriceHistoryInterval = variant {
 	Hour
 };
 type PriceHistoryResult = variant { Ok : vec PricePointInput; Err : RiskError };
+type PriceParamsResult = variant { Ok : PriceParamsView; Err : RiskError };
+type PriceParamsView = record {
+	xrc_canister : principal;
+	xrc_index_interval_ns : nat64;
+	stale_multiplier : DecimalValue
+};
 type PricePointInput = record {
 	// Days since the Unix epoch, UTC.
 	date : nat32;
@@ -1355,7 +1419,19 @@ type SeriesTradedVolume = record {
 	trade_count : nat64
 };
 type SetGlobalRiskMultiplierParams = record { k : DecimalValue };
+type SetIndexParamsParams = record {
+	// Largest move from the current index accepted without confirmation, as a fraction.
+	jump_limit : DecimalValue;
+	// Minimum number of exchanges that must have answered for a rate to be accepted.
+	min_sources : nat32;
+	underlying : text;
+	// Age after which the index is stale.
+	stale_after_ns : nat64;
+	// Symbol of the underlying at the Exchange Rate Canister, quoted against USD.
+	xrc_symbol : text
+};
 type SetRiskMultiplierParams = record { k : DecimalValue; underlying : text };
+type SetStaleMultiplierParams = record { multiplier : DecimalValue };
 type SetTimelockDurationParams = record { duration_ns : nat64 };
 type SetUnderlyingRiskParamsParams = record {
 	weekend_weight : DecimalValue;
@@ -1364,9 +1440,11 @@ type SetUnderlyingRiskParamsParams = record {
 	// Underlying identifier, for example `BTC` or `EUR`. Canonicalized to upper case.
 	underlying : text;
 	mpor_days : nat32;
-	// Collateral asset whose oracle price feeds the daily history, if any.
+	// Collateral asset priced by this underlying's index, if any.
 	oracle_asset_id : opt text
 };
+type SetXrcCanisterParams = record { canister_id : principal };
+type SetXrcIndexIntervalParams = record { interval_ns : nat64 };
 // Input parameters for initiating a series settlement.
 type SettleSeriesParams = record {
 	// The derivative series identifier.
@@ -1765,6 +1843,8 @@ type UpdateAssetMetricsParams = record {
 type UpdateAssetPriceError = variant {
 	AssetNotFound;
 	AssetMetricsNotInitialized;
+	// The asset is priced by a risk index (`get_index`), not by an oracle.
+	PricedByIndex;
 	OracleNotConfigured;
 	Common : CommonError
 };
@@ -2109,6 +2189,8 @@ service : (Config) -> {
 	get_history_upload_points : (GetHistoryUploadPointsParams) -> (
 		PriceHistoryResult
 	) query;
+	// The price index of an underlying: value, status, pending jump and last attempt.
+	get_index : (UnderlyingParams) -> (IndexResult) query;
 	// Retrieves all active limit orders for the caller.
 	get_orders : () -> (vec LimitOrder) query;
 	// Retrieves a specific position for the caller.
@@ -2118,6 +2200,8 @@ service : (Config) -> {
 	// A page of a configured underlying's active daily price history. An underlying that is not
 	// configured is an error, so it cannot be mistaken for one with no history yet.
 	get_price_history : (GetPriceHistoryParams) -> (PriceHistoryResult) query;
+	// The global parameters of the price indices.
+	get_price_params : () -> (PriceParamsResult) query;
 	// Returns the principal of the Series Registry canister.
 	get_registry_canister : () -> (principal) query;
 	// Risk administrators and global parameters.
@@ -2171,6 +2255,8 @@ service : (Config) -> {
 	list_calendar_events : (UnderlyingParams) -> (CalendarEventsResult) query;
 	// Returns a list of all supported collateral assets with their metrics.
 	list_collateral_assets : () -> (vec CollateralAssetInfo) query;
+	// Every price index.
+	list_indices : () -> (IndicesResult) query;
 	// Returns ranked standings for a calendar window (this week / this month / all
 	// time), derived from settled-position `PnL`, with each entry's prior-window
 	// rank for ↑/↓ deltas and stable cursor pagination.
@@ -2332,6 +2418,10 @@ service : (Config) -> {
 	set_global_risk_multiplier : (SetGlobalRiskMultiplierParams) -> (
 		RiskChangeResult
 	);
+	// Configures the price index of an underlying, fed by the Exchange Rate Canister. The first
+	// configuration and a change that only tightens it apply at once; a loosening, or a change of
+	// symbol, waits behind the timelock.
+	set_index_params : (SetIndexParamsParams) -> (RiskChangeResult);
 	// Sets the principal of the Series Registry canister.
 	//
 	// This principal is used to discover and validate derivative series.
@@ -2341,6 +2431,9 @@ service : (Config) -> {
 	// raise withdraws any pending lowering of the same multiplier. Controllers may raise (an emergency
 	// brake) but only risk administrators may propose lowering.
 	set_risk_multiplier : (SetRiskMultiplierParams) -> (RiskChangeResult);
+	// Sets the IM multiplier applied while an index is stale, within the multiplier bounds. Not yet
+	// an input to margin.
+	set_stale_multiplier : (SetStaleMultiplierParams) -> (RiskUnitResult);
 	// Lengthens the timelock immediately up to twice its current value, or proposes any other change
 	// (shortening, or lengthening beyond twice) through the timelock itself. Bounded to 24 hours to 7
 	// days.
@@ -2350,6 +2443,11 @@ service : (Config) -> {
 	set_underlying_risk_params : (SetUnderlyingRiskParamsParams) -> (
 		RiskUnitResult
 	);
+	// Points the indices at another Exchange Rate Canister, for a test or local deployment.
+	set_xrc_canister : (SetXrcCanisterParams) -> (RiskUnitResult);
+	// Shortens the time between index rounds at once, or proposes lengthening it through the
+	// timelock. Bounded to 1 minute to 1 hour.
+	set_xrc_index_interval : (SetXrcIndexIntervalParams) -> (RiskChangeResult);
 	// Settles a derivative series at a specific price.
 	//
 	// This is a background operation consisting of:
@@ -2394,7 +2492,8 @@ service : (Config) -> {
 	update_asset_metrics : (UpdateAssetMetricsParams) -> ();
 	// Updates the price of an asset.
 	//
-	// This method can be called by canister controllers or authorized oracles.
+	// This method can be called by canister controllers or authorized oracles. It is rejected for an
+	// asset priced by a risk index (`get_index`) once that index has a value.
 	update_asset_price : (UpdateAssetPriceParams) -> (UpdateAssetPriceResult);
 	// Updates which balance domains may hold this collateral asset (deposits and withdrawals).
 	//
