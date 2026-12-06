@@ -79,8 +79,8 @@ When two sources disagree, the higher one wins:
 1. The code, as it is on the default branch.
 2. CI: the checks that must pass.
 3. `CODEOWNERS`: who reviews what.
-4. The repository's `docs/ai/**` pages.
-5. Its `AGENTS.md`, and this page.
+4. The repository's `docs/ai/**` pages, this standard included.
+5. Its `AGENTS.md`.
 6. Tool layers: `CLAUDE.md`, `.cursor/rules`, Copilot instructions and the like. They point to `AGENTS.md` and never contradict it.
 
 A contradiction is a bug in the lower source. Do not pick a side silently: stop and ask the owner, or fix the lower source in its own change.

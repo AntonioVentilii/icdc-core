@@ -4,16 +4,17 @@ The agent docs of `icdc-core`. Start from [`AGENTS.md`](../../AGENTS.md); the ru
 
 ## Working rules
 
-| Page                               | What it holds                                                           |
-| ---------------------------------- | ----------------------------------------------------------------------- |
-| [`governance.md`](governance.md)   | Generated and protected paths, what needs approval, the meta-update map |
-| [`structure.md`](structure.md)     | Crates, folders, where new code goes, dependency direction              |
-| [`patterns.md`](patterns.md)       | The patterns to copy, with examples, and the anti-patterns not to       |
-| [`reusability.md`](reusability.md) | The catalog of existing types, helpers, constants, guards and fixtures  |
-| [`domain.md`](domain.md)           | The economic rules: atomicity, settlement, vault, vUSD, invariants      |
-| [`migrations.md`](migrations.md)   | How persisted state changes across upgrades                             |
-| [`testing.md`](testing.md)         | Unit and integration tests: where, how, commands                        |
-| [`pr-and-ci.md`](pr-and-ci.md)     | PR title and body, local gates, CI jobs, updating and reviewing PRs     |
+| Page                                   | What it holds                                                                       |
+| -------------------------------------- | ----------------------------------------------------------------------------------- |
+| [`code-standard.md`](code-standard.md) | The code standard: the numbered rules every change follows, and the truth hierarchy |
+| [`governance.md`](governance.md)       | Generated and protected paths, what needs approval, the meta-update map             |
+| [`structure.md`](structure.md)         | Crates, folders, where new code goes, dependency direction                          |
+| [`patterns.md`](patterns.md)           | The patterns to copy, with examples, and the anti-patterns not to                   |
+| [`reusability.md`](reusability.md)     | The catalog of existing types, helpers, constants, guards and fixtures              |
+| [`domain.md`](domain.md)               | The economic rules: atomicity, settlement, vault, vUSD, invariants                  |
+| [`migrations.md`](migrations.md)       | How persisted state changes across upgrades                                         |
+| [`testing.md`](testing.md)             | Unit and integration tests: where, how, commands                                    |
+| [`pr-and-ci.md`](pr-and-ci.md)         | PR title and body, local gates, CI jobs, updating and reviewing PRs                 |
 
 ## Workflows
 
