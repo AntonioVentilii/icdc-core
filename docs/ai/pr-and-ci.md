@@ -268,8 +268,9 @@ that improves the code, never raise it.
   testing rules.
 - **`breaking-interface` failed** → a canister's candid interface is no
   longer backward compatible with the base branch: a method, a field or a
-  variant was removed or changed, or a variant was added to a result
-  (old clients cannot decode it). Reproduce locally against the branch
+  variant was removed or changed, a variant was added to a result (old
+  clients cannot decode it), or a canister was removed. Interfaces are
+  paired by canister name, so moving a `.did` is still checked. Reproduce locally against the branch
   you are targeting, with the `didc` version pinned in
   [`dev-tools.json`](../../dev-tools.json) on your `PATH`
   (`scripts/setup didc` installs it on Linux):

@@ -7,12 +7,13 @@ print_help() {
 	Checks that each canister's Candid interface is still backward-compatible
 	with a baseline (by default the PR's base branch).
 
-	For every local candid file declared in dfx.json (\`.canisters[].candid\`
-	under \`src/\`), the working-tree interface is compared against the same file
-	at the baseline commit using \`didc check <new> <old>\`, which succeeds only
-	when <new> is a Candid subtype of <old>. Compatible evolutions (adding a new
-	method, adding an optional record field, …) pass; removing a method or
-	changing an existing signature fails.
+	Every canister of the baseline that has a candid file under \`src/\` in dfx.json
+	is paired by name with its candid file in the working tree, and the two are
+	compared with \`didc check <new> <old>\`, which succeeds only when <new> is a
+	Candid subtype of <old>. Compatible evolutions (adding a new method, adding an
+	optional record field, ...) pass; removing a method, changing an existing
+	signature or removing the canister fails. Moving a canister's candid file is
+	still checked; a canister added since the baseline has nothing to break.
 
 	A failure means the change is BREAKING: the PR must be marked as such with a
 	Conventional Commits \`!\` in the title AND a \`BREAKING CHANGE:\` footer in the
@@ -50,8 +51,8 @@ BASELINE_COMMIT="$(git rev-parse --verify --quiet "${BASELINE}^{commit}")" || {
   exit 1
 }
 
-candid_files="$("$(dirname "$0")/list.did.sh")"
-mapfile -t CANDID_FILES <<<"$candid_files"
+current="$("$(dirname "$0")/list.did.sh")"
+baseline="$("$(dirname "$0")/list.did.sh" "$BASELINE_COMMIT")"
 
 old_did="$(mktemp)"
 trap 'rm -f "$old_did"' EXIT
@@ -60,36 +61,37 @@ echo "Comparing candid interfaces against baseline: $BASELINE"
 
 incompatible=()
 checked=0
-for candid in "${CANDID_FILES[@]}"; do
-  if [[ ! -f "$candid" ]]; then
-    echo "  - $candid: skipped (absent in working tree)"
+while IFS=$'\t' read -r -u 3 canister old_path; do
+  if ! git cat-file -e "$BASELINE_COMMIT:$old_path" 2>/dev/null; then
+    echo "  - $canister: skipped (no committed interface at baseline)"
     continue
   fi
 
-  # A canister that does not exist at the (validated) baseline commit is brand
-  # new: there is no prior interface to break, so nothing to check.
-  if ! git cat-file -e "$BASELINE_COMMIT:$candid" 2>/dev/null; then
-    echo "  - $candid: skipped (new interface, absent at baseline)"
+  # Paired by canister name, not by path, so a moved .did is still compared.
+  new_path="$(awk -F'\t' -v canister="$canister" '$1 == canister { print $2 }' <<<"$current")"
+  if [[ -z "$new_path" || ! -f "$new_path" ]]; then
+    echo "  - $canister: REMOVED (the baseline interface has no counterpart)"
+    incompatible+=("$canister")
     continue
   fi
 
-  git show "$BASELINE_COMMIT:$candid" >"$old_did"
+  git show "$BASELINE_COMMIT:$old_path" >"$old_did"
 
   checked=$((checked + 1))
-  if didc check "$candid" "$old_did"; then
-    echo "  - $candid: compatible"
+  if didc check "$new_path" "$old_did"; then
+    echo "  - $canister ($new_path): compatible"
   else
-    echo "  - $candid: INCOMPATIBLE (not a subtype of the baseline interface)"
-    incompatible+=("$candid")
+    echo "  - $canister ($new_path): INCOMPATIBLE (not a subtype of the baseline interface)"
+    incompatible+=("$canister")
   fi
-done
+done 3<<<"$baseline"
 
 echo "Checked $checked candid interface(s)."
 
 if ((${#incompatible[@]})); then
   {
     echo
-    echo "ERROR: The following candid interfaces are NOT backward-compatible with the baseline:"
+    echo "ERROR: The candid interfaces of these canisters are NOT backward-compatible with the baseline:"
     printf '  - %s\n' "${incompatible[@]}"
     cat <<-EOF
 	This is a BREAKING change. If it is intentional, declare it on the PR using the

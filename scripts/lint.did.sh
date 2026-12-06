@@ -14,7 +14,7 @@ print_help() {
   exit 0
 }
 
-candid_files="$("$(dirname "$0")/list.did.sh")"
+candid_files="$("$(dirname "$0")/list.did.sh" | cut -f2)"
 mapfile -t CANDID_FILES <<<"$candid_files"
 
 has_result_types() {
