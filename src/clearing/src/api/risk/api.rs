@@ -593,7 +593,8 @@ pub fn get_history_upload_points(params: GetHistoryUploadPointsParams) -> PriceH
         .into()
 }
 
-/// A page of an underlying's active daily price history.
+/// A page of a configured underlying's active daily price history. An underlying that is not
+/// configured is an error, so it cannot be mistaken for one with no history yet.
 #[query]
 #[must_use]
 pub fn get_price_history(params: GetPriceHistoryParams) -> PriceHistoryResult {
@@ -602,16 +603,11 @@ pub fn get_price_history(params: GetPriceHistoryParams) -> PriceHistoryResult {
         from_date,
         limit,
     } = params;
-    canonical_underlying(&underlying)
-        .and_then(|underlying| {
-            RISK_STATE.with(|s| {
-                let s = s.borrow();
-                let points = s
-                    .histories
-                    .get(&underlying)
-                    .map_or(&[][..], |h| h.range(from_date.unwrap_or(0), u32::MAX));
-                points_view(points, page_limit(limit))
-            })
+    RISK_STATE
+        .with(|s| {
+            let s = s.borrow();
+            let points = s.price_history(&underlying, from_date.unwrap_or(0))?;
+            points_view(points, page_limit(limit))
         })
         .into()
 }
