@@ -226,6 +226,10 @@ build/download scripts for integration), never on `github.sha`, and
 are saved from `main` only. Branches restore `main`'s entry; saving
 per commit or per branch fills the 10 GB repo quota and evicts it.
 
+The `tests.yml` jobs cancel a run on any branch but `main` when a newer
+push to the same branch starts, so only the latest commit spends a
+runner.
+
 ### Ratchets
 
 The `lint` job also enforces quality gates whose thresholds are the

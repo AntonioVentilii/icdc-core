@@ -18,7 +18,9 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency:
       group: tests-unit-${{ github.ref }}
-      cancel-in-progress: false
+      # A newer push to the same branch makes this run worthless, so stop it
+      # and free the runner. `main` runs to completion: it saves the caches.
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +74,9 @@ jobs:
     runs-on: ubuntu-24.04
     concurrency:
       group: tests-integration-${{ github.ref }}
-      cancel-in-progress: false
+      # A newer push to the same branch makes this run worthless, so stop it
+      # and free the runner. `main` runs to completion: it saves the caches.
+      cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
