@@ -31,6 +31,10 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `minter.rs`: minter `Config`, `MinterArg`, `UpgradeArg`, `MintParams`, `MintResult`, `ConfigResult`.
 - `status.rs`: `CanisterStatus`.
 
+### Guards (`guards.rs`)
+
+- `caller_is_not_anonymous`, `caller_is_controller`: the endpoint guards every canister uses. Each canister's `guards.rs` re-exports them.
+
 ### Migrations (`migrations/mod.rs`)
 
 - `LegacySeries`, `upgrade_series`, `resolution_from_description`, `NO_RESOLUTION_PLACEHOLDER`: the shared series backfill both canisters apply in `restore_state`.
@@ -55,7 +59,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `payoffs/mod.rs`: `get_unit_payoff`, `get_settlement_value`, `get_required_margin`, `PayoffError`; `payoffs/fees.rs`: `calculate_settlement_fee`; `payoffs/utils.rs`: `scale_price`; `payoffs/types.rs`: `RoundingMode`.
 - `assets/asset/handler.rs`: `get_handler`, `AssetHandler` (`balance_of`, `transfer`, `transfer_from`, `get_fee`); `assets/icrc/handler.rs`: `IcrcHandler` (also `get_symbol`, `get_decimals`, `get_metadata`), `IcrcMetadata`; `assets/evm/`: `EvmHandler`, the EVM RPC client.
 - `api/trade/api.rs`: `validate_no_arbitrage`, `mint_complete_set_logic`, `redeem_complete_set_logic`, `submit_market_order_impl`.
-- `risk/fixed.rs`: `Fixed` (`checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_div_int`, `ln`, `sqrt`, `from_ratio`, `from_decimal`), `FixedError`; `risk/params.rs`: `Bounds`, `UnderlyingRiskParams`, `GlobalRiskParams`; `risk/timelock.rs`: `TimelockedAction`, `ActionKey`, `PendingAction`; `risk/history.rs`: `PriceHistory` (`merge`, `append_if_new`, `range`, `remove_range`), `PricePoint`, `HistoryUpload`, `canonical_sha256`; `risk/volatility.rs`: `estimate`, `VolatilityEstimate`; `risk/calendar.rs`: `CalendarEvent`, `day_weight`, `is_weekend`; `risk/state.rs`: `RiskState`, `effective_multiplier`; `risk/index.rs`: `IndexParams` (`validate`, `tightens`), `UnderlyingIndex` (`offer`, `status`, `is_established`), `IndexValue`, `PriceState`; `risk/prices.rs`: `RiskState::price_state`, `is_priced_by_index`, `index_status`, `collateral_priced_by`, `is_deleveraging_only`, `deleveraging_only_series`, `deleveraging_only_asset`, `stale_factor`; `risk/index.rs`: `index_underlying_of` (the index a series' underlying maps to); `risk/xrc.rs`: `index_value_from` (an Exchange Rate Canister answer to an index value), `start_index_timer`.
+- `risk/fixed.rs`: `Fixed` (`checked_add`, `checked_sub`, `checked_mul`, `checked_div`, `checked_div_int`, `checked_abs`, `ln`, `exp`, `sqrt`, `from_ratio`, `from_decimal`), `FixedError`; `risk/normal.rs`: `norm_cdf`, `norm_pdf` (the standard normal distribution and density); `risk/black76.rs`: `Black76` (`new`, `price`, `vega`, `intrinsic`, `implied_stdev`: a European option on a forward and the volatility a price implies, with volatility given as the total standard deviation `sigma x sqrt(time)`), `OptionKind`, `Black76Error`, `MAX_STDEV`; `risk/params.rs`: `Bounds`, `UnderlyingRiskParams`, `GlobalRiskParams`; `risk/timelock.rs`: `TimelockedAction`, `ActionKey`, `PendingAction`; `risk/history.rs`: `PriceHistory` (`merge`, `append_if_new`, `range`, `remove_range`), `PricePoint`, `HistoryUpload`, `canonical_sha256`; `risk/volatility.rs`: `estimate`, `VolatilityEstimate`; `risk/calendar.rs`: `CalendarEvent`, `day_weight`, `is_weekend`; `risk/state.rs`: `RiskState`, `effective_multiplier`; `risk/index.rs`: `IndexParams` (`validate`, `tightens`), `UnderlyingIndex` (`offer`, `status`, `is_established`), `IndexValue`, `PriceState`; `risk/prices.rs`: `RiskState::price_state`, `is_priced_by_index`, `index_status`, `collateral_priced_by`, `is_deleveraging_only`, `deleveraging_only_series`, `deleveraging_only_asset`, `stale_factor`; `risk/index.rs`: `index_underlying_of` (the index a series' underlying maps to); `risk/xrc.rs`: `index_value_from` (an Exchange Rate Canister answer to an index value), `start_index_timer`.
 - `api/settlement/api.rs`: `prepare_settlement_impl`, `apply_settlement_accounting_logic`, `settle_series_inner`, `resume_pending_settlements`, `start_settlement_heartbeat`.
 - `api/admin/api.rs`: `resume_due_withdrawals`, `start_withdrawal_heartbeat` (resend withdrawal transfers that failed in transit, collateral and Treasury), `list_stalled_withdrawals`.
 
@@ -76,19 +80,20 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 ### Guards (`guards.rs`)
 
-- `caller_is_not_anonymous`, `caller_is_controller`, `caller_is_risk_admin`, `caller_is_risk_admin_or_controller`.
+- Re-exports the two shared guards.
+- `caller_is_risk_admin`, `caller_is_risk_admin_or_controller`.
 - `caller_is_equity_reader`: a controller, or a principal on `EQUITY_READERS` (set by `set_equity_readers`); guards `aggregate_total_equity`, the one query that returns another principal's own figure.
 
 ## Registry (`src/registry/src/`)
 
-- `guards.rs`: `caller_is_not_anonymous`, `caller_is_controller`, `has_engine_role`, `has_engine_role_on`, `is_engine_creator`, `is_engine_oracle_admin`.
+- `guards.rs`: the two shared guards (re-exported), `has_engine_role`, `has_engine_role_on`, `is_engine_creator`, `is_engine_oracle_admin`.
 - `api/groups.rs`: `is_trading_authorized` (the query the clearing calls before a trade); `api/oracles.rs`: `is_oracle_authorized`; `api/access.rs`: `set_social_limits`, `get_social_limits`.
 - `utils.rs`: `canonical_id_part` (normalise an identifier part).
 - `memory.rs`: `SERIES_STORE`, `ORACLE_STORE`, `GROUPS_STORE`, `ENGINE_STORE`, `SOCIAL_CREATION_LOG`, `SOCIAL_LIMITS`, the id counters, `save_state`, `restore_state`.
 
 ## Minter (`src/minter/src/`)
 
-- `state/mod.rs`: `read_config`, `set_config`, `apply_upgrade`. `utils.rs`: `to_account`. `guards.rs`: `caller_is_authorized` plus the two common guards.
+- `state/mod.rs`: `read_config`, `set_config`, `apply_upgrade`. `utils.rs`: `to_account`. `guards.rs`: `caller_is_authorized`, and the two shared guards (re-exported).
 
 ## Test fixtures
 
@@ -100,4 +105,5 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `utils.sh`: `check_network` (accept `local`, `staging` or `ic`, with or without leading dashes).
 - `init.common.sh`: shared init configuration (token IDs, decimals, prices).
 - `init.market.common.sh`: `resolve_maker_identity`, `place_outcome_orders`, `fetch_and_parse_markets`, `deposit_all_collateral`, `compute_required_base_units`, `read_ledger_balance`, `place_scalar_orders_random`, `place_categorical_orders_random` and their helpers. Market seeders (`init.market.*.sh`) build on these.
-- `build.*.sh`, `download.*.sh`, `did.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`, `send.tokens.sh`: one job each, called from `package.json` and CI.
+- `list.did.sh [REVISION]`: prints each canister built here with its `.did` file (the `src/` entries of `dfx.json`, at a git revision if given), one `<canister><TAB><path>` per line. Every script that walks the Candid interfaces (`lint.did.sh`, `check.did.compat.sh`) reads them from it.
+- `build.*.sh`, `download.*.sh`, `did.sh`, `check.did.compat.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`, `send.tokens.sh`: one job each, called from `package.json` and CI.

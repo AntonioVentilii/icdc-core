@@ -25,6 +25,9 @@ jobs:
       group: checks-pr-title-${{ github.ref }}
       cancel-in-progress: false
     permissions: {}
+    outputs:
+      # 'true' when the title carries the breaking-change '!', read by breaking-interface.
+      breaking: ${{ steps.title.outputs.breaking }}
 
     steps:
       - name: Skip outside pull requests
@@ -33,14 +36,18 @@ jobs:
 
       - name: Validate Conventional Commit PR title (scope required)
         if: github.event_name == 'pull_request'
+        id: title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
           # Scope is REQUIRED: type(scope): description, or type(scope)!: … for a breaking change.
-          pattern='^(feat|fix|perf|deps|revert|docs|style|chore|refactor|test|build|ci)\([-a-zA-Z0-9,._/]+\)!?: .+$'
+          pattern='^(feat|fix|perf|deps|revert|docs|style|chore|refactor|test|build|ci)\([-a-zA-Z0-9,._/]+\)(!?): .+$'
 
           if [[ "$PR_TITLE" =~ $pattern ]]; then
             echo "PR title OK."
+            if [[ "${BASH_REMATCH[2]}" == "!" ]]; then
+              echo "breaking=true" >>"$GITHUB_OUTPUT"
+            fi
             exit 0
           fi
 
@@ -192,10 +199,66 @@ jobs:
             target
           key: ${{ steps.cache-did.outputs.cache-primary-key }}
 
+  breaking-interface:
+    name: Breaking Interface
+    needs: ['pr-title']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: checks-breaking-interface-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+
+    steps:
+      - name: Skip outside pull requests
+        if: github.event_name != 'pull_request'
+        run: echo "Breaking-interface check only runs for pull_request events."
+
+      - name: Check whether the PR body declares a breaking change
+        if: github.event_name == 'pull_request'
+        id: footer
+        env:
+          DESCRIPTION: ${{ github.event.pull_request.body }}
+        run: |
+          # A Conventional Commits footer line, e.g.  BREAKING CHANGE: the settlement API is now incompatible
+          if grep -qE '^BREAKING[ -]CHANGE: ' <<<"$DESCRIPTION"; then
+            echo "breaking=true" | tee -a "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Decide whether to enforce compatibility
+        # A PR is exempt only when it declares the break twice: the '!' in the
+        # title (read by pr-title) and the footer in the body. The condition
+        # lives in `if:` (expression context, not shell) so no PR text is
+        # expanded into a run block.
+        if: >-
+          github.event_name == 'pull_request'
+          && !(needs.pr-title.outputs.breaking == 'true' && steps.footer.outputs.breaking == 'true')
+        id: gate
+        run: echo "enforce=true" | tee -a "$GITHUB_OUTPUT" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Checkout
+        if: steps.gate.outputs.enforce == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The base commit must be in the local history to read the old interfaces.
+          fetch-depth: 0
+
+      - name: Install didc
+        if: steps.gate.outputs.enforce == 'true'
+        run: scripts/setup didc
+
+      - name: Check candid backward compatibility against the base branch
+        if: steps.gate.outputs.enforce == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: scripts/check.did.compat.sh "$BASE_SHA"
+
   checks-pass:
     name: Checks Pass
     if: always()
-    needs: ['pr-title', 'format', 'lint', 'did']
+    needs: ['pr-title', 'format', 'lint', 'did', 'breaking-interface']
     runs-on: ubuntu-24.04
     concurrency:
       group: checks-pass-${{ github.ref }}
