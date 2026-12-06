@@ -213,11 +213,21 @@ impl<'a> Prices<'a> {
         )
     }
 
-    /// Lets one round of the index timer run, with its call to the mock.
+    /// Lets one round of the index timer run, with its call to the mock. How many ticks the timer,
+    /// the call and its reply take is up to `PocketIC` (one on a freshly deployed instance, several
+    /// on one started from a saved fixture), so this ticks until the round records its attempt.
     fn round(&self) {
         let pic = &self.env().pic;
+        let attempt_at = || self.index().last_attempt.map(|attempt| attempt.at_ns);
+        let before = attempt_at();
         pic.advance_time(MINUTE + Duration::from_secs(1));
         for _ in 0..6 {
+            pic.tick();
+        }
+        for _ in 0..20 {
+            if attempt_at() != before {
+                return;
+            }
             pic.tick();
         }
     }
