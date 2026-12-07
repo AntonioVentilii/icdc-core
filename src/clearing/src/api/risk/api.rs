@@ -1177,22 +1177,37 @@ fn underlying_stress_view(
     })
 }
 
-fn portfolio_stress_view(stress: &PortfolioStress, now_ns: u64) -> PortfolioStressView {
-    PortfolioStressView {
+/// The view of `stress`. The total is absent only when an underlying has no answer, which that
+/// underlying's entry names; a total that cannot be computed from answered underlyings fails the
+/// whole view with the arithmetic error.
+fn portfolio_stress_view(
+    stress: &PortfolioStress,
+    now_ns: u64,
+) -> Result<PortfolioStressView, StressError> {
+    let underlyings: Vec<UnderlyingStressView> = stress
+        .underlyings
+        .iter()
+        .map(|(underlying, stress)| UnderlyingStressView {
+            underlying: underlying.clone(),
+            stress: match stress.clone().and_then(|s| underlying_stress_view(&s)) {
+                Ok(view) => UnderlyingStressResult::Ok(view),
+                Err(error) => UnderlyingStressResult::Err(error),
+            },
+        })
+        .collect();
+    let answered = underlyings
+        .iter()
+        .all(|view| matches!(view.stress, UnderlyingStressResult::Ok(_)));
+    let loss_usd = if answered {
+        Some(stress.loss().and_then(stress_decimal)?)
+    } else {
+        None
+    };
+    Ok(PortfolioStressView {
         time_ns: now_ns,
-        underlyings: stress
-            .underlyings
-            .iter()
-            .map(|(underlying, stress)| UnderlyingStressView {
-                underlying: underlying.clone(),
-                stress: match stress.clone().and_then(|s| underlying_stress_view(&s)) {
-                    Ok(view) => UnderlyingStressResult::Ok(view),
-                    Err(error) => UnderlyingStressResult::Err(error),
-                },
-            })
-            .collect(),
-        loss_usd: stress.loss().and_then(stress_decimal).ok(),
-    }
+        underlyings,
+        loss_usd,
+    })
 }
 
 /// The stressed loss of the positions `user` holds in `domain`, by underlying.
@@ -1211,7 +1226,7 @@ fn get_stress_losses_impl(
         .map(|((_, series_id, _), position)| (series_id.clone(), position.net_qty))
         .collect();
     let stress = Stresser::new(state, orders, now_ns).portfolio(series, domain, &holdings)?;
-    Ok(portfolio_stress_view(&stress, now_ns))
+    portfolio_stress_view(&stress, now_ns)
 }
 
 /// Adds a historical extreme to the stress scenarios of an underlying. It applies at once: one
@@ -1352,7 +1367,9 @@ mod tests {
     use candid::Principal;
     use shared::types::{BalanceDomain, DecimalValue, PayoffType, Series, SeriesId};
 
-    use super::{get_marks_impl, get_stress_losses_impl, MAX_MARKS_PER_QUERY};
+    use super::{
+        get_marks_impl, get_stress_losses_impl, portfolio_stress_view, MAX_MARKS_PER_QUERY,
+    };
     use crate::{
         api::risk::{
             errors::{MarkError, RiskError, StressError},
@@ -1362,11 +1379,14 @@ mod tests {
             },
         },
         risk::{
-            fixed::{DECIMALS, SCALE},
+            fixed::{Fixed, DECIMALS, SCALE},
             marks::tests::{admin, percent, series, state, NOW},
             params::YEAR_NS,
             state::RiskState,
-            stress::NewStressScenario,
+            stress::{
+                CasePnl, Direction, NewStressScenario, PortfolioStress, StressCase,
+                UnderlyingStress, VolatilityState,
+            },
         },
         types::{
             margin::{Position, PositionsMap},
@@ -1547,6 +1567,51 @@ mod tests {
         assert!(matches!(
             stressed.losses(holder(), BalanceDomain::Settlement),
             Err(StressError::UnknownSeries(_))
+        ));
+    }
+
+    fn stress_with_pnl(pnl: Fixed) -> UnderlyingStress {
+        UnderlyingStress {
+            cases: vec![CasePnl {
+                case: StressCase {
+                    scenario_id: 0,
+                    direction: Direction::Down,
+                    volatility: VolatilityState::Unchanged,
+                },
+                pnl,
+            }],
+            expired: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn a_total_that_does_not_fit_fails_the_view_and_an_unanswered_underlying_leaves_it_absent() {
+        let half = Fixed::from_raw(-(i128::MAX / 2) - 10);
+        let overflowing = PortfolioStress {
+            underlyings: BTreeMap::from([
+                ("BTC".to_owned(), Ok(stress_with_pnl(half))),
+                ("ETH".to_owned(), Ok(stress_with_pnl(half))),
+            ]),
+        };
+        assert!(matches!(
+            portfolio_stress_view(&overflowing, NOW),
+            Err(StressError::ArithmeticError(_))
+        ));
+
+        let unanswered = PortfolioStress {
+            underlyings: BTreeMap::from([
+                ("BTC".to_owned(), Ok(stress_with_pnl(half))),
+                (
+                    "ETH".to_owned(),
+                    Err(StressError::NoScenarios("ETH".to_owned())),
+                ),
+            ]),
+        };
+        let view = portfolio_stress_view(&unanswered, NOW).expect("a view");
+        assert_eq!(view.loss_usd, None);
+        assert!(matches!(
+            view.underlyings[1].stress,
+            UnderlyingStressResult::Err(StressError::NoScenarios(_))
         ));
     }
 }

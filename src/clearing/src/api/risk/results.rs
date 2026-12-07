@@ -461,7 +461,8 @@ pub struct PortfolioStressView {
     /// One entry per underlying with a `Linear`, `Call` or `Put` position.
     pub underlyings: Vec<UnderlyingStressView>,
     /// The sum of the losses of the underlyings, in USD: positions on different underlyings
-    /// never offset. Absent when an underlying has no answer.
+    /// never offset. Absent when an underlying has no answer; when every underlying answers and
+    /// the sum does not fit, the query fails with `ArithmeticError` instead.
     pub loss_usd: Option<DecimalValue>,
 }
 

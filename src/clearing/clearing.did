@@ -1130,7 +1130,8 @@ type PortfolioStressView = record {
 	// One entry per underlying with a `Linear`, `Call` or `Put` position.
 	underlyings : vec UnderlyingStressView;
 	// The sum of the losses of the underlyings, in USD: positions on different underlyings
-	// never offset. Absent when an underlying has no answer.
+	// never offset. Absent when an underlying has no answer; when every underlying answers and
+	// the sum does not fit, the query fails with `ArithmeticError` instead.
 	loss_usd : opt DecimalValue;
 	time_ns : nat64
 };
