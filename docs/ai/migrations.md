@@ -97,6 +97,16 @@ type keeping its shape. The pattern:
   changes nothing, a state with the marker left alone, and a blob without the
   field that decodes with `None`.
 
+## A field nothing reads any more
+
+Candid skips a field of a record that the type does not name, so a field can be
+taken out of a saved type with no migration: `StableState::accepted_transfers`
+went that way when position transfers between clearings replaced the earlier
+flow. The test shapes that still carry it (`PreRiskStableState` in
+`clearing::migrations`) prove that such a blob decodes. Take a field out only
+when what it holds has no meaning left; a field whose content still stands for
+something (the proofs in `frozen_transfers`) stays until a step can resolve it.
+
 ## Checklist for a schema change
 
 - [ ] Is the new field `opt`? If yes, no migration needed: just add it.

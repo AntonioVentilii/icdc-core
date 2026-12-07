@@ -72,14 +72,15 @@ use crate::{
         trade::{
             errors::TradeError,
             params::{
-                CancelLimitOrderParams, FreezePositionForTransferParams,
-                GetSeriesPriceHistoryParams, ListOrdersParams, ListSeriesTradeHistoryParams,
-                ListSeriesTradedVolumesParams, SubmitLimitOrderParams, SubmitMarketOrderParams,
+                CancelLimitOrderParams, GetSeriesPriceHistoryParams, ListOrdersParams,
+                ListSeriesTradeHistoryParams, ListSeriesTradedVolumesParams,
+                StartPositionTransferParams, SubmitLimitOrderParams, SubmitMarketOrderParams,
                 SubmitMatchedTradeParams,
             },
             results::{
-                AcceptPositionTransferResult, FreezePositionForTransferResult, SeriesPriceHistory,
-                SeriesTradeHistoryPage, SeriesTradedVolume, SubmitMatchedTradeResult,
+                AcceptPositionTransferResult, PositionTransferResult, PositionTransferView,
+                SeriesPriceHistory, SeriesTradeHistoryPage, SeriesTradedVolume,
+                SubmitMatchedTradeResult,
             },
         },
     },
@@ -88,10 +89,11 @@ use crate::{
         event::Event,
         http::{HttpRequest, HttpResponse},
         margin::Position,
+        novation::PositionTransferOffer,
         plans::{SettlementPlan, SettlementStatusView},
-        state::{Config, PositionProof},
+        state::Config,
         stats::Stats,
-        trade::LimitOrder,
+        trade::{LimitOrder, TransferId},
     },
 };
 
@@ -116,6 +118,7 @@ fn init(config: Config) {
     api::settlement::api::start_settlement_heartbeat();
     risk::xrc::start_index_timer();
     api::admin::api::start_withdrawal_heartbeat();
+    api::trade::transfers::start_transfer_heartbeat();
 }
 
 #[pre_upgrade]
@@ -138,6 +141,10 @@ fn post_upgrade() {
     // now, and keep sweeping for the ones that fail again.
     api::admin::api::resume_due_withdrawals();
     api::admin::api::start_withdrawal_heartbeat();
+    // And for position transfers that were waiting for the other clearing's answer: ask
+    // again now, and keep asking.
+    api::trade::transfers::resume_pending_transfers();
+    api::trade::transfers::start_transfer_heartbeat();
 }
 
 export_candid!();

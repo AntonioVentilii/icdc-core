@@ -46,6 +46,7 @@ use crate::{
         LIMIT_ORDERS, MIGRATION_PLANS, POSITIONS, REASSIGNMENT_MARKS, REASSIGNMENT_PLANS,
         SETTLEMENT_PLANS, WITHDRAWAL_PLANS,
     },
+    trade::novation::has_position_in_transfer,
     types::{
         account::AssetAccount,
         plans::{PlanStatus, ReassignmentKey, ReassignmentPlan, ReassignmentPlanParams},
@@ -223,7 +224,7 @@ fn validate_and_rekey(
 
     let old_has_frozen =
         FROZEN_TRANSFERS.with(|transfers| transfers.borrow().values().any(|p| p.user == old_owner));
-    if old_has_frozen {
+    if old_has_frozen || has_position_in_transfer(old_owner) {
         return Err(ReassignAccountError::PendingPositionTransfersExist);
     }
 

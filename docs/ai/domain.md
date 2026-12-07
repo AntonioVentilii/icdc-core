@@ -36,7 +36,14 @@ Never perform an `await` between validation and mutation if that can leave the s
 
 ## 5. Positions stay inside the clearing
 
-ICDC is a Central Counterparty: positions are internal, never tokenised, so the clearing can net portfolios and compute margin across them. Positions move between clearings only through the controlled novation flow (`freeze_position_for_transfer`, `accept_position_transfer`). Background: the CCP section of [`README.md`](../../README.md).
+ICDC is a Central Counterparty: positions are internal, never tokenised, so the clearing can net portfolios and compute margin across them. Positions move between clearings only through the controlled novation flow below. Background: the CCP section of [`README.md`](../../README.md).
+
+**Novation between clearings** ([`docs/plans/position-novation-implementation.md`](../plans/position-novation-implementation.md)):
+
+- **A transfer moves legs of one series and outcome that net to zero**, so the book they leave and the book they join both still balance and no clearing owes another anything (`validate_legs` in `src/clearing/src/trade/novation.rs`). A single leg does not move.
+- **The margin goes with the position.** Every leg leaves the source and enters the destination at one valuation price, as a trade at that price would close it on one and open it on the other: the profit or loss up to that price is realised on the source and the margin there is released when the transfer commits; the destination reserves the margin at that price after checking that the account's equity after the transfer covers it (`ensure_post_trade_margin`, the rule of a trade), and refuses the whole transfer otherwise.
+- **The destination decides, once.** The source prepares (`start_position_transfer`, controller only), offers the legs with a direct call (`accept_position_transfer`, answered only to a clearing the registry lists) and follows the answer the destination keeps: `Committed` or `Aborted`. While the answer is unknown the transfer stays `Prepared` and the source asks again; it never frees the legs on its own word (`abort_position_transfer` and the offer's deadline both go through the destination's `cancel_position_transfer`).
+- **A prepared leg stays in the book, held.** Its position does not trade, mint, redeem, change owner or domain, and its series does not settle on the source, until the transfer commits or aborts (`ensure_position_free`, `TradeError::PositionInTransfer`, `SettlementError::PositionTransferPending`).
 
 ## 5a. Deleveraging-only mode
 
@@ -54,7 +61,7 @@ The mark of a series is its price for margin, profit and loss, and liquidation (
 
 - **The buyer pays the premium to the seller when the trade executes**, in the cash balance of the series' balance domain: one figure (`get_trade_premium` in `src/clearing/src/payoffs/mod.rs`), down for the buyer and up for the seller, in the message that changes the two positions. A resting buy order blocks that premium until it fills or is cancelled (`get_order_reserve`).
 - **An option reserves nothing per position.** A long is paid for. A short is margined on the whole account by liquidation and risk-based initial margin (design phases 5 and 6), and nothing stands in for them.
-- **Until those run, a short option can only shrink.** A trade, an order or a position transfer (on the clearing it leaves, `freeze_position_for_transfer`, and on the one that accepts it) that would leave a `Call` or `Put` position more short than it was is refused with `TradeError::ShortOptionRequiresMarginEngine` (`check_short_option` in `src/clearing/src/trade/rules.rs`). The condition is one function, `margin_engine_active` in `src/clearing/src/risk/mod.rs`: the phases that build the engine switch it on there, and nowhere else.
+- **Until those run, a short option can only shrink.** A trade, an order or a position transfer (on the clearing it leaves, `start_position_transfer`, and on the one that accepts it) that would leave a `Call` or `Put` position more short than it was is refused with `TradeError::ShortOptionRequiresMarginEngine` (`check_short_option` in `src/clearing/src/trade/rules.rs`). The condition is one function, `margin_engine_active` in `src/clearing/src/risk/mod.rs`: the phases that build the engine switch it on there, and nowhere else.
 - **At settlement the long receives the payoff and the short pays it** (`get_settlement_value` is signed), so the two legs of a contract sum to zero. Settlement fees are a share of what a position receives, so a short option pays none.
 - **A long option is not counted in equity** until the margin engine consumes marks (phase 6): see 5b.
 

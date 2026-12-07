@@ -2,7 +2,7 @@ use core::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
 
 use candid::Principal;
-use ic_cdk::api::{canister_self, msg_caller};
+use ic_cdk::api::msg_caller;
 use ic_cdk_macros::{query, update};
 use shared::{
     constants::USD_DECIMALS,
@@ -12,26 +12,26 @@ use shared::{
 use super::{
     errors::TradeError,
     params::{
-        CancelLimitOrderParams, FreezePositionForTransferParams, GetSeriesPriceHistoryParams,
-        ListOrdersParams, ListSeriesTradeHistoryParams, ListSeriesTradedVolumesParams,
-        SubmitLimitOrderParams, SubmitMarketOrderParams, SubmitMatchedTradeParams,
+        CancelLimitOrderParams, GetSeriesPriceHistoryParams, ListOrdersParams,
+        ListSeriesTradeHistoryParams, ListSeriesTradedVolumesParams, SubmitLimitOrderParams,
+        SubmitMarketOrderParams, SubmitMatchedTradeParams,
     },
     results::{
-        AcceptPositionTransferResult, FreezePositionForTransferResult, SeriesPriceCandle,
-        SeriesPriceHistory, SeriesTradeHistoryPage, SeriesTradedVolume, SubmitMatchedTradeResult,
+        SeriesPriceCandle, SeriesPriceHistory, SeriesTradeHistoryPage, SeriesTradedVolume,
+        SubmitMatchedTradeResult,
     },
 };
 use crate::{
     account::reassignment::ReassignmentGuard,
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
-        ACCEPTED_TRANSFERS, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS,
-        EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, POSITIONS, REGISTRY_CANISTER, SERIES,
-        SERIES_TRADED_VOLUME, SERIES_TRADE_HISTORY,
+        ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS, EXECUTED_TRADES, LIMIT_ORDERS,
+        POSITIONS, REGISTRY_CANISTER, SERIES_TRADED_VOLUME, SERIES_TRADE_HISTORY,
     },
-    payoffs::{get_order_reserve, get_required_margin, scale_price, RoundingMode},
+    payoffs::{get_order_reserve, scale_price, RoundingMode},
     risk::margin_engine_active,
     trade::{
+        novation::ensure_position_free,
         orders::cancel_resting_orders,
         rules::{check_deleveraging_only, check_short_option, check_trading_rules},
         service::{execute_trade_impl, internal_execute_trade},
@@ -42,8 +42,7 @@ use crate::{
         event::{Event, EventType, SeriesTradePoint},
         margin::{AccountState, Position, PositionsMap},
         price_history::PriceHistoryInterval,
-        state::PositionProof,
-        trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
+        trade::{LimitOrder, OrderId, Side, TradeId},
         user::User,
     },
     utils::{
@@ -441,193 +440,6 @@ pub async fn submit_matched_trade(params: SubmitMatchedTradeParams) -> SubmitMat
     result.into()
 }
 
-/// Freezes a user's position to prepare it for transfer to another clearing canister.
-///
-/// Once frozen, the position is removed from active state and a [`PositionProof`] is issued.
-/// This method is gated to canister controllers.
-///
-/// # Errors
-/// [`TradeError::ShortOptionRequiresMarginEngine`] for a short `Call` or `Put` position while the
-/// margin engine is not running: the clearing that would accept it refuses it for the same
-/// reason, so it is refused here, before anything is frozen.
-#[update(guard = "caller_is_controller")]
-#[must_use]
-pub fn freeze_position_for_transfer(
-    params: FreezePositionForTransferParams,
-) -> FreezePositionForTransferResult {
-    freeze_position_for_transfer_impl(params, canister_self(), margin_engine_active()).into()
-}
-
-/// The core of [`freeze_position_for_transfer`]: `clearing_id` is the canister that issues the
-/// proof, `margin_engine_active` is [`margin_engine_active`] at the call.
-pub(crate) fn freeze_position_for_transfer_impl(
-    params: FreezePositionForTransferParams,
-    clearing_id: Principal,
-    margin_engine_active: bool,
-) -> Result<Option<PositionProof>, TradeError> {
-    let FreezePositionForTransferParams {
-        transfer_id,
-        user,
-        series_id,
-        outcome_id,
-        valuation_price,
-    } = params;
-
-    // If already frozen, return the same proof.
-    if let Some(existing) =
-        FROZEN_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, PositionProof>>| {
-            m.borrow().get(&transfer_id).cloned()
-        })
-    {
-        return Ok(Some(existing));
-    }
-
-    let key = (user, series_id.clone(), outcome_id.clone());
-    let Some(net_qty) = POSITIONS.with(|positions| positions.borrow().get(&key).map(|p| p.net_qty))
-    else {
-        return Ok(None);
-    };
-
-    // The position arrives on the other clearing as one opened from nothing. A series this
-    // clearing no longer knows has no payoff to check.
-    if let Some(series) = SERIES.with(|s| s.borrow().get(&series_id).cloned()) {
-        check_short_option(&series, &[(0, net_qty)], margin_engine_active)?;
-    }
-
-    // Otherwise, freeze now.
-    POSITIONS.with(|positions| positions.borrow_mut().remove(&key));
-    let proof = PositionProof {
-        transfer_id: transfer_id.clone(),
-        user,
-        series_id,
-        outcome_id,
-        qty: net_qty,
-        clearing_id,
-        // Proofs are unsigned in the current cross-clearing protocol version.
-        signature: vec![],
-        valuation_price,
-    };
-
-    // Persist proof so retries are stable.
-    FROZEN_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, PositionProof>>| {
-        m.borrow_mut().insert(transfer_id, proof.clone());
-    });
-
-    Ok(Some(proof))
-}
-
-/// Accepts a position transfer from another clearing canister.
-///
-/// This method validates the series and increases the target user's position based on the provided
-/// proof. This method is gated to canister controllers.
-#[update(guard = "caller_is_controller")]
-pub async fn accept_position_transfer(proof: PositionProof) -> AcceptPositionTransferResult {
-    let result: Result<bool, TradeError> = (async {
-        if ACCEPTED_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, bool>>| {
-            m.borrow().contains_key(&proof.transfer_id)
-        }) {
-            return Ok(true);
-        }
-
-        let reassignment = ReassignmentGuard::acquire(proof.user)?;
-
-        let series =
-            ensure_series_registered(&proof.series_id, SeriesAccess::ReduceExposure).await?;
-
-        reassignment.revalidate()?;
-
-        let valuation_price = proof
-            .valuation_price
-            .or_else(|| series.strike.clone())
-            .ok_or_else(|| {
-                TradeError::Common(CommonError::Internal(
-                    "No valuation price available for transfer".to_owned(),
-                ))
-            })?;
-
-        let held = POSITIONS.with(|positions| {
-            positions
-                .borrow()
-                .get(&(
-                    proof.user,
-                    proof.series_id.clone(),
-                    proof.outcome_id.clone(),
-                ))
-                .map_or(0, |p| p.net_qty)
-        });
-        check_short_option(
-            &series,
-            &[(held, held.saturating_add(proof.qty))],
-            margin_engine_active(),
-        )?;
-
-        POSITIONS.with(
-            |positions: &RefCell<PositionsMap>| -> Result<(), TradeError> {
-                let mut positions = positions.borrow_mut();
-                let pos = positions
-                    .entry((
-                        proof.user,
-                        proof.series_id.clone(),
-                        proof.outcome_id.clone(),
-                    ))
-                    .or_insert(Position {
-                        user: proof.user,
-                        series_id: proof.series_id.clone(),
-                        outcome_id: proof.outcome_id.clone(),
-                        net_qty: 0,
-                        reserved_margin_usd: 0,
-                    });
-
-                let domain = series.balance_domain;
-                let old_margin_usd = pos.reserved_margin_usd;
-                pos.net_qty += proof.qty;
-
-                // Recalculate margin for the updated position state
-                pos.reserved_margin_usd =
-                    get_required_margin(&series, &valuation_price, pos.net_qty, &proof.outcome_id)
-                        .map_err(|e| {
-                            TradeError::Common(CommonError::Internal(format!(
-                                "Payoff calculation failed: {e:?}"
-                            )))
-                        })?;
-                let margin_delta =
-                    (pos.reserved_margin_usd.cast_signed()) - (old_margin_usd.cast_signed());
-
-                // Update the user's aggregate margin reservation in their AccountState
-                ACCOUNT_STATES.with(|accounts| {
-                    let mut accounts = accounts.borrow_mut();
-                    let acc = accounts
-                        .entry(proof.user)
-                        .or_insert_with(|| AccountState::new(proof.user));
-
-                    let current = acc.get_reserved_margin_usd(domain);
-                    if margin_delta > 0 {
-                        acc.set_reserved_margin_usd(
-                            domain,
-                            current + (margin_delta.cast_unsigned()),
-                        );
-                    } else {
-                        acc.set_reserved_margin_usd(
-                            domain,
-                            current.saturating_sub(margin_delta.unsigned_abs()),
-                        );
-                    }
-                });
-                Ok(())
-            },
-        )?;
-
-        ACCEPTED_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, bool>>| {
-            m.borrow_mut().insert(proof.transfer_id.clone(), true);
-        });
-
-        Ok(true)
-    })
-    .await;
-
-    result.into()
-}
-
 /// Retrieves all active limit orders for the caller.
 #[query(guard = "caller_is_not_anonymous")]
 #[must_use]
@@ -827,7 +639,11 @@ pub fn get_trade_history() -> Vec<Event> {
                 e.user == caller
                     && matches!(
                         e.event_type,
-                        EventType::Executed | EventType::Settled | EventType::Liquidated
+                        EventType::Executed
+                            | EventType::Settled
+                            | EventType::Liquidated
+                            | EventType::TransferredOut
+                            | EventType::TransferredIn
                     )
             })
             .cloned()
@@ -1132,6 +948,10 @@ pub(crate) fn mint_complete_set_logic(
         ))
     })?;
 
+    for outcome in outcomes {
+        ensure_position_free(caller, series_id, Some(&outcome.id))?;
+    }
+
     let asset_decimals = u32::from(USD_DECIMALS);
     let unit_cost_usd = 10_u128.pow(asset_decimals);
     let total_cost_usd = (qty.unsigned_abs() * unit_cost_usd).cast_signed();
@@ -1245,6 +1065,10 @@ pub(crate) fn redeem_complete_set_logic(
             "Categorical series has no outcomes defined".to_owned(),
         ))
     })?;
+
+    for outcome in outcomes {
+        ensure_position_free(caller, series_id, Some(&outcome.id))?;
+    }
 
     let overflow = || TradeError::Common(CommonError::MathOverflow);
     let qty_units = qty.unsigned_abs();

@@ -12,20 +12,21 @@ use crate::{
     account::reassignment::ReassignmentMark,
     migrations::{into_current, options::move_options_to_margin_model, LegacyStableState},
     risk::state::RiskState,
+    trade::novation::rebuild_transfer_locks,
     types::{
         event::{Event, EventType, SeriesTradePoint, SeriesVolumeAggregate},
         leaderboard::{LeaderboardWindow, PnlAggregate},
-        margin::{AccountState, Position, PositionsMap},
+        margin::{AccountState, Position, PositionKey, PositionsMap},
+        novation::{IncomingTransfer, IncomingTransferKey, OutgoingTransfer},
         plans::{
             DepositPlan, FundWithdrawalPlan, MigrationKey, MigrationPlan, PlanStatus,
             ReassignmentKey, ReassignmentPlan, SettlementPlan, WithdrawalPlan,
         },
-        state::{Config, StableState},
+        state::{Config, PositionProof, StableState},
         trade::{LimitOrder, OrderId, TradeId, TransferId},
         user::{DepositKey, User, WithdrawalKey},
     },
     utils::{operation_guard::OperationKey, system::now_ns},
-    PositionProof,
 };
 
 pub(crate) fn default_config() -> Config {
@@ -85,8 +86,19 @@ thread_local! {
     pub static FUND_WITHDRAWAL_PLANS: RefCell<BTreeMap<String, FundWithdrawalPlan>> = const { RefCell::new(BTreeMap::new()) };
     pub static EXECUTED_TRADES: RefCell<BTreeMap<TradeId, u64>> = const { RefCell::new(BTreeMap::new()) };
     pub static LIMIT_ORDERS: RefCell<BTreeMap<OrderId, LimitOrder>> = const { RefCell::new(BTreeMap::new()) };
+    /// Proofs of positions frozen by the flow that came before position transfers between
+    /// clearings (`crate::trade::novation`). Nothing adds to it any more; it is kept because an
+    /// account named in one cannot be reassigned.
     pub static FROZEN_TRANSFERS: RefCell<BTreeMap<TransferId, PositionProof>> = const { RefCell::new(BTreeMap::new()) };
-    pub static ACCEPTED_TRANSFERS: RefCell<BTreeMap<TransferId, bool>> = const { RefCell::new(BTreeMap::new()) };
+    /// Position transfers whose legs leave this clearing, by transfer id.
+    pub static OUTGOING_TRANSFERS: RefCell<BTreeMap<TransferId, OutgoingTransfer>> = const { RefCell::new(BTreeMap::new()) };
+    /// The answer this clearing gave to each transfer offered to it, by source clearing and
+    /// transfer id.
+    pub static INCOMING_TRANSFERS: RefCell<BTreeMap<IncomingTransferKey, IncomingTransfer>> = const { RefCell::new(BTreeMap::new()) };
+    /// The positions held by an outgoing transfer that waits for its answer, with that
+    /// transfer. Derived from [`OUTGOING_TRANSFERS`], so it is **not** persisted: it is rebuilt
+    /// in `post_upgrade` via [`rebuild_transfer_locks`].
+    pub static TRANSFER_LOCKS: RefCell<BTreeMap<PositionKey, TransferId>> = const { RefCell::new(BTreeMap::new()) };
     pub static SETTLEMENT_PLANS: RefCell<BTreeMap<SeriesId, SettlementPlan>> = const { RefCell::new(BTreeMap::new()) };
     pub static INSURANCE_FUND: RefCell<BTreeMap<AssetId, u128>> = const { RefCell::new(BTreeMap::new()) };
     pub static TREASURY: RefCell<BTreeMap<AssetId, u128>> = const { RefCell::new(BTreeMap::new()) };
@@ -165,8 +177,10 @@ pub fn save_state() {
     let executed_trades: BTreeMap<TradeId, u64> = EXECUTED_TRADES.with(|t| t.borrow().clone());
     let frozen_transfers: BTreeMap<TransferId, PositionProof> =
         FROZEN_TRANSFERS.with(|t| t.borrow().clone());
-    let accepted_transfers: BTreeMap<TransferId, bool> =
-        ACCEPTED_TRANSFERS.with(|t| t.borrow().clone());
+    let outgoing_transfers: BTreeMap<TransferId, OutgoingTransfer> =
+        OUTGOING_TRANSFERS.with(|t| t.borrow().clone());
+    let incoming_transfers: BTreeMap<IncomingTransferKey, IncomingTransfer> =
+        INCOMING_TRANSFERS.with(|t| t.borrow().clone());
     let settlement_plans: BTreeMap<SeriesId, SettlementPlan> =
         SETTLEMENT_PLANS.with(|s| s.borrow().clone());
     let limit_orders: BTreeMap<OrderId, LimitOrder> = LIMIT_ORDERS.with(|l| l.borrow().clone());
@@ -197,7 +211,6 @@ pub fn save_state() {
         fund_withdrawal_plans,
         executed_trades,
         frozen_transfers,
-        accepted_transfers,
         settlement_plans,
         limit_orders,
         insurance_fund,
@@ -211,6 +224,8 @@ pub fn save_state() {
         equity_readers: Some(equity_readers),
         risk: Some(risk),
         options_on_margin_model: Some(true),
+        outgoing_transfers: Some(outgoing_transfers),
+        incoming_transfers: Some(incoming_transfers),
     };
 
     #[expect(
@@ -252,7 +267,6 @@ pub fn restore_state() {
         fund_withdrawal_plans,
         executed_trades,
         frozen_transfers,
-        accepted_transfers,
         settlement_plans,
         limit_orders,
         insurance_fund,
@@ -266,6 +280,8 @@ pub fn restore_state() {
         equity_readers,
         risk,
         options_on_margin_model: _,
+        outgoing_transfers,
+        incoming_transfers,
     } = state;
 
     POSITIONS.with(|p: &RefCell<PositionsMap>| {
@@ -291,7 +307,9 @@ pub fn restore_state() {
     FUND_WITHDRAWAL_PLANS.with(|f| *f.borrow_mut() = fund_withdrawal_plans);
     EXECUTED_TRADES.with(|t| *t.borrow_mut() = executed_trades);
     FROZEN_TRANSFERS.with(|t| *t.borrow_mut() = frozen_transfers);
-    ACCEPTED_TRANSFERS.with(|t| *t.borrow_mut() = accepted_transfers);
+    OUTGOING_TRANSFERS.with(|t| *t.borrow_mut() = outgoing_transfers.unwrap_or_default());
+    INCOMING_TRANSFERS.with(|t| *t.borrow_mut() = incoming_transfers.unwrap_or_default());
+    rebuild_transfer_locks();
     SETTLEMENT_PLANS.with(|s| *s.borrow_mut() = settlement_plans);
     LIMIT_ORDERS.with(|l| *l.borrow_mut() = limit_orders);
     INSURANCE_FUND.with(|f| *f.borrow_mut() = insurance_fund);

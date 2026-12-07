@@ -18,6 +18,12 @@ pub enum EventType {
     Settled,
     /// A position was liquidated due to insufficient margin.
     Liquidated,
+    /// Part or all of a position left for another clearing; `qty` is the signed change of the
+    /// position and `price` the valuation price of the transfer.
+    TransferredOut,
+    /// Part or all of a position arrived from another clearing; `qty` is the signed change of
+    /// the position and `price` the valuation price of the transfer.
+    TransferredIn,
 }
 
 /// A recorded event in the clearing system.

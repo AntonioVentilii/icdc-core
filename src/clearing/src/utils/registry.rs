@@ -1,10 +1,29 @@
 //! Inter-canister helpers for the Series Registry.
 
-use candid::Principal;
+use candid::{utils::ArgumentEncoder, Principal};
 use ic_cdk::call::Call;
 use shared::types::SeriesId;
 
 use crate::types::errors::CommonError;
+
+/// Calls a registry method that answers yes or no (bounded wait). Transport and Candid decode
+/// failures are [`CommonError::Internal`].
+async fn ask_registry<A: ArgumentEncoder>(
+    registry: Principal,
+    method: &str,
+    args: A,
+) -> Result<bool, CommonError> {
+    let response = Call::bounded_wait(registry, method)
+        .with_args(&args)
+        .await
+        .map_err(|e| CommonError::Internal(format!("Registry call failed: {e}")))?;
+
+    let (answer,) = response
+        .candid_tuple::<(bool,)>()
+        .map_err(|e| CommonError::Internal(format!("Registry response decode failed: {e}")))?;
+
+    Ok(answer)
+}
 
 /// Calls the registry `is_oracle_authorized` method (bounded wait).
 ///
@@ -15,16 +34,7 @@ pub(crate) async fn is_oracle_authorized(
     oracle_id: String,
     principal: Principal,
 ) -> Result<bool, CommonError> {
-    let response = Call::bounded_wait(registry, "is_oracle_authorized")
-        .with_args(&(oracle_id, principal))
-        .await
-        .map_err(|e| CommonError::Internal(format!("Registry call failed: {e}")))?;
-
-    let (authorized,) = response
-        .candid_tuple::<(bool,)>()
-        .map_err(|e| CommonError::Internal(format!("Registry response decode failed: {e}")))?;
-
-    Ok(authorized)
+    ask_registry(registry, "is_oracle_authorized", (oracle_id, principal)).await
 }
 
 /// Calls the registry's `is_trading_authorized` query via bounded inter-canister call.
@@ -50,14 +60,15 @@ pub(crate) async fn is_trading_authorized(
     principal: Principal,
     series_id: SeriesId,
 ) -> Result<bool, CommonError> {
-    let response = Call::bounded_wait(registry, "is_trading_authorized")
-        .with_args(&(principal, series_id))
-        .await
-        .map_err(|e| CommonError::Internal(format!("Registry call failed: {e}")))?;
+    ask_registry(registry, "is_trading_authorized", (principal, series_id)).await
+}
 
-    let (authorized,) = response
-        .candid_tuple::<(bool,)>()
-        .map_err(|e| CommonError::Internal(format!("Registry response decode failed: {e}")))?;
-
-    Ok(authorized)
+/// Calls the registry's `is_clearing` query (bounded wait): whether `principal` is a clearing
+/// canister the registry lists. Transport and Candid decode failures are
+/// [`CommonError::Internal`].
+pub(crate) async fn is_clearing(
+    registry: Principal,
+    principal: Principal,
+) -> Result<bool, CommonError> {
+    ask_registry(registry, "is_clearing", (principal,)).await
 }

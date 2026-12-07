@@ -92,8 +92,8 @@ pub enum ReassignAccountError {
     /// `old_owner` or `new_owner` has non-finalised deposit, withdrawal, settlement,
     /// or domain-migration plans that would act on the wrong owner mid-flight.
     InFlightPlansExist,
-    /// `old_owner` has positions frozen for cross-canister transfer; the signed
-    /// `PositionProof`s are bound to the old principal and cannot be reassigned.
+    /// `old_owner` has a position held by a transfer to another clearing that waits for its
+    /// answer (the offer names the old principal), or a proof left by the earlier transfer flow.
     PendingPositionTransfersExist,
     /// One of the two principals is anonymous. Every account, position, deposit,
     /// and withdrawal API rejects the anonymous caller, so an account assigned to

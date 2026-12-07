@@ -12,6 +12,7 @@ use crate::{
         ACCOUNT_STATES, DEPOSIT_PLANS, LIMIT_ORDERS, MIGRATION_PLANS, POSITIONS, SERIES,
         SETTLEMENT_PLANS, WITHDRAWAL_PLANS,
     },
+    trade::novation::has_position_in_transfer,
     types::{
         margin::{AccountState, PositionsMap},
         plans::{MigratedOrder, MigratedPosition, MigrationPlan, MigrationPlanParams, PlanStatus},
@@ -68,6 +69,10 @@ pub(crate) fn migrate_domain_impl(
 
     // Validate no in-flight plans for this user in the source domain
     check_no_inflight_plans(user, from_domain)?;
+    // A transfer that waits for its answer applies its accounting to the domain of its series.
+    if has_position_in_transfer(user) {
+        return Err(MigrationError::InFlightPlansExist);
+    }
 
     // ---------- Phase A: Snapshot and validate ----------
     if plan.status == PlanStatus::Planned {

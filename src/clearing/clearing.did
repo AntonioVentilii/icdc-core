@@ -1,9 +1,10 @@
-// Outcome of a position transfer acceptance.
+// What a clearing answers to a transfer offered by another clearing.
 type AcceptPositionTransferResult = variant {
-	// Returns `true` if the transfer was successfully accepted and processed.
-	Ok : bool;
-	// Failed to accept the position transfer.
-	Err : TradeError
+	// The answer, given once and kept: the legs are in this clearing's book, or it holds
+	// nothing of the transfer and never will.
+	Ok : TransferAnswer;
+	// Nothing was decided; the caller may ask again.
+	Err : PositionTransferError
 };
 // Represents a user's account state in the clearing system.
 type AccountState = record {
@@ -432,36 +433,22 @@ type Event = record {
 };
 // Categories of significant events in the clearing system.
 type EventType = variant {
+	// Part or all of a position arrived from another clearing; `qty` is the signed change of
+	// the position and `price` the valuation price of the transfer.
+	TransferredIn;
 	// A new order was recorded.
 	OrderPlaced;
 	// A trade was matched and executed.
 	Executed;
 	// A position was liquidated due to insufficient margin.
 	Liquidated;
+	// Part or all of a position left for another clearing; `qty` is the signed change of the
+	// position and `price` the valuation price of the transfer.
+	TransferredOut;
 	// A series was settled.
 	Settled
 };
 type FiatUnit = variant { Chf; Eur; Gbp; Usd };
-// Input parameters for freezing a position to prepare for a cross-canister transfer.
-type FreezePositionForTransferParams = record {
-	// The specific outcome for categorical markets.
-	outcome_id : opt text;
-	// The derivative series identifier.
-	series_id : text;
-	// The user whose position is being frozen.
-	user : principal;
-	// Unique identifier for the transfer operation.
-	transfer_id : text;
-	// Optional valuation price to include in the proof.
-	valuation_price : opt Price
-};
-// Outcome of freezing a position for transfer.
-type FreezePositionForTransferResult = variant {
-	// The proof of the frozen position, or `None` when the user holds no such position.
-	Ok : opt PositionProof;
-	// The position may not be frozen; it is left as it was.
-	Err : TradeError
-};
 type FundType = variant { Insurance; Treasury };
 // A plan for processing an admin fund withdrawal in the background.
 type FundWithdrawalPlan = record {
@@ -1002,6 +989,15 @@ type OutcomeLean = record {
 	// Number of supplied principals net short on this outcome.
 	short : nat64
 };
+// Where a transfer stands on the clearing its legs leave.
+type OutgoingTransferStatus = variant {
+	// The destination accepted: the legs left the book and their margin is released.
+	Committed;
+	// The legs are held in the book, unchanged, until the destination answers.
+	Prepared;
+	// The destination turned the transfer down: the legs are free again, as they were.
+	Aborted : TransferRejection
+};
 // Mechanism for ensuring idempotency in ledger payments.
 type PaymentIdempotency = variant {
 	// Uses the ICRC `created_at_time` field to prevent duplicate transfers.
@@ -1102,24 +1098,78 @@ type Position = record {
 	// The amount of margin reserved for this specific position in USD.
 	reserved_margin_usd : nat
 };
-// A cryptographically signed proof of an open position, used for cross-canister transfers.
-type PositionProof = record {
-	// The quantity of the position.
-	qty : int;
-	// The cryptographic signature of the proof data.
-	signature : blob;
-	// The specific outcome for categorical markets.
-	outcome_id : opt text;
-	// The unique identifier of the derivative series.
-	series_id : text;
-	// The user whose position is being proven.
+// A position that cannot change because a transfer that carries it is waiting for its answer.
+type PositionInTransfer = record {
+	// The account holding the position.
 	user : principal;
-	// Unique identifier for the transfer operation.
+	// The transfer that holds it.
+	transfer_id : text
+};
+// Why a call of the transfer flow did nothing.
+type PositionTransferError = variant {
+	// The destination is this clearing.
+	DestinationIsSelf;
+	// Another call is driving the same transfer.
+	TransferInProgress : text;
+	// This clearing holds no transfer with that id.
+	TransferNotFound : text;
+	// The registry could not be asked; nothing was decided.
+	Registry : text;
+	// The registry does not list the destination as a clearing.
+	DestinationNotAClearing : record {
+		// The destination asked for.
+		destination : principal
+	};
+	// The transfer is not valid on this clearing; nothing was prepared.
+	Refused : TransferRejection;
+	// The registry does not list the caller as a clearing, so its offer is not read.
+	CallerNotAClearing : record {
+		// The caller.
+		caller : principal
+	};
+	// The transfer id was already used on this clearing for a different transfer.
+	TransferIdReused : text;
+	// A common error occurred.
+	Common : CommonError
+};
+// What the source clearing sends the destination: the legs of one series and outcome, which net
+// to zero, and the price both clearings value them at.
+type PositionTransferOffer = record {
+	// The outcome of every leg, for a categorical series.
+	outcome_id : opt text;
+	// The series of every leg.
+	series_id : text;
+	// The legs. Their quantities sum to zero.
+	legs : vec TransferLeg;
+	// The transfer, unique on the source clearing.
 	transfer_id : text;
-	// Optional valuation price for the position.
-	valuation_price : opt Price;
-	// The principal of the clearing canister that issued the proof.
-	clearing_id : principal
+	// The price the legs leave the source and enter the destination at: each account's profit
+	// or loss up to it stays on the source, and its position on the destination starts from it.
+	valuation_price : Price;
+	// When the offer stops being acceptable (nanoseconds since the UNIX epoch).
+	expires_at_ns : nat64
+};
+// Outcome of a call on a transfer whose legs leave this clearing.
+type PositionTransferResult = variant {
+	// Where the transfer stands after the call.
+	Ok : PositionTransferView;
+	// The call did nothing.
+	Err : PositionTransferError
+};
+// A transfer whose legs leave this clearing, as its operator sees it.
+type PositionTransferView = record {
+	// Why the last call to the destination brought no answer, while the transfer is prepared.
+	last_error : opt text;
+	// Where the transfer stands.
+	status : OutgoingTransferStatus;
+	// The clearing the legs go to.
+	destination : principal;
+	// What was offered to it.
+	offer : PositionTransferOffer;
+	// When it was prepared (nanoseconds since the UNIX epoch).
+	prepared_at_ns : nat64;
+	// When it was committed or aborted.
+	resolved_at_ns : opt nat64
 };
 // Encapsulates a price with its numerical value and domain-specific metadata.
 // Decouples the mathematical representation (`DecimalValue`) from the
@@ -1190,8 +1240,8 @@ type ReassignAccountError = variant {
 	// The `reassignment_id` is already in use for `old_owner` with a different
 	// `new_owner`.
 	ReassignmentIdReused;
-	// `old_owner` has positions frozen for cross-canister transfer; the signed
-	// `PositionProof`s are bound to the old principal and cannot be reassigned.
+	// `old_owner` has a position held by a transfer to another clearing that waits for its
+	// answer (the offer names the old principal), or a proof left by the earlier transfer flow.
 	PendingPositionTransfersExist;
 	// `old_owner` or `new_owner` has non-finalised deposit, withdrawal, settlement,
 	// or domain-migration plans that would act on the wrong owner mid-flight.
@@ -1645,6 +1695,10 @@ type SettlementError = variant {
 		total_net_payoff : nat;
 		total_collateral_usd : nat
 	};
+	// A position of the series is held by a position transfer to another clearing that waits
+	// for its answer. Settling now would settle a position that may already live on the other
+	// clearing; the series can settle as soon as the transfer commits or aborts.
+	PositionTransferPending : text;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
 	// A common error occurred.
@@ -1727,6 +1781,22 @@ type StalledWithdrawals = record {
 	funds : vec FundWithdrawalPlan;
 	// Collateral withdrawals, still holding their reservation.
 	collateral : vec WithdrawalPlan
+};
+// Input parameters for moving positions of one series and outcome to another clearing.
+type StartPositionTransferParams = record {
+	// The clearing canister the legs go to. The registry must list it.
+	destination : principal;
+	// The outcome of every leg, for a categorical series.
+	outcome_id : opt text;
+	// The derivative series of every leg.
+	series_id : text;
+	// The legs: one per account, each no larger than the position it leaves, netting to zero.
+	legs : vec TransferLeg;
+	// Unique identifier of the transfer on this clearing; a retry repeats it.
+	transfer_id : text;
+	// The price the legs leave this clearing and enter the destination at, within the bound of
+	// the series' payoff.
+	valuation_price : Price
 };
 // Represents structured statistics for the clearing system.
 type Stats = record {
@@ -1856,10 +1926,9 @@ type TradeError = variant {
 	// The series' trading window has closed, so no new exposure can be opened
 	// on it.
 	//
-	// Returned to exposure-opening paths only. Redeeming a complete set and
-	// accepting a transferred position stay available after expiry, because they
-	// only release exposure that already exists and settlement may not run for
-	// some time after the window closes.
+	// Returned to exposure-opening paths only. Redeeming a complete set stays
+	// available after expiry, because it only releases exposure that already
+	// exists and settlement may not run for some time after the window closes.
 	SeriesExpired : record {
 		// The timestamp (nanoseconds since the UNIX epoch) at which it closed.
 		expiry_ns : nat64;
@@ -1912,7 +1981,10 @@ type TradeError = variant {
 	// or contact the group creator to be added as a member.
 	NotAuthorizedToTrade;
 	// A common error occurred.
-	Common : CommonError
+	Common : CommonError;
+	// The position this call would change is held by a position transfer to another clearing
+	// that waits for its answer. It is free again as soon as the transfer commits or aborts.
+	PositionInTransfer : PositionInTransfer
 };
 // A single trading access policy attached to a derivative series.
 //
@@ -1966,6 +2038,105 @@ type TradingRules = record {
 	min_share_cost : opt DecimalValue;
 	// Bounds on what an opening order commits.
 	order_size : opt OrderSizeRule
+};
+// The destination's answer to an offer. It is given once and kept: asking again returns it.
+type TransferAnswer = variant {
+	// The destination holds nothing of the transfer and never will.
+	Rejected : TransferRejection;
+	// The legs are in the destination's book.
+	Accepted
+};
+// One account's part of a transfer: the quantity that leaves its position on the source and
+// joins its position on the destination.
+type TransferLeg = record {
+	// The quantity that moves, signed as the position it leaves (positive for a long, negative
+	// for a short) and no larger than it.
+	qty : int;
+	// The account whose position moves.
+	user : principal
+};
+// Why a transfer is turned down. Either clearing gives these: the source before it prepares
+// anything, the destination as its answer.
+type TransferRejection = variant {
+	// The legs do not net to zero, so the book they leave and the book they join would not
+	// balance.
+	NotFlat : record {
+		// The sum of the legs' quantities.
+		net_qty : int
+	};
+	// The margin of a leg could not be computed.
+	Calculation : text;
+	// The transfer names no leg.
+	NoLegs;
+	// A leg would open or grow a short `Call` or `Put` while the margin engine is not running
+	// (`docs/risk/margin-model.md`, phases 5 and 6).
+	ShortOptionRequiresMarginEngine;
+	// The trading window of the series has not opened.
+	SeriesNotStarted : record {
+		// When it opens.
+		start_ns : nat64
+	};
+	// The valuation price is above the most one contract of the series can pay.
+	ValuationPriceOutOfBounds;
+	// A leg moves nothing.
+	ZeroQuantity : record {
+		// The account of that leg.
+		user : principal
+	};
+	// The price index of the series' underlying is stale on the destination, where the legs
+	// would grow positions.
+	DeleveragingOnly : UnderlyingParams;
+	// The trading window of the series has closed.
+	SeriesExpired : record {
+		// When it closed.
+		expiry_ns : nat64
+	};
+	// An account's equity on the destination does not cover the margin it would hold there
+	// after the transfer.
+	InsufficientMargin : record {
+		// Its equity after the transfer.
+		balance : nat;
+		// The account.
+		user : principal;
+		// The margin it would have to hold.
+		required : nat
+	};
+	// The source withdrew the offer before the destination accepted it.
+	Cancelled;
+	// An account of the transfer is being moved to another principal.
+	AccountUnderReassignment : record {
+		// The account.
+		user : principal
+	};
+	// The registry does not know the series.
+	SeriesNotFound;
+	// The series is settled, or being settled, on this clearing.
+	SeriesAlreadySettled;
+	// Two legs name the same account.
+	DuplicateAccount : record {
+		// The account named twice.
+		user : principal
+	};
+	// The transfer names more legs than one transfer carries.
+	TooManyLegs : record {
+		// The most legs allowed.
+		max : nat32
+	};
+	// The offer arrived at or after its deadline.
+	Expired : record {
+		// The deadline of the offer.
+		expires_at_ns : nat64
+	};
+	// A leg is not covered by the position it leaves: no position, one of the other sign, or a
+	// smaller one.
+	LegExceedsPosition : record {
+		// What the account holds.
+		held : int;
+		// The account of that leg.
+		user : principal
+	};
+	// A position the transfer touches is held by another transfer.
+	PositionInTransfer : PositionInTransfer
 };
 // How many transfer attempts a withdrawal plan has made, and when the last
 // one started.
@@ -2162,11 +2333,32 @@ type WithdrawalPlan = record {
 service : (Config) -> {
 	// Abandons an open or sealed upload (and its pending activation), freeing its slot.
 	abandon_history_upload : (HistoryUploadParams) -> (RiskUnitResult);
-	// Accepts a position transfer from another clearing canister.
+	// Asks the destination to cancel the offer of a transfer that is still prepared, and follows
+	// its answer: `Aborted` (the legs are free again) unless the destination had already accepted,
+	// in which case the transfer commits. The legs are never freed on this clearing's word alone:
+	// while the destination cannot be reached the transfer stays `Prepared`.
 	//
-	// This method validates the series and increases the target user's position based on the provided
-	// proof. This method is gated to canister controllers.
-	accept_position_transfer : (PositionProof) -> (AcceptPositionTransferResult);
+	// This method is gated to canister controllers.
+	//
+	// # Errors
+	// [`PositionTransferError::TransferNotFound`], and
+	// [`PositionTransferError::TransferInProgress`] while another call drives the same transfer.
+	abort_position_transfer : (text) -> (PositionTransferResult);
+	// Answers a transfer offered by another clearing. Only a clearing the registry lists may call
+	// it; the legs' source is the calling canister.
+	//
+	// The offer is accepted whole or not at all. When it is accepted every leg is in this
+	// clearing's book, valued at the offer's price, with its margin reserved; every account's
+	// equity after the transfer covers the margin it then reserves, by the rule of a trade. The
+	// answer is given once and kept: the same offer sent again gets the same answer and changes
+	// nothing.
+	//
+	// # Errors
+	// Nothing is decided, and the caller may ask again, on
+	// [`PositionTransferError::CallerNotAClearing`] and [`PositionTransferError::Registry`].
+	accept_position_transfer : (PositionTransferOffer) -> (
+		AcceptPositionTransferResult
+	);
 	// Adds scheduled events to an underlying's calendar. Returns their ids.
 	add_calendar_events : (AddCalendarEventsParams) -> (RiskIdsResult);
 	// Proposes granting the risk administrator role. Takes effect after the timelock. A canister
@@ -2301,6 +2493,17 @@ service : (Config) -> {
 	cancel_limit_order : (CancelLimitOrderParams) -> (SubmitMatchedTradeResult);
 	// Cancels a pending action. Cancelling an upload activation also cancels the upload.
 	cancel_pending_action : (PendingActionParams) -> (RiskUnitResult);
+	// Withdraws an offer the calling clearing made, or reads its answer. Only a clearing the
+	// registry lists may call it.
+	//
+	// Unless the offer was already answered, its answer becomes
+	// [`TransferRejection::Cancelled`]: the offer is refused if it arrives later. An offer already
+	// accepted stays accepted, and the answer says so.
+	//
+	// # Errors
+	// Nothing is decided on [`PositionTransferError::CallerNotAClearing`] and
+	// [`PositionTransferError::Registry`].
+	cancel_position_transfer : (text) -> (AcceptPositionTransferResult);
 	// Returns the current global configuration of the Clearing canister.
 	config : () -> (Config) query;
 	// Deposits collateral into the user's account state.
@@ -2314,18 +2517,6 @@ service : (Config) -> {
 	// controllers, so execution happens when the people who can still cancel are watching. The action
 	// is re-validated against the current state.
 	execute_pending_action : (PendingActionParams) -> (RiskUnitResult);
-	// Freezes a user's position to prepare it for transfer to another clearing canister.
-	//
-	// Once frozen, the position is removed from active state and a [`PositionProof`] is issued.
-	// This method is gated to canister controllers.
-	//
-	// # Errors
-	// [`TradeError::ShortOptionRequiresMarginEngine`] for a short `Call` or `Put` position while the
-	// margin engine is not running: the clearing that would accept it refuses it for the same
-	// reason, so it is refused here, before anything is frozen.
-	freeze_position_for_transfer : (FreezePositionForTransferParams) -> (
-		FreezePositionForTransferResult
-	);
 	// Retrieves the current user's account state, optionally refreshing balances.
 	//
 	// # Arguments
@@ -2371,6 +2562,13 @@ service : (Config) -> {
 	get_orders : () -> (vec LimitOrder) query;
 	// Retrieves a specific position for the caller.
 	get_position : (GetPositionParams) -> (opt Position) query;
+	// Where a transfer whose legs leave this clearing stands.
+	//
+	// This method is gated to canister controllers.
+	//
+	// # Errors
+	// [`PositionTransferError::TransferNotFound`].
+	get_position_transfer : (text) -> (PositionTransferResult) query;
 	// Retrieves all open positions for the caller.
 	get_positions : () -> (vec Position) query;
 	// A page of a configured underlying's active daily price history. An underlying that is not
@@ -2453,6 +2651,11 @@ service : (Config) -> {
 	list_orders : (ListOrdersParams) -> (vec LimitOrder) query;
 	// Every action waiting behind the timelock.
 	list_pending_actions : () -> (PendingActionsResult) query;
+	// The transfers leaving this clearing that still wait for the destination's answer, in id
+	// order: each holds its legs' positions until it commits or aborts.
+	//
+	// This method is gated to canister controllers.
+	list_pending_position_transfers : () -> (vec PositionTransferView) query;
 	// A page of the public risk audit log, oldest first.
 	list_risk_audit : (ListRiskAuditParams) -> (vec RiskAuditEntryView) query;
 	// Returns a list of all derivative series currently cached in the clearing canister.
@@ -2578,6 +2781,16 @@ service : (Config) -> {
 	remove_calendar_event : (RemoveCalendarEventParams) -> (RiskUnitResult);
 	// Removes a risk administrator immediately.
 	remove_risk_admin : (RiskAdminParams) -> (RiskUnitResult);
+	// Asks the destination again for the answer of a transfer that is still prepared, and follows
+	// it. Past the offer's deadline the offer is cancelled instead. A transfer already committed or
+	// aborted is returned as it stands.
+	//
+	// This method is gated to canister controllers.
+	//
+	// # Errors
+	// [`PositionTransferError::TransferNotFound`], and
+	// [`PositionTransferError::TransferInProgress`] while another call drives the same transfer.
+	resume_position_transfer : (text) -> (PositionTransferResult);
 	// Admin function to manually resume a stuck settlement plan, e.g., if the timer was dropped during
 	// upgrade.
 	resume_settlement : (text) -> (SettleSeriesResult);
@@ -2647,6 +2860,33 @@ service : (Config) -> {
 	// **Authorization:** Every call is gated to canister controllers or the designated oracle for
 	// the series. Unauthorized callers are rejected even if a plan already exists.
 	settle_series : (SettleSeriesParams) -> (SettleSeriesResult);
+	// Moves positions of one series and outcome from this clearing to another one.
+	//
+	// The legs must net to zero, so the book they leave and the book they join both still
+	// balance. Each leaves this clearing and enters the destination at `valuation_price`: the
+	// account's profit or loss up to that price is realised here and its margin here is released,
+	// and the destination reserves the margin of the position at that price, after checking that
+	// the account's equity there covers it.
+	//
+	// The call prepares the transfer (the legs' positions are held, unchanged), offers it to the
+	// destination and follows its answer: `Committed` when the destination accepted, `Aborted`
+	// with the reason when it refused. When the destination could not be reached the transfer
+	// stays `Prepared` and this clearing asks again on a timer, and cancels the offer once its
+	// deadline has passed. Calling again with the same parameters returns where the transfer
+	// stands and, if it is still prepared, asks the destination again.
+	//
+	// This method is gated to canister controllers.
+	//
+	// # Errors
+	// [`PositionTransferError::Refused`] with the rule the transfer breaks on this clearing
+	// (nothing is held), [`PositionTransferError::DestinationIsSelf`],
+	// [`PositionTransferError::DestinationNotAClearing`] when the registry does not list the
+	// destination, [`PositionTransferError::TransferIdReused`] for an id used for a different
+	// transfer, [`PositionTransferError::TransferInProgress`] while another call drives the same
+	// transfer, and [`PositionTransferError::Registry`] when the registry could not be asked.
+	start_position_transfer : (StartPositionTransferParams) -> (
+		PositionTransferResult
+	);
 	// Exports internal state as a structured `Stats` object.
 	//
 	// This method is gated to canister controllers.

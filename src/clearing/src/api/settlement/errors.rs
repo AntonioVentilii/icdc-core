@@ -2,7 +2,7 @@ use candid::CandidType;
 use serde::{Deserialize, Serialize};
 use shared::types::{asset::errors::AssetError, SettlementInput};
 
-use crate::types::errors::CommonError;
+use crate::types::{errors::CommonError, trade::TransferId};
 
 /// Errors occurring during derivative series settlement.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -29,4 +29,8 @@ pub enum SettlementError {
         existing: Box<SettlementInput>,
         requested: Box<SettlementInput>,
     },
+    /// A position of the series is held by a position transfer to another clearing that waits
+    /// for its answer. Settling now would settle a position that may already live on the other
+    /// clearing; the series can settle as soon as the transfer commits or aborts.
+    PositionTransferPending(TransferId),
 }

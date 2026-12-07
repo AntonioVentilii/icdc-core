@@ -1,6 +1,9 @@
 use shared::types::AssetId;
 
-use crate::{memory::IN_FLIGHT_OPERATIONS, types::user::User};
+use crate::{
+    memory::IN_FLIGHT_OPERATIONS,
+    types::{trade::TransferId, user::User},
+};
 
 /// What an [`OperationGuard`] serialises: two calls holding the same key never
 /// run interleaved across an await.
@@ -19,6 +22,12 @@ pub enum OperationKey {
     FundWithdrawal {
         /// The request id of the plan.
         request_id: String,
+    },
+    /// One position transfer leaving this clearing, keyed by its id: two calls never drive the
+    /// same transfer at once.
+    PositionTransfer {
+        /// The id of the transfer.
+        transfer_id: TransferId,
     },
 }
 

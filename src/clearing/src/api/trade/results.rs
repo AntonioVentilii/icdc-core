@@ -1,4 +1,4 @@
-use candid::{CandidType, Deserialize};
+use candid::{CandidType, Deserialize, Principal};
 use serde::Serialize;
 use shared::{
     impl_from_result,
@@ -7,7 +7,13 @@ use shared::{
 
 use crate::{
     api::trade::errors::TradeError,
-    types::{event::SeriesTradePoint, state::PositionProof},
+    types::{
+        event::SeriesTradePoint,
+        novation::{
+            OutgoingTransfer, OutgoingTransferStatus, PositionTransferError, PositionTransferOffer,
+            TransferAnswer,
+        },
+    },
 };
 
 /// Outcome of a matched trade submission.
@@ -20,29 +26,68 @@ pub enum SubmitMatchedTradeResult {
 }
 impl_from_result!(SubmitMatchedTradeResult, bool, TradeError);
 
-/// Outcome of a position transfer acceptance.
+/// What a clearing answers to a transfer offered by another clearing.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum AcceptPositionTransferResult {
-    /// Returns `true` if the transfer was successfully accepted and processed.
-    Ok(bool),
-    /// Failed to accept the position transfer.
-    Err(TradeError),
-}
-impl_from_result!(AcceptPositionTransferResult, bool, TradeError);
-
-/// Outcome of freezing a position for transfer.
-#[derive(CandidType, Deserialize, Clone, Debug)]
-pub enum FreezePositionForTransferResult {
-    /// The proof of the frozen position, or `None` when the user holds no such position.
-    Ok(Option<PositionProof>),
-    /// The position may not be frozen; it is left as it was.
-    Err(TradeError),
+    /// The answer, given once and kept: the legs are in this clearing's book, or it holds
+    /// nothing of the transfer and never will.
+    Ok(TransferAnswer),
+    /// Nothing was decided; the caller may ask again.
+    Err(PositionTransferError),
 }
 impl_from_result!(
-    FreezePositionForTransferResult,
-    Option<PositionProof>,
-    TradeError
+    AcceptPositionTransferResult,
+    TransferAnswer,
+    PositionTransferError
 );
+
+/// A transfer whose legs leave this clearing, as its operator sees it.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct PositionTransferView {
+    /// The clearing the legs go to.
+    pub destination: Principal,
+    /// What was offered to it.
+    pub offer: PositionTransferOffer,
+    /// Where the transfer stands.
+    pub status: OutgoingTransferStatus,
+    /// When it was prepared (nanoseconds since the UNIX epoch).
+    pub prepared_at_ns: u64,
+    /// When it was committed or aborted.
+    pub resolved_at_ns: Option<u64>,
+    /// Why the last call to the destination brought no answer, while the transfer is prepared.
+    pub last_error: Option<String>,
+}
+
+impl From<&OutgoingTransfer> for PositionTransferView {
+    fn from(transfer: &OutgoingTransfer) -> Self {
+        Self {
+            destination: transfer.destination,
+            offer: transfer.offer.clone(),
+            status: transfer.status.clone(),
+            prepared_at_ns: transfer.prepared_at_ns,
+            resolved_at_ns: transfer.resolved_at_ns,
+            last_error: transfer.last_error.clone(),
+        }
+    }
+}
+
+/// Outcome of a call on a transfer whose legs leave this clearing.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub enum PositionTransferResult {
+    /// Where the transfer stands after the call.
+    Ok(Box<PositionTransferView>),
+    /// The call did nothing.
+    Err(PositionTransferError),
+}
+
+impl From<Result<PositionTransferView, PositionTransferError>> for PositionTransferResult {
+    fn from(value: Result<PositionTransferView, PositionTransferError>) -> Self {
+        match value {
+            Ok(view) => Self::Ok(Box::new(view)),
+            Err(e) => Self::Err(e),
+        }
+    }
+}
 
 /// A page of executed trades scoped to a single series.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default)]

@@ -14,6 +14,7 @@ use crate::{
     payoffs::{get_required_margin, get_trade_premium, scale_price, RoundingMode},
     risk::margin_engine_active,
     trade::{
+        novation::ensure_position_free,
         rules::{check_deleveraging_only, check_short_option, check_trading_rules},
         types::ExecuteTradeParams,
     },
@@ -58,15 +59,19 @@ pub(crate) async fn internal_execute_trade(params: ExecuteTradeParams) -> Result
 
 /// Executes a trade: [`apply_trade`], behind the gate on short options
 /// ([`check_short_option`]) and the deleveraging-only gate
-/// (`docs/risk/margin-model.md`, section 5.4). The gates run after the checks
-/// that answer a replayed trade and refuse a self-trade, so both keep their
-/// answer.
+/// (`docs/risk/margin-model.md`, section 5.4), and refused while a position
+/// transfer holds either side's position ([`ensure_position_free`]). The gates
+/// run after the checks that answer a replayed trade and refuse a self-trade,
+/// so both keep their answer.
 pub(crate) fn execute_trade_impl(
     series: &Series,
     params: ExecuteTradeParams,
 ) -> Result<bool, TradeError> {
     let replay = EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id));
     if !replay && params.buyer != params.seller {
+        for user in [params.buyer, params.seller] {
+            ensure_position_free(user, &params.series_id, params.outcome_id.as_ref())?;
+        }
         let (buyer_before, seller_before) = POSITIONS.with(|positions| {
             let positions = positions.borrow();
             let net_qty = |user| {
@@ -93,7 +98,7 @@ pub(crate) fn execute_trade_impl(
 /// position) from the cash balance. Checking the equity from before the trade
 /// would let an account with a losing position add exposure against money it
 /// is about to lose.
-fn ensure_post_trade_margin(
+pub(crate) fn ensure_post_trade_margin(
     user: User,
     reserved_usd: u128,
     reserved_delta: i128,

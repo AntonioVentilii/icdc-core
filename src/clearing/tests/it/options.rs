@@ -15,14 +15,15 @@ use clearing::{
         trade::{
             errors::TradeError,
             params::{
-                CancelLimitOrderParams, FreezePositionForTransferParams, SubmitMarketOrderParams,
+                CancelLimitOrderParams, StartPositionTransferParams, SubmitMarketOrderParams,
                 SubmitMatchedTradeParams,
             },
-            results::{FreezePositionForTransferResult, SubmitMatchedTradeResult},
+            results::{PositionTransferResult, SubmitMatchedTradeResult},
         },
     },
     types::{
         margin::Position,
+        novation::{PositionTransferError, TransferLeg, TransferRejection},
         state::{PositionProof, StableState},
         trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
     },
@@ -378,38 +379,60 @@ fn both_legs_of_an_option_trade_and_settle() {
     assert_eq!(options.position(*alice, call), 4);
     assert_eq!(options.position(*bob, call), -4);
 
-    a_short_option_is_not_frozen_for_transfer(&options);
+    a_short_option_is_not_transferred(&options);
     the_short_call_is_bought_back_through_the_book(&options);
     the_short_put_is_reduced_by_a_matched_trade(&options);
     the_put_settles_in_the_money(&options);
 }
 
-/// Freezing the short put for a transfer is refused before anything is frozen, so no proof is
-/// left that the other clearing would not accept.
-fn a_short_option_is_not_frozen_for_transfer(options: &Options) {
-    let Options { env, bob, put, .. } = options;
-    let frozen: FreezePositionForTransferResult = env
+/// A transfer that carries the short put is refused before anything is held, so nothing is
+/// offered that the other clearing would not accept.
+fn a_short_option_is_not_transferred(options: &Options) {
+    let Options {
+        env,
+        alice,
+        bob,
+        put,
+        ..
+    } = options;
+    // Any listed canister will do as the destination: the transfer is refused before it is
+    // offered.
+    let destination = env.registry.canister_id();
+    env.registry
+        .update::<(), _>(env.controller, "add_clearing", (destination,))
+        .unwrap();
+    let started: PositionTransferResult = env
         .clearing
         .update(
             env.controller,
-            "freeze_position_for_transfer",
-            (FreezePositionForTransferParams {
+            "start_position_transfer",
+            (StartPositionTransferParams {
                 transfer_id: TransferId::from("short-put".to_owned()),
-                user: (*bob).into(),
+                destination,
                 series_id: put.clone(),
                 outcome_id: None,
-                valuation_price: None,
+                valuation_price: Price::new(7_000_000, 6),
+                legs: vec![
+                    TransferLeg {
+                        user: (*alice).into(),
+                        qty: 5,
+                    },
+                    TransferLeg {
+                        user: (*bob).into(),
+                        qty: -5,
+                    },
+                ],
             },),
         )
         .unwrap();
     assert!(
         matches!(
-            &frozen,
-            FreezePositionForTransferResult::Err(
-                TradeError::ShortOptionRequiresMarginEngine { series_id }
-            ) if series_id == put
+            &started,
+            PositionTransferResult::Err(PositionTransferError::Refused(
+                TransferRejection::ShortOptionRequiresMarginEngine
+            ))
         ),
-        "{frozen:?}"
+        "{started:?}"
     );
     assert_eq!(options.position(*bob, put), -5);
 }
@@ -553,26 +576,14 @@ fn the_upgrade_closes_options_opened_by_the_earlier_rule() {
         );
         state.options_on_margin_model = None;
     });
-    // The proof is gone with the positions: the transfer id is free, and freezing under it
-    // finds nothing to freeze.
-    let frozen: FreezePositionForTransferResult = env
-        .clearing
-        .update(
-            env.controller,
-            "freeze_position_for_transfer",
-            (FreezePositionForTransferParams {
-                transfer_id: TransferId::from("frozen".to_owned()),
-                user: (*bob).into(),
-                series_id: put.clone(),
-                outcome_id: None,
-                valuation_price: None,
-            },),
-        )
-        .unwrap();
-    assert!(
-        matches!(frozen, FreezePositionForTransferResult::Ok(None)),
-        "{frozen:?}"
-    );
+    // The proof is gone with the positions.
+    options.rewrite_saved_state(|state| {
+        assert!(
+            state.frozen_transfers.is_empty(),
+            "{:?}",
+            state.frozen_transfers
+        );
+    });
 
     for _ in 0..2 {
         assert_eq!(options.position(*alice, put), 0);

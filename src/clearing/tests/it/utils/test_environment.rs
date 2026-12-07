@@ -241,6 +241,51 @@ impl TestSetup {
         ledgers.snapshot().restore()
     }
 
+    /// Deploys a second clearing canister next to this fixture's and returns a view of the
+    /// fixture whose `clearing` is the new one: same instance, registry, ledgers and
+    /// principals, with the collateral this fixture registered. For the flows between two
+    /// clearings; the helpers of [`TradeHelperTrait`](super::trade_helper::TradeHelperTrait)
+    /// then act on the second clearing through the returned value.
+    pub fn second_clearing(&self) -> Self {
+        let canister = |canister: &PicCanister| PicCanister {
+            pic: self.pic.clone(),
+            canister_id: canister.canister_id,
+        };
+        let second = Self {
+            pic: self.pic.clone(),
+            clearing: deploy_clearing(
+                &self.pic,
+                self.controller,
+                self.ledgers[VUSD_ASSET_ID].canister_id,
+            ),
+            registry: canister(&self.registry),
+            minter: canister(&self.minter),
+            ledgers: self
+                .ledgers
+                .iter()
+                .map(|(asset_id, ledger)| (asset_id.clone(), canister(ledger)))
+                .collect(),
+            user: self.user,
+            controller: self.controller,
+        };
+        second
+            .clearing
+            .update::<(), _>(
+                self.controller,
+                "set_registry_canister",
+                (self.registry.canister_id,),
+            )
+            .expect("Failed to link registry");
+        second.setup_vusd();
+        if self.ledgers.contains_key("ICP") {
+            second.setup_icp();
+        }
+        if self.ledgers.contains_key("ckUSDC") {
+            second.setup_ckusdc();
+        }
+        second
+    }
+
     fn deploy(ledgers: LedgerSet) -> Self {
         // Every canister lives on this one subnet, under the ID PocketIC
         // assigns. A mainnet canister ID would make PocketIC add the subnet
@@ -272,27 +317,7 @@ impl TestSetup {
         // ledger; the ledger is installed once the clearing exists, since
         // the clearing controls it.
         let internal_ledger_id = pic.create_canister();
-        let clearing_config = Config {
-            insurance_fund_fee_ratio: 10,
-            protocol_fee_ratio: 5,
-            evm_rpc: Principal::anonymous(),
-            signer_canister: Principal::anonymous(),
-            internal_ledger: CollateralAssetConfig {
-                asset_id: VUSD_ASSET_ID.to_owned(),
-                asset: Asset::Icrc(internal_ledger_id),
-                symbol: VUSD_ASSET_ID.to_owned(),
-                decimals: 8,
-                is_enabled: true,
-                oracle_id: None,
-                allowed_balance_domains: vec![BalanceDomain::Settlement, BalanceDomain::Playground],
-            },
-            version: 1,
-        };
-
-        let clearing = PicCanisterBuilder::new("clearing")
-            .with_controllers(vec![controller])
-            .with_arg(encode_one(clearing_config).unwrap())
-            .deploy_to(&pic.clone());
+        let clearing = deploy_clearing(&pic, controller, internal_ledger_id);
 
         let vusd_ledger =
             deploy_vusd_ledger(&pic, internal_ledger_id, controller, clearing.canister_id());
@@ -348,6 +373,35 @@ impl TestSetup {
 
         setup
     }
+}
+
+/// Deploys a clearing canister whose internal accounting ledger is `internal_ledger_id`.
+fn deploy_clearing(
+    pic: &Arc<PocketIc>,
+    controller: Principal,
+    internal_ledger_id: Principal,
+) -> PicCanister {
+    let config = Config {
+        insurance_fund_fee_ratio: 10,
+        protocol_fee_ratio: 5,
+        evm_rpc: Principal::anonymous(),
+        signer_canister: Principal::anonymous(),
+        internal_ledger: CollateralAssetConfig {
+            asset_id: VUSD_ASSET_ID.to_owned(),
+            asset: Asset::Icrc(internal_ledger_id),
+            symbol: VUSD_ASSET_ID.to_owned(),
+            decimals: 8,
+            is_enabled: true,
+            oracle_id: None,
+            allowed_balance_domains: vec![BalanceDomain::Settlement, BalanceDomain::Playground],
+        },
+        version: 1,
+    };
+
+    PicCanisterBuilder::new("clearing")
+        .with_controllers(vec![controller])
+        .with_arg(encode_one(config).unwrap())
+        .deploy_to(pic)
 }
 
 fn standard_initial_balances() -> Vec<(ICRC1Account, Nat)> {
