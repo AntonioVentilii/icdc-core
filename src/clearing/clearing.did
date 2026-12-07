@@ -40,6 +40,30 @@ type AddCalendarEventsParams = record {
 	underlying : text;
 	events : vec NewCalendarEvent
 };
+// A historical extreme to add to the stress scenarios of an underlying.
+type AddStressScenarioParams = record {
+	// The day of the move, in days since the Unix epoch, UTC. Not in the future.
+	date : nat32;
+	// The relative rise of volatility that came with the move: `0.5` is half as much again.
+	// Between 0 and 3.
+	volatility_shock : DecimalValue;
+	underlying : text;
+	// What happened, for example `BTC, 12 March 2020`. At most 64 characters.
+	label : text;
+	// The size of the move as a fraction of the price, applied down and up: `0.4` is 40%.
+	// Between 1% and 95%.
+	price_move : DecimalValue
+};
+// A stretch of the price history to add to the stressed periods of an underlying.
+type AddStressedPeriodParams = record {
+	// First day, in days since the Unix epoch, UTC.
+	from_date : nat32;
+	// Last day, included. Not in the future, and at most 366 days from the first.
+	to_date : nat32;
+	underlying : text;
+	// What happened, for example `March 2020`. At most 64 characters.
+	label : text
+};
 type AdminCancelLimitOrdersError = variant {
 	// `owner` is the anonymous principal, which can never hold orders.
 	AnonymousOwner;
@@ -553,6 +577,10 @@ type GetSeriesPriceHistoryParams = record {
 	// series' earliest trade.
 	start_time : opt nat64
 };
+type GetStressLossesParams = record {
+	// The balance domain whose positions are stressed.
+	domain : BalanceDomain
+};
 // Identifies one history upload.
 type HistoryUploadParams = record { upload_id : nat64 };
 type HistoryUploadStatusView = variant {
@@ -1037,6 +1065,10 @@ type PayoutUnit = variant {
 type PendingActionKindView = variant {
 	ChangeTimelockDuration : record { to_ns : nat64; from_ns : nat64 };
 	ActivateHistoryUpload : HistoryUploadParams;
+	RemoveStressedPeriod : record {
+		period : StressedPeriodView;
+		underlying : text
+	};
 	ChangeIndexParams : record {
 		to : IndexParamsView;
 		from : IndexParamsView;
@@ -1049,6 +1081,10 @@ type PendingActionKindView = variant {
 		to : MarkParamsView;
 		from : MarkParamsView;
 		underlying : text
+	};
+	RemoveStressScenario : record {
+		underlying : text;
+		scenario : StressScenarioView
 	};
 	LowerRiskMultiplier : record {
 		to : DecimalValue;
@@ -1088,6 +1124,15 @@ type PlanStatus = variant {
 	Planned;
 	// The plan is currently being executed.
 	Executing
+};
+// The stressed loss of the caller's positions in one balance domain.
+type PortfolioStressView = record {
+	// One entry per underlying with a `Linear`, `Call` or `Put` position.
+	underlyings : vec UnderlyingStressView;
+	// The sum of the losses of the underlyings, in USD: positions on different underlyings
+	// never offset. Absent when an underlying has no answer.
+	loss_usd : opt DecimalValue;
+	time_ns : nat64
 };
 // Represents an open position in a derivative series for a specific user.
 type Position = record {
@@ -1296,6 +1341,8 @@ type RiskError = variant {
 	InvalidPrincipal : text;
 	// The underlying identifier is malformed.
 	InvalidUnderlying : text;
+	// No stress scenario or stressed period with this id for the underlying.
+	StressEntryNotFound : nat64;
 	// No history upload with this id.
 	UploadNotFound : nat64;
 	// The action no longer applies to the current state.
@@ -1745,6 +1792,65 @@ type Stats = record {
 	// Total number of events per type.
 	event_counts : vec record { text; nat64 }
 };
+// The profit or loss of the positions on one underlying under one case of a stress scenario.
+type StressCaseView = record {
+	direction : StressDirectionView;
+	volatility : StressVolatilityView;
+	scenario_id : nat64;
+	// In USD, negative for a loss.
+	pnl_usd : SignedDecimalValue
+};
+// Which way a case of a stress scenario moves the price.
+type StressDirectionView = variant { Up; Down };
+// A stress scenario or a stressed period of an underlying, by its id.
+type StressEntryParams = record { id : nat64; underlying : text };
+// Why a portfolio, or its positions on one underlying, has no stressed loss
+// (`docs/risk/margin-model.md`, section 8.2). It answers with one of these, never with a figure.
+type StressError = variant {
+	// A series with an open position has no mark to revalue it from.
+	NoMark : record { series_id : text; reason : MarkError };
+	// The clearing does not know the series of a position.
+	UnknownSeries : text;
+	// The underlying has no stress scenario: its list has to be loaded first.
+	NoScenarios : text;
+	// A fixed-point computation failed.
+	ArithmeticError : text
+};
+type StressLibraryResult = variant {
+	Ok : vec UnderlyingStressLibraryView;
+	Err : RiskError
+};
+type StressLossesResult = variant {
+	Ok : PortfolioStressView;
+	Err : StressError
+};
+// A historical extreme of an underlying (`docs/risk/margin-model.md`, section 8.2).
+type StressScenarioView = record {
+	id : nat64;
+	// The day of the move, in days since the Unix epoch, UTC.
+	date : nat32;
+	// The relative rise of volatility that came with the move.
+	volatility_shock : DecimalValue;
+	label : text;
+	// The size of the move as a fraction of the price, applied down and up.
+	price_move : DecimalValue
+};
+// What a case of a stress scenario does to volatility.
+type StressVolatilityView = variant { Up; Unchanged };
+// A stressed period and how much of it the active price history holds.
+type StressedPeriodCoverageView = record {
+	period : StressedPeriodView;
+	// Daily points of the active price history dated within the period.
+	history_points : nat32
+};
+// A stretch of the price history that always belongs to the historical-simulation window
+// (section 8.1), in days since the Unix epoch, both ends included.
+type StressedPeriodView = record {
+	id : nat64;
+	from_date : nat32;
+	to_date : nat32;
+	label : text
+};
 // Input parameters for submitting a limit order.
 type SubmitLimitOrderParams = record {
 	// The quantity of the order. Must be positive.
@@ -1995,6 +2101,35 @@ type UnderlyingRiskParamsView = record {
 	mpor_days : nat32;
 	oracle_asset_id : opt text
 };
+// The stress library of one underlying.
+type UnderlyingStressLibraryView = record {
+	underlying : text;
+	// In the order they were added, which is the order of the cases of a stressed loss.
+	scenarios : vec StressScenarioView;
+	// Oldest first.
+	periods : vec StressedPeriodCoverageView
+};
+// The positions on one underlying under every case of its stress scenarios.
+type UnderlyingStressLossView = record {
+	// Series with a position that have expired: they settle against the fixing and add nothing
+	// to any case.
+	expired : vec text;
+	// Four cases per scenario, scenarios in the order of the library: down then up, each with
+	// volatility unchanged then up. Empty when every position has expired.
+	cases : vec StressCaseView;
+	// What the worst case loses, in USD; zero when every case gains.
+	loss_usd : DecimalValue
+};
+// A stressed loss, or the reason there is none.
+type UnderlyingStressResult = variant {
+	Ok : UnderlyingStressLossView;
+	Err : StressError
+};
+// The answer of `get_stress_losses` for one underlying.
+type UnderlyingStressView = record {
+	stress : UnderlyingStressResult;
+	underlying : text
+};
 type UpdateAssetMetricsParams = record {
 	metrics : AssetMetrics;
 	asset_id : text
@@ -2172,6 +2307,14 @@ service : (Config) -> {
 	// Proposes granting the risk administrator role. Takes effect after the timelock. A canister
 	// controller cannot be made a risk administrator.
 	add_risk_admin : (RiskAdminParams) -> (RiskIdResult);
+	// Adds a historical extreme to the stress scenarios of an underlying. It applies at once: one
+	// more scenario can only raise a stressed loss. A scenario never changes; it leaves through
+	// `propose_stress_scenario_removal`. Returns its id.
+	add_stress_scenario : (AddStressScenarioParams) -> (RiskIdResult);
+	// Adds a stretch of the price history to the stressed periods of an underlying, which always
+	// belong to the historical-simulation window. It applies at once. Periods of one underlying
+	// never overlap. Returns its id.
+	add_stressed_period : (AddStressedPeriodParams) -> (RiskIdResult);
 	// Cancels the resting limit orders of `owner`, on one series or on all of
 	// them, and releases the margin they reserved.
 	//
@@ -2409,6 +2552,15 @@ service : (Config) -> {
 	get_settlement_plan : (text) -> (opt SettlementPlan) query;
 	// Returns the public settlement progress for a derivative series without exposing user positions.
 	get_settlement_status : (text) -> (opt SettlementStatusView) query;
+	// The stress scenarios and the stressed periods of every underlying, with the number of daily
+	// points the active price history holds in each period.
+	get_stress_library : () -> (StressLibraryResult) query;
+	// The stressed loss of the caller's own positions in one balance domain: for each underlying,
+	// the profit or loss of its `Linear`, `Call` and `Put` positions under every case of its stress
+	// scenarios, revalued from their marks, and the loss of the worst case. An underlying with a
+	// position that cannot be revalued answers with the reason and the total is then absent.
+	// Published and not yet consumed: it changes no margin and no balance.
+	get_stress_losses : (GetStressLossesParams) -> (StressLossesResult) query;
 	// Retrieves the trade history for the caller. Returns events that move the
 	// user's economic position: executed trades, settlements, and liquidations.
 	// Order-placement events are excluded so the response is bounded to events
@@ -2560,6 +2712,12 @@ service : (Config) -> {
 	// example a bad print. Executes after the timelock, only if the range still holds the same points.
 	// Returns the pending action id.
 	propose_history_removal : (ProposeHistoryRemovalParams) -> (RiskIdResult);
+	// Proposes taking a stress scenario out of an underlying's list. It waits behind the timelock,
+	// since it can lower a stressed loss. Returns the id of the pending action.
+	propose_stress_scenario_removal : (StressEntryParams) -> (RiskIdResult);
+	// Proposes taking a stressed period out of an underlying's list. It waits behind the timelock.
+	// Returns the id of the pending action.
+	propose_stressed_period_removal : (StressEntryParams) -> (RiskIdResult);
 	// Redeems a complete set of categorical outcome positions for collateral.
 	//
 	// Returns 1.0 USD (vUSD) for every full set of N outcome positions provided.

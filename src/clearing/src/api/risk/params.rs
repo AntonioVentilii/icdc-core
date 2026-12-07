@@ -1,6 +1,6 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{AssetId, DecimalValue, SeriesId};
+use shared::types::{AssetId, BalanceDomain, DecimalValue, SeriesId};
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct SetUnderlyingRiskParamsParams {
@@ -207,4 +207,45 @@ pub struct GetMarksParams {
     /// record of that one field already exists under other names, and Candid, which names types
     /// by their shape, would rename those in the interface.
     pub series: Vec<SeriesId>,
+}
+
+/// A historical extreme to add to the stress scenarios of an underlying.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct AddStressScenarioParams {
+    pub underlying: String,
+    /// What happened, for example `BTC, 12 March 2020`. At most 64 characters.
+    pub label: String,
+    /// The day of the move, in days since the Unix epoch, UTC. Not in the future.
+    pub date: u32,
+    /// The size of the move as a fraction of the price, applied down and up: `0.4` is 40%.
+    /// Between 1% and 95%.
+    pub price_move: DecimalValue,
+    /// The relative rise of volatility that came with the move: `0.5` is half as much again.
+    /// Between 0 and 3.
+    pub volatility_shock: DecimalValue,
+}
+
+/// A stretch of the price history to add to the stressed periods of an underlying.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct AddStressedPeriodParams {
+    pub underlying: String,
+    /// What happened, for example `March 2020`. At most 64 characters.
+    pub label: String,
+    /// First day, in days since the Unix epoch, UTC.
+    pub from_date: u32,
+    /// Last day, included. Not in the future, and at most 366 days from the first.
+    pub to_date: u32,
+}
+
+/// A stress scenario or a stressed period of an underlying, by its id.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct StressEntryParams {
+    pub underlying: String,
+    pub id: u64,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct GetStressLossesParams {
+    /// The balance domain whose positions are stressed.
+    pub domain: BalanceDomain,
 }

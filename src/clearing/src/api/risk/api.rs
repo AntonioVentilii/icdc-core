@@ -1,40 +1,48 @@
 //! Risk endpoints: roles, bounded parameters, the timelock, price history and volatility (phase 1
-//! of `docs/risk/margin-model.md`). Every query is public; every update is authorized by its guard
-//! and audited.
+//! of `docs/risk/margin-model.md`), price indices (phase 2), marks (phase 3) and the stress library
+//! (phase 4). Every query is public, except the stressed loss of an account, which only its owner
+//! reads; every update is authorized by its guard and audited.
 
 use std::collections::BTreeMap;
 
 use ic_cdk::api::{is_controller, msg_caller};
 use ic_cdk_macros::{query, update};
-use shared::types::{AssetId, DecimalValue, Series, SeriesId};
+use shared::types::{AssetId, BalanceDomain, DecimalValue, Series, SeriesId};
 
 use super::{
-    errors::{MarkError, RiskError},
+    errors::{MarkError, RiskError, StressError},
     params::{
-        AddCalendarEventsParams, AppendHistoryChunkParams, BeginHistoryUploadParams,
-        GetHistoryUploadPointsParams, GetMarksParams, GetPriceHistoryParams, HistoryUploadParams,
+        AddCalendarEventsParams, AddStressScenarioParams, AddStressedPeriodParams,
+        AppendHistoryChunkParams, BeginHistoryUploadParams, GetHistoryUploadPointsParams,
+        GetMarksParams, GetPriceHistoryParams, GetStressLossesParams, HistoryUploadParams,
         ListRiskAuditParams, MoneyMarketRate, PendingActionParams, ProposeHistoryRemovalParams,
         RemoveCalendarEventParams, RiskAdminParams, SealHistoryUploadParams,
         SetGlobalRiskMultiplierParams, SetIndexParamsParams, SetMarkParamsParams,
         SetRiskMultiplierParams, SetStaleMultiplierParams, SetTimelockDurationParams,
         SetUnderlyingRiskParamsParams, SetXrcCanisterParams, SetXrcIndexIntervalParams,
-        SignedDecimalValue, UnderlyingParams,
+        SignedDecimalValue, StressEntryParams, UnderlyingParams,
     },
     results::{
         CalendarEventView, CalendarEventsResult, HistoryUploadStatusView, HistoryUploadView,
         IndexParamsView, IndexResult, IndexStatusView, IndexValueView, IndexView, IndicesResult,
         MarkDetailView, MarkParamsView, MarkResult, MarkSettingsResult, MarkSettingsView,
         MarkSourceView, MarkView, MarksResult, PendingActionKindView, PendingActionView,
-        PendingActionsResult, PriceHistoryResult, PriceParamsResult, PriceParamsView,
-        PricePointView, RiskAuditEntryView, RiskChangeResult, RiskChangeView, RiskCountResult,
-        RiskGovernanceResult, RiskGovernanceView, RiskIdResult, RiskIdsResult, RiskUnitResult,
-        SeriesMarkView, UnderlyingMarkParamsView, UnderlyingRiskParamsResult,
-        UnderlyingRiskParamsView, VolatilityResult, VolatilityView,
+        PendingActionsResult, PortfolioStressView, PriceHistoryResult, PriceParamsResult,
+        PriceParamsView, PricePointView, RiskAuditEntryView, RiskChangeResult, RiskChangeView,
+        RiskCountResult, RiskGovernanceResult, RiskGovernanceView, RiskIdResult, RiskIdsResult,
+        RiskUnitResult, SeriesMarkView, StressCaseView, StressDirectionView, StressLibraryResult,
+        StressLossesResult, StressScenarioView, StressVolatilityView, StressedPeriodCoverageView,
+        StressedPeriodView, UnderlyingMarkParamsView, UnderlyingRiskParamsResult,
+        UnderlyingRiskParamsView, UnderlyingStressLibraryView, UnderlyingStressLossView,
+        UnderlyingStressResult, UnderlyingStressView, VolatilityResult, VolatilityView,
     },
 };
 use crate::{
-    guards::{caller_is_controller, caller_is_risk_admin, caller_is_risk_admin_or_controller},
-    memory::{LIMIT_ORDERS, RISK_STATE, SERIES},
+    guards::{
+        caller_is_controller, caller_is_not_anonymous, caller_is_risk_admin,
+        caller_is_risk_admin_or_controller,
+    },
+    memory::{LIMIT_ORDERS, POSITIONS, RISK_STATE, SERIES},
     risk::{
         fixed::{Fixed, DECIMALS},
         history::{PricePoint, UploadStatus},
@@ -42,9 +50,17 @@ use crate::{
         marks::{Mark, MarkDetail, MarkParams, MarkSource, Marker},
         params::canonical_underlying,
         state::{MultiplierCaller, NewEvent, RiskChangeOutcome, RiskState, UnderlyingParamsInput},
+        stress::{
+            CasePnl, Direction, NewStressScenario, NewStressedPeriod, PortfolioStress,
+            StressScenario, StressedPeriod, Stresser, UnderlyingStress, VolatilityState,
+        },
         timelock::TimelockedAction,
     },
-    types::trade::{LimitOrder, OrderId},
+    types::{
+        margin::PositionsMap,
+        trade::{LimitOrder, OrderId},
+        user::User,
+    },
     utils::system::now_ns,
 };
 
@@ -558,6 +574,19 @@ fn pending_kind_view(action: &TimelockedAction) -> Result<PendingActionKindView,
             from: mark_params_view(from)?,
             to: mark_params_view(to)?,
         },
+        TimelockedAction::RemoveStressScenario {
+            underlying,
+            scenario,
+        } => PendingActionKindView::RemoveStressScenario {
+            underlying: underlying.clone(),
+            scenario: stress_scenario_view(scenario)?,
+        },
+        TimelockedAction::RemoveStressedPeriod { underlying, period } => {
+            PendingActionKindView::RemoveStressedPeriod {
+                underlying: underlying.clone(),
+                period: stressed_period_view(period),
+            }
+        }
     })
 }
 
@@ -1070,19 +1099,279 @@ pub fn get_mark_params() -> MarkSettingsResult {
         .into()
 }
 
+// ----- Stress library -----
+
+fn stress_scenario_view(scenario: &StressScenario) -> Result<StressScenarioView, RiskError> {
+    Ok(StressScenarioView {
+        id: scenario.id,
+        label: scenario.label.clone(),
+        date: scenario.date,
+        price_move: decimal(scenario.price_move)?,
+        volatility_shock: decimal(scenario.volatility_shock)?,
+    })
+}
+
+fn stressed_period_view(period: &StressedPeriod) -> StressedPeriodView {
+    StressedPeriodView {
+        id: period.id,
+        label: period.label.clone(),
+        from_date: period.from_date,
+        to_date: period.to_date,
+    }
+}
+
+fn stress_library_view(
+    state: &RiskState,
+    underlying: &str,
+) -> Result<UnderlyingStressLibraryView, RiskError> {
+    Ok(UnderlyingStressLibraryView {
+        underlying: underlying.to_owned(),
+        scenarios: state
+            .stress_scenarios(underlying)
+            .iter()
+            .map(stress_scenario_view)
+            .collect::<Result<_, _>>()?,
+        periods: state
+            .stressed_periods(underlying)
+            .iter()
+            .map(|period| StressedPeriodCoverageView {
+                period: stressed_period_view(period),
+                history_points: u32::try_from(state.stressed_period_points(underlying, period))
+                    .unwrap_or(u32::MAX),
+            })
+            .collect(),
+    })
+}
+
+fn stress_case_view(case: &CasePnl) -> StressCaseView {
+    StressCaseView {
+        scenario_id: case.case.scenario_id,
+        direction: match case.case.direction {
+            Direction::Down => StressDirectionView::Down,
+            Direction::Up => StressDirectionView::Up,
+        },
+        volatility: match case.case.volatility {
+            VolatilityState::Unchanged => StressVolatilityView::Unchanged,
+            VolatilityState::Up => StressVolatilityView::Up,
+        },
+        pnl_usd: signed(case.pnl),
+    }
+}
+
+fn stress_decimal(value: Fixed) -> Result<DecimalValue, StressError> {
+    value
+        .to_decimal()
+        .map_err(|e| StressError::ArithmeticError(format!("{value}: {e}")))
+}
+
+fn underlying_stress_view(
+    stress: &UnderlyingStress,
+) -> Result<UnderlyingStressLossView, StressError> {
+    let loss = stress
+        .loss()
+        .map_err(|e| StressError::ArithmeticError(e.to_string()))?;
+    Ok(UnderlyingStressLossView {
+        loss_usd: stress_decimal(loss)?,
+        cases: stress.cases.iter().map(stress_case_view).collect(),
+        expired: stress.expired.clone(),
+    })
+}
+
+fn portfolio_stress_view(stress: &PortfolioStress, now_ns: u64) -> PortfolioStressView {
+    PortfolioStressView {
+        time_ns: now_ns,
+        underlyings: stress
+            .underlyings
+            .iter()
+            .map(|(underlying, stress)| UnderlyingStressView {
+                underlying: underlying.clone(),
+                stress: match stress.clone().and_then(|s| underlying_stress_view(&s)) {
+                    Ok(view) => UnderlyingStressResult::Ok(view),
+                    Err(error) => UnderlyingStressResult::Err(error),
+                },
+            })
+            .collect(),
+        loss_usd: stress.loss().and_then(stress_decimal).ok(),
+    }
+}
+
+/// The stressed loss of the positions `user` holds in `domain`, by underlying.
+fn get_stress_losses_impl(
+    state: &RiskState,
+    series: &BTreeMap<SeriesId, Series>,
+    orders: &BTreeMap<OrderId, LimitOrder>,
+    positions: &PositionsMap,
+    user: User,
+    domain: BalanceDomain,
+    now_ns: u64,
+) -> Result<PortfolioStressView, StressError> {
+    let holdings: Vec<(SeriesId, i128)> = positions
+        .range((user, SeriesId::from(String::new()), None)..)
+        .take_while(|((owner, _, _), _)| *owner == user)
+        .map(|((_, series_id, _), position)| (series_id.clone(), position.net_qty))
+        .collect();
+    let stress = Stresser::new(state, orders, now_ns).portfolio(series, domain, &holdings)?;
+    Ok(portfolio_stress_view(&stress, now_ns))
+}
+
+/// Adds a historical extreme to the stress scenarios of an underlying. It applies at once: one
+/// more scenario can only raise a stressed loss. A scenario never changes; it leaves through
+/// `propose_stress_scenario_removal`. Returns its id.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn add_stress_scenario(params: AddStressScenarioParams) -> RiskIdResult {
+    let AddStressScenarioParams {
+        underlying,
+        label,
+        date,
+        price_move,
+        volatility_shock,
+    } = params;
+    let parsed = || {
+        Ok(NewStressScenario {
+            label,
+            date,
+            price_move: fixed("price_move", &price_move)?,
+            volatility_shock: fixed("volatility_shock", &volatility_shock)?,
+        })
+    };
+    parsed()
+        .and_then(|scenario| {
+            RISK_STATE.with(|s| {
+                s.borrow_mut()
+                    .add_stress_scenario(&underlying, scenario, msg_caller(), now_ns())
+            })
+        })
+        .into()
+}
+
+/// Proposes taking a stress scenario out of an underlying's list. It waits behind the timelock,
+/// since it can lower a stressed loss. Returns the id of the pending action.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn propose_stress_scenario_removal(params: StressEntryParams) -> RiskIdResult {
+    let StressEntryParams { underlying, id } = params;
+    RISK_STATE
+        .with(|s| {
+            s.borrow_mut()
+                .propose_stress_scenario_removal(&underlying, id, msg_caller(), now_ns())
+        })
+        .into()
+}
+
+/// Adds a stretch of the price history to the stressed periods of an underlying, which always
+/// belong to the historical-simulation window. It applies at once. Periods of one underlying
+/// never overlap. Returns its id.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn add_stressed_period(params: AddStressedPeriodParams) -> RiskIdResult {
+    let AddStressedPeriodParams {
+        underlying,
+        label,
+        from_date,
+        to_date,
+    } = params;
+    let period = NewStressedPeriod {
+        label,
+        from_date,
+        to_date,
+    };
+    RISK_STATE
+        .with(|s| {
+            s.borrow_mut()
+                .add_stressed_period(&underlying, period, msg_caller(), now_ns())
+        })
+        .into()
+}
+
+/// Proposes taking a stressed period out of an underlying's list. It waits behind the timelock.
+/// Returns the id of the pending action.
+#[update(guard = "caller_is_risk_admin")]
+#[must_use]
+pub fn propose_stressed_period_removal(params: StressEntryParams) -> RiskIdResult {
+    let StressEntryParams { underlying, id } = params;
+    RISK_STATE
+        .with(|s| {
+            s.borrow_mut()
+                .propose_stressed_period_removal(&underlying, id, msg_caller(), now_ns())
+        })
+        .into()
+}
+
+/// The stress scenarios and the stressed periods of every underlying, with the number of daily
+/// points the active price history holds in each period.
+#[query]
+#[must_use]
+pub fn get_stress_library() -> StressLibraryResult {
+    RISK_STATE
+        .with(|s| {
+            let state = s.borrow();
+            state
+                .underlyings
+                .keys()
+                .map(|underlying| stress_library_view(&state, underlying))
+                .collect::<Result<Vec<_>, RiskError>>()
+        })
+        .into()
+}
+
+/// The stressed loss of the caller's own positions in one balance domain: for each underlying,
+/// the profit or loss of its `Linear`, `Call` and `Put` positions under every case of its stress
+/// scenarios, revalued from their marks, and the loss of the worst case. An underlying with a
+/// position that cannot be revalued answers with the reason and the total is then absent.
+/// Published and not yet consumed: it changes no margin and no balance.
+#[query(guard = "caller_is_not_anonymous")]
+#[must_use]
+pub fn get_stress_losses(params: GetStressLossesParams) -> StressLossesResult {
+    let GetStressLossesParams { domain } = params;
+    RISK_STATE
+        .with(|state| {
+            SERIES.with(|series| {
+                LIMIT_ORDERS.with(|orders| {
+                    POSITIONS.with(|positions| {
+                        get_stress_losses_impl(
+                            &state.borrow(),
+                            &series.borrow(),
+                            &orders.borrow(),
+                            &positions.borrow(),
+                            msg_caller().into(),
+                            domain,
+                            now_ns(),
+                        )
+                    })
+                })
+            })
+        })
+        .into()
+}
+
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
 
-    use shared::types::SeriesId;
+    use candid::Principal;
+    use shared::types::{BalanceDomain, DecimalValue, PayoffType, Series, SeriesId};
 
-    use super::{get_marks_impl, MAX_MARKS_PER_QUERY};
+    use super::{get_marks_impl, get_stress_losses_impl, MAX_MARKS_PER_QUERY};
     use crate::{
         api::risk::{
-            errors::{MarkError, RiskError},
-            results::MarkResult,
+            errors::{MarkError, RiskError, StressError},
+            results::{
+                MarkResult, PortfolioStressView, StressDirectionView, StressVolatilityView,
+                UnderlyingStressResult,
+            },
         },
-        risk::state::RiskState,
+        risk::{
+            fixed::{DECIMALS, SCALE},
+            marks::tests::{admin, percent, series, state, NOW},
+            params::YEAR_NS,
+            state::RiskState,
+            stress::NewStressScenario,
+        },
+        types::{
+            margin::{Position, PositionsMap},
+            user::User,
+        },
     };
 
     fn ids(count: usize) -> Vec<SeriesId> {
@@ -1111,6 +1400,153 @@ mod tests {
         assert!(matches!(
             get_marks_impl(&state, &series, &orders, ids(MAX_MARKS_PER_QUERY + 1), 0),
             Err(RiskError::LimitReached(_))
+        ));
+    }
+
+    /// A one-year BTC forward, marked at 104,000, held long 3 by `holder` and short 3 by
+    /// `other`, with one scenario of 40% either way.
+    struct Stressed {
+        state: RiskState,
+        known: BTreeMap<SeriesId, Series>,
+        positions: PositionsMap,
+        scenario_id: u64,
+    }
+
+    fn holder() -> User {
+        User(Principal::from_slice(&[7]))
+    }
+
+    fn other() -> User {
+        User(Principal::from_slice(&[8]))
+    }
+
+    fn stressed() -> Stressed {
+        let mut state = state();
+        let scenario = NewStressScenario {
+            label: "BTC, 12 March 2020".to_owned(),
+            date: 18_333,
+            price_move: percent(40),
+            volatility_shock: percent(50),
+        };
+        let scenario_id = state
+            .add_stress_scenario("BTC", scenario, admin(), NOW)
+            .unwrap();
+        let forward = series("forward", PayoffType::Linear, None, NOW + YEAR_NS);
+        let positions = [(holder(), 3), (other(), -3)]
+            .into_iter()
+            .map(|(user, net_qty)| {
+                (
+                    (user, forward.series_id.clone(), None),
+                    Position {
+                        user,
+                        series_id: forward.series_id.clone(),
+                        outcome_id: None,
+                        net_qty,
+                        reserved_margin_usd: 0,
+                    },
+                )
+            })
+            .collect();
+        Stressed {
+            state,
+            known: BTreeMap::from([(forward.series_id.clone(), forward)]),
+            positions,
+            scenario_id,
+        }
+    }
+
+    impl Stressed {
+        fn losses(
+            &self,
+            user: User,
+            domain: BalanceDomain,
+        ) -> Result<PortfolioStressView, StressError> {
+            get_stress_losses_impl(
+                &self.state,
+                &self.known,
+                &BTreeMap::new(),
+                &self.positions,
+                user,
+                domain,
+                NOW,
+            )
+        }
+    }
+
+    fn dollars(n: u128) -> DecimalValue {
+        DecimalValue::new(n * u128::try_from(SCALE).unwrap(), DECIMALS)
+    }
+
+    #[test]
+    fn get_stress_losses_answers_case_by_case_in_usd() {
+        let stressed = stressed();
+        // Long 3: 40% of 104,000 a contract when the price falls.
+        let long = stressed
+            .losses(holder(), BalanceDomain::Settlement)
+            .unwrap();
+        assert_eq!(long.time_ns, NOW);
+        assert_eq!(long.loss_usd, Some(dollars(124_800)));
+        assert_eq!(long.underlyings.len(), 1);
+        assert_eq!(long.underlyings[0].underlying, "BTC");
+        let UnderlyingStressResult::Ok(btc) = &long.underlyings[0].stress else {
+            panic!("no stressed loss: {long:?}");
+        };
+        assert_eq!(btc.loss_usd, dollars(124_800));
+        assert!(btc.expired.is_empty());
+        let cases: Vec<_> = btc
+            .cases
+            .iter()
+            .map(|case| {
+                assert_eq!(case.scenario_id, stressed.scenario_id);
+                (case.direction, case.volatility, case.pnl_usd.value)
+            })
+            .collect();
+        let (down, up) = (StressDirectionView::Down, StressDirectionView::Up);
+        let (unchanged, shocked) = (StressVolatilityView::Unchanged, StressVolatilityView::Up);
+        assert_eq!(
+            cases,
+            [
+                (down, unchanged, -124_800 * SCALE),
+                (down, shocked, -124_800 * SCALE),
+                (up, unchanged, 124_800 * SCALE),
+                (up, shocked, 124_800 * SCALE),
+            ]
+        );
+    }
+
+    #[test]
+    fn get_stress_losses_answers_for_the_positions_of_the_caller_only() {
+        let mut stressed = stressed();
+        // The other side of the trade loses the same when the price rises.
+        let short = stressed.losses(other(), BalanceDomain::Settlement).unwrap();
+        assert_eq!(short.loss_usd, Some(dollars(124_800)));
+        // Nothing held, or nothing in the domain asked for: nothing to lose.
+        let nobody = User(Principal::from_slice(&[9]));
+        for (user, domain) in [
+            (nobody, BalanceDomain::Settlement),
+            (holder(), BalanceDomain::Playground),
+        ] {
+            let empty = stressed.losses(user, domain).unwrap();
+            assert!(empty.underlyings.is_empty());
+            assert_eq!(empty.loss_usd, Some(dollars(0)));
+        }
+
+        // Without a scenario the underlying says so and the total is absent.
+        stressed.state.stress = None;
+        let unanswered = stressed
+            .losses(holder(), BalanceDomain::Settlement)
+            .unwrap();
+        assert_eq!(unanswered.loss_usd, None);
+        assert!(matches!(
+            &unanswered.underlyings[0].stress,
+            UnderlyingStressResult::Err(StressError::NoScenarios(underlying)) if underlying == "BTC"
+        ));
+
+        // A position on a series the clearing does not know fails the whole answer.
+        stressed.known.clear();
+        assert!(matches!(
+            stressed.losses(holder(), BalanceDomain::Settlement),
+            Err(StressError::UnknownSeries(_))
         ));
     }
 }
