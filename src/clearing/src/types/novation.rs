@@ -120,6 +120,13 @@ pub enum TransferRejection {
     },
     /// A position the transfer touches is held by another transfer.
     PositionInTransfer(PositionInTransfer),
+    /// A leg's account has an order resting on the series and outcome of the transfer. The
+    /// orders are cancelled first: one resting on a held position could not fill, and one placed
+    /// to shrink the position would open a new one after the leg has left.
+    RestingOrdersExist {
+        /// The account.
+        user: User,
+    },
     /// A leg would open or grow a short `Call` or `Put` while the margin engine is not running
     /// (`docs/risk/margin-model.md`, phases 5 and 6).
     ShortOptionRequiresMarginEngine,

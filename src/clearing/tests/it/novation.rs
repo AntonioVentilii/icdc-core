@@ -28,10 +28,10 @@ use clearing::{
     types::{
         margin::Position,
         novation::{
-            OutgoingTransferStatus, PositionTransferError, PositionTransferOffer, TransferLeg,
-            TransferRejection,
+            OutgoingTransferStatus, PositionTransferError, PositionTransferOffer, TransferAnswer,
+            TransferLeg, TransferRejection,
         },
-        trade::{TradeId, TransferId},
+        trade::{Side, TradeId, TransferId},
     },
 };
 use pocket_ic::ErrorCode;
@@ -216,6 +216,22 @@ impl Clearings {
             ),
             "{held:?}"
         );
+        let order = self.source.submit_limit_order(
+            self.alice,
+            &format!("held-order-{round}"),
+            self.series.clone(),
+            Side::Sell,
+            1,
+            700_000,
+        );
+        assert!(
+            matches!(
+                &order,
+                SubmitMatchedTradeResult::Err(TradeError::PositionInTransfer(p))
+                    if p.transfer_id == id(transfer)
+            ),
+            "{order:?}"
+        );
         let settled: SettleSeriesResult = self
             .source
             .clearing
@@ -256,6 +272,85 @@ impl Clearings {
             ),
             "{reassigned:?}"
         );
+    }
+
+    /// The destination returns the answer it kept for `transfer` to the source even after the
+    /// registry stopped listing the source, so the source can always read it; a new offer from
+    /// it is not decided.
+    fn the_kept_answer_outlives_the_listing(&self, transfer: &str) {
+        let source_id = self.source.clearing.canister_id();
+        let registry = &self.source.registry;
+        registry
+            .update::<(), _>(self.source.controller, "remove_clearing", (source_id,))
+            .unwrap();
+        let kept = match self
+            .source
+            .clearing
+            .query(
+                self.source.controller,
+                "get_position_transfer",
+                (id(transfer),),
+            )
+            .unwrap()
+        {
+            PositionTransferResult::Ok(view) => view.offer,
+            PositionTransferResult::Err(e) => panic!("no transfer: {e:?}"),
+        };
+        let before = (
+            account(&self.destination, self.alice),
+            self.position(&self.destination, self.alice),
+        );
+
+        let offered: AcceptPositionTransferResult = self
+            .destination
+            .clearing
+            .update(source_id, "accept_position_transfer", (kept.clone(),))
+            .unwrap();
+        assert!(
+            matches!(
+                offered,
+                AcceptPositionTransferResult::Ok(TransferAnswer::Accepted)
+            ),
+            "{offered:?}"
+        );
+        let cancelled: AcceptPositionTransferResult = self
+            .destination
+            .clearing
+            .update(source_id, "cancel_position_transfer", (id(transfer),))
+            .unwrap();
+        assert!(
+            matches!(
+                cancelled,
+                AcceptPositionTransferResult::Ok(TransferAnswer::Accepted)
+            ),
+            "{cancelled:?}"
+        );
+        let new_offer = PositionTransferOffer {
+            transfer_id: id("after-removal"),
+            ..kept
+        };
+        let undecided: AcceptPositionTransferResult = self
+            .destination
+            .clearing
+            .update(source_id, "accept_position_transfer", (new_offer,))
+            .unwrap();
+        assert!(
+            matches!(
+                &undecided,
+                AcceptPositionTransferResult::Err(PositionTransferError::CallerNotAClearing { .. })
+            ),
+            "{undecided:?}"
+        );
+        assert_eq!(
+            before,
+            (
+                account(&self.destination, self.alice),
+                self.position(&self.destination, self.alice),
+            )
+        );
+        registry
+            .update::<(), _>(self.source.controller, "add_clearing", (source_id,))
+            .unwrap();
     }
 
     fn stop_destination(&self) {
@@ -372,6 +467,7 @@ fn a_transfer_moves_the_legs_and_their_margin() {
         assert_eq!(clearings.position(destination, *bob), -10);
     }
     assert!(clearings.pending().is_empty());
+    clearings.the_kept_answer_outlives_the_listing("move");
 
     // The same id for another transfer is refused.
     let mut other = clearings.params("move");
@@ -478,6 +574,29 @@ fn only_a_controller_starts_a_transfer_and_only_a_listed_clearing_is_answered() 
             PositionTransferResult::Err(PositionTransferError::Refused(
                 TransferRejection::NotFlat { net_qty: 10 }
             ))
+        ),
+        "{refused:?}"
+    );
+    // An account with an order resting on the series does not have its leg prepared.
+    let resting = source.submit_limit_order(
+        *alice,
+        "resting",
+        clearings.series.clone(),
+        Side::Sell,
+        1,
+        700_000,
+    );
+    assert!(
+        matches!(resting, SubmitMatchedTradeResult::Ok(_)),
+        "{resting:?}"
+    );
+    let refused = clearings.start(clearings.params("with-order"));
+    assert!(
+        matches!(
+            &refused,
+            PositionTransferResult::Err(PositionTransferError::Refused(
+                TransferRejection::RestingOrdersExist { user }
+            )) if user.principal() == *alice
         ),
         "{refused:?}"
     );

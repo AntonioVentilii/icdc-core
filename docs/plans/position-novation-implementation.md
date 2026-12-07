@@ -47,6 +47,7 @@ States on the source: `Prepared`, then `Committed` or `Aborted(reason)`. On the 
 - **A call whose outcome is unknown changes nothing.** If the call fails, times out, or the destination says it decided nothing (the registry could not be asked), the transfer stays `Prepared` and the source asks again: on a timer every 60 seconds, after an upgrade, or when the controller calls `resume_position_transfer`. Asking again is safe because the destination returns the answer it kept.
 - **Timeout and abort.** An offer carries a deadline, 10 minutes after it was prepared; the destination refuses it from then on. Past the deadline, or when the controller calls `abort_position_transfer`, the source asks the destination to cancel: the destination records `Rejected(Cancelled)` unless it had already accepted, and answers with what it holds. A cancelled offer that arrives late is refused. The source never frees the legs on its own clock: an offer still in flight could then be accepted after the source had let the position trade again.
 - **Upgrades.** Both records are saved state. The held positions are an index rebuilt from the prepared transfers. `post_upgrade` asks again for every prepared transfer.
+- **Each end checks in the message that changes its state.** The series is read before the calls to the registry; that it has no settlement on this clearing is checked again, with no call in between, when the source prepares and when the destination accepts (`ensure_offer_admissible`).
 - **Idempotent at both ends.** Starting a transfer twice with the same parameters returns where it stands; the same id with different parameters is refused. Committing or aborting twice changes nothing. An offer is answered once.
 
 ## 4. Decisions
@@ -74,6 +75,10 @@ States on the source: `Prepared`, then `Committed` or `Aborted(reason)`. On the 
 **Decision 11 (to confirm): every leg leaves a record.** `EventType::TransferredOut` on the source and `TransferredIn` on the destination, one per leg, with the signed change of the position and the valuation price; both show in `get_trade_history`.
 
 **Decision 12 (to confirm): what the earlier flow left in state.** `accepted_transfers` (which ids a clearing had accepted) is dropped: nothing reads it. Proofs still in `frozen_transfers` are kept as they are and nothing adds to the map: the margin of a frozen position was not recorded with its proof, and the source cannot know whether another clearing took it, so no automatic step can restore or release one exactly. An account named in one still cannot be reassigned. Runner-up: release, on upgrade, whatever an account reserves beyond its positions and orders.
+
+**Decision 13 (to confirm): a leg does not leave while its account has an order resting on the series and outcome.** The transfer is refused with `RestingOrdersExist` and nothing is held; the orders are cancelled first (by their owner, or with `admin_cancel_limit_orders`). While a position is held no order can be placed on it either (`PositionInTransfer`). An order resting on a held position could not fill, and one placed to shrink the position would open a new one on the source after the leg has left. Runner-up: cancel the orders when the transfer is prepared, which changes something an abort would not put back.
+
+**Decision 14 (to confirm): a kept answer is returned whatever the registry says now.** The destination asks the registry only to decide a new offer. A source that was answered can always read that answer and commit or abort, even if it has since left the list. Runner-up: ask the registry on every call, which would leave a prepared transfer without its answer.
 
 ## 5. What is refused today, and why
 

@@ -86,6 +86,9 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
         validate_no_arbitrage(&series, &params)?;
 
         reassignment.revalidate()?;
+        // An order on a position a transfer holds could not fill, and would rest on a position
+        // that may be about to leave.
+        ensure_position_free(caller, &params.series_id, params.outcome_id.as_ref())?;
 
         let vetted_by_rules = check_trading_rules(
             &series,

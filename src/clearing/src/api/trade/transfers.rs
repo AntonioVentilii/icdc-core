@@ -24,8 +24,8 @@ use crate::{
     memory::{OUTGOING_TRANSFERS, REGISTRY_CANISTER},
     risk::margin_engine_active,
     trade::novation::{
-        abort_transfer, accept_transfer, cancel_transfer, commit_transfer, known_transfer,
-        pending_transfers, prepare_transfer, record_unanswered, TransferRequest,
+        abort_transfer, accept_transfer, cancel_transfer, commit_transfer, kept_answer,
+        known_transfer, pending_transfers, prepare_transfer, record_unanswered, TransferRequest,
     },
     types::{
         errors::CommonError,
@@ -183,7 +183,8 @@ pub fn list_pending_position_transfers() -> Vec<PositionTransferView> {
 /// clearing's book, valued at the offer's price, with its margin reserved; every account's
 /// equity after the transfer covers the margin it then reserves, by the rule of a trade. The
 /// answer is given once and kept: the same offer sent again gets the same answer and changes
-/// nothing.
+/// nothing. An answer already kept is returned whatever the registry says now, so the clearing
+/// that was answered can always read it; the registry is asked only to decide a new offer.
 ///
 /// # Errors
 /// Nothing is decided, and the caller may ask again, on
@@ -201,6 +202,9 @@ async fn accept_position_transfer_inner(
     source: Principal,
     offer: PositionTransferOffer,
 ) -> Result<TransferAnswer, PositionTransferError> {
+    if let Some(kept) = kept_answer(source, &offer.transfer_id) {
+        return Ok(kept);
+    }
     ensure_caller_is_clearing(source).await?;
     let reassignments = acquire_reassignment_guards(&offer.legs);
     let series = series_for_transfer(&offer.series_id)
@@ -220,7 +224,8 @@ async fn accept_position_transfer_inner(
 ///
 /// Unless the offer was already answered, its answer becomes
 /// [`TransferRejection::Cancelled`]: the offer is refused if it arrives later. An offer already
-/// accepted stays accepted, and the answer says so.
+/// accepted stays accepted, and the answer says so. An answer already kept is returned whatever
+/// the registry says now.
 ///
 /// # Errors
 /// Nothing is decided on [`PositionTransferError::CallerNotAClearing`] and
@@ -228,6 +233,9 @@ async fn accept_position_transfer_inner(
 #[update(guard = "caller_is_not_anonymous")]
 pub async fn cancel_position_transfer(transfer_id: TransferId) -> AcceptPositionTransferResult {
     let source = msg_caller();
+    if let Some(kept) = kept_answer(source, &transfer_id) {
+        return AcceptPositionTransferResult::Ok(kept);
+    }
     ensure_caller_is_clearing(source)
         .await
         .map(|()| cancel_transfer(source, &transfer_id, now_ns()))

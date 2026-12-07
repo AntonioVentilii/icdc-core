@@ -16,8 +16,8 @@ use crate::{
         },
     },
     memory::{
-        ACCOUNT_STATES, EVENTS, EXECUTED_TRADES, INCOMING_TRANSFERS, OUTGOING_TRANSFERS, POSITIONS,
-        SETTLEMENT_PLANS, TRANSFER_LOCKS,
+        ACCOUNT_STATES, EVENTS, EXECUTED_TRADES, INCOMING_TRANSFERS, LIMIT_ORDERS,
+        OUTGOING_TRANSFERS, POSITIONS, SETTLEMENT_PLANS, TRANSFER_LOCKS,
     },
     trade::{novation::*, service::execute_trade_impl, types::ExecuteTradeParams},
     types::{
@@ -28,7 +28,8 @@ use crate::{
             PositionTransferOffer, TransferAnswer, TransferLeg, TransferRejection,
             MAX_TRANSFER_LEGS, TRANSFER_ACCEPT_WINDOW_NS,
         },
-        trade::{TradeId, TransferId},
+        plans::{SettlementPlan, SettlementPlanParams},
+        trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
         user::User,
     },
 };
@@ -83,6 +84,7 @@ fn reset(users: &[User]) {
         || EXECUTED_TRADES.with(|m| m.borrow_mut().clear()),
         || SETTLEMENT_PLANS.with(|m| m.borrow_mut().clear()),
         || EVENTS.with(|m| m.borrow_mut().clear()),
+        || LIMIT_ORDERS.with(|m| m.borrow_mut().clear()),
     ] {
         clear();
     }
@@ -791,4 +793,107 @@ fn both_books_settle_to_zero_at_any_valuation_price() {
             }
         }
     }
+}
+
+/// The series handed to either end was read before the calls that precede it. A settlement that
+/// began meanwhile is seen in the message that prepares or accepts, and the transfer is refused.
+#[test]
+fn a_series_whose_settlement_began_meanwhile_is_refused_at_both_ends() {
+    let (long, short) = (create_test_user(1), create_test_user(2));
+    let series = series(PayoffType::Binary);
+    reset(&[long, short]);
+    trade("open", &series, long, short, 10, cents(30));
+    let moved = [(long, 10), (short, -10)];
+    let _plan = SettlementPlan::get_or_create(SettlementPlanParams {
+        series_id: series.series_id.clone(),
+        settlement: SettlementInput::Price(cents(100)),
+        oracle_source: "oracle".to_owned(),
+        fee: 0,
+        insurance_fee: 0,
+        positions: vec![],
+        balance_domain: DOMAIN,
+    });
+    let before = snapshot();
+
+    assert_eq!(
+        refusal(prepare("t", &series, cents(50), &moved)),
+        TransferRejection::SeriesAlreadySettled
+    );
+    assert!(pending_transfers().is_empty());
+    assert_eq!(
+        accept(&offer("in", &series, cents(50), &moved), &series),
+        TransferAnswer::Rejected(TransferRejection::SeriesAlreadySettled)
+    );
+    assert_eq!(snapshot(), before);
+
+    // Without the settlement the same transfer is prepared.
+    SETTLEMENT_PLANS.with(|m| m.borrow_mut().clear());
+    prepare("t", &series, cents(50), &moved).expect("prepared");
+}
+
+/// A leg does not leave while its account has an order resting on the series: the order could
+/// not fill while the position is held, and would open a new position once the leg has left.
+#[test]
+fn a_leg_whose_account_has_a_resting_order_on_the_series_is_not_prepared() {
+    let (long, short) = (create_test_user(1), create_test_user(2));
+    let series = series(PayoffType::Binary);
+    reset(&[long, short]);
+    trade("open", &series, long, short, 10, cents(30));
+    let moved = [(long, 10), (short, -10)];
+    let order_id = OrderId::from("resting".to_owned());
+    LIMIT_ORDERS.with(|m| {
+        m.borrow_mut().insert(
+            order_id.clone(),
+            LimitOrder {
+                order_id: order_id.clone(),
+                creator: long,
+                series_id: series.series_id.clone(),
+                outcome_id: None,
+                side: Side::Sell,
+                qty: 10,
+                price: cents(60),
+                blocked_margin_usd: 0,
+                balance_domain: DOMAIN,
+                vetted_by_rules: None,
+            },
+        );
+    });
+    let before = snapshot();
+
+    assert_eq!(
+        refusal(prepare("t", &series, cents(50), &moved)),
+        TransferRejection::RestingOrdersExist { user: long }
+    );
+    assert!(pending_transfers().is_empty());
+    assert_eq!(series_lock(&series.series_id), None);
+    assert_eq!(snapshot(), before);
+
+    // An order on another series does not hold the leg back, and once the order on this one is
+    // cancelled the transfer is prepared.
+    LIMIT_ORDERS.with(|m| {
+        let mut orders = m.borrow_mut();
+        if let Some(order) = orders.get_mut(&order_id) {
+            order.series_id = SeriesId::from("another".to_owned());
+        }
+    });
+    prepare("t", &series, cents(50), &moved).expect("prepared");
+}
+
+/// The answer a clearing gave can be read back for the source it was given to, and only for it.
+#[test]
+fn the_answer_given_is_kept_for_its_source() {
+    let (long, short) = (create_test_user(1), create_test_user(2));
+    let series = series(PayoffType::Binary);
+    reset(&[long, short]);
+    assert_eq!(kept_answer(source(), &id("t")), None);
+
+    let arriving = offer("t", &series, cents(50), &[(long, 10), (short, -10)]);
+    assert_eq!(accept(&arriving, &series), TransferAnswer::Accepted);
+
+    assert_eq!(
+        kept_answer(source(), &id("t")),
+        Some(TransferAnswer::Accepted)
+    );
+    assert_eq!(kept_answer(destination(), &id("t")), None);
+    assert_eq!(kept_answer(source(), &id("other")), None);
 }

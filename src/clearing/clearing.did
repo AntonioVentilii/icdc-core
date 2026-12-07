@@ -2101,6 +2101,13 @@ type TransferRejection = variant {
 		// The margin it would have to hold.
 		required : nat
 	};
+	// A leg's account has an order resting on the series and outcome of the transfer. The
+	// orders are cancelled first: one resting on a held position could not fill, and one placed
+	// to shrink the position would open a new one after the leg has left.
+	RestingOrdersExist : record {
+		// The account.
+		user : principal
+	};
 	// The source withdrew the offer before the destination accepted it.
 	Cancelled;
 	// An account of the transfer is being moved to another principal.
@@ -2351,7 +2358,8 @@ service : (Config) -> {
 	// clearing's book, valued at the offer's price, with its margin reserved; every account's
 	// equity after the transfer covers the margin it then reserves, by the rule of a trade. The
 	// answer is given once and kept: the same offer sent again gets the same answer and changes
-	// nothing.
+	// nothing. An answer already kept is returned whatever the registry says now, so the clearing
+	// that was answered can always read it; the registry is asked only to decide a new offer.
 	//
 	// # Errors
 	// Nothing is decided, and the caller may ask again, on
@@ -2498,7 +2506,8 @@ service : (Config) -> {
 	//
 	// Unless the offer was already answered, its answer becomes
 	// [`TransferRejection::Cancelled`]: the offer is refused if it arrives later. An offer already
-	// accepted stays accepted, and the answer says so.
+	// accepted stays accepted, and the answer says so. An answer already kept is returned whatever
+	// the registry says now.
 	//
 	// # Errors
 	// Nothing is decided on [`PositionTransferError::CallerNotAClearing`] and

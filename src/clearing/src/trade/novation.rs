@@ -20,7 +20,7 @@ use shared::types::{BalanceDomain, OutcomeId, Price, Series, SeriesId};
 
 use crate::{
     memory::{
-        ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS, INCOMING_TRANSFERS,
+        ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS, INCOMING_TRANSFERS, LIMIT_ORDERS,
         NEXT_EVENT_ID, OUTGOING_TRANSFERS, POSITIONS, TRANSFER_LOCKS,
     },
     payoffs::get_required_margin,
@@ -39,7 +39,7 @@ use crate::{
         trade::{PostTradeMarginError, TransferId},
         user::User,
     },
-    utils::system::canister_id,
+    utils::{series::assert_series_not_settled, system::canister_id},
 };
 
 /// What a controller asks the source clearing to move, before it becomes an offer.
@@ -170,6 +170,32 @@ pub(crate) fn validate_legs(legs: &[TransferLeg]) -> Result<(), TransferRejectio
         return Err(TransferRejection::NotFlat { net_qty });
     }
     Ok(())
+}
+
+/// Checks what both ends check before they look at the legs' positions: the shape of the legs,
+/// the valuation price, and that the series has no settlement on this clearing. The series
+/// handed to either end was read before the calls that precede it, so a settlement that began
+/// during them is seen here, in the message that prepares or accepts.
+fn ensure_offer_admissible(
+    offer: &PositionTransferOffer,
+    series: &Series,
+) -> Result<(), TransferRejection> {
+    validate_legs(&offer.legs)?;
+    assert_series_not_settled(&offer.series_id)
+        .map_err(|_| TransferRejection::SeriesAlreadySettled)?;
+    ensure_price_within_payoff_bound(series, &offer.valuation_price)
+        .map_err(|_| TransferRejection::ValuationPriceOutOfBounds)
+}
+
+/// Whether `user` has an order resting on the series and outcome of `offer`.
+fn has_resting_order(offer: &PositionTransferOffer, user: User) -> bool {
+    LIMIT_ORDERS.with(|orders| {
+        orders.borrow().values().any(|order| {
+            order.creator == user
+                && order.series_id == offer.series_id
+                && order.outcome_id == offer.outcome_id
+        })
+    })
 }
 
 /// What moving a position from `held` to `qty_after` at the valuation price does to its account,
@@ -310,7 +336,8 @@ pub(crate) fn known_transfer(request: &TransferRequest) -> Result<bool, Position
 /// # Errors
 /// [`PositionTransferError::Refused`] with the rule the transfer breaks: the legs' shape
 /// ([`validate_legs`]), a valuation price out of the payoff's bound, a leg its position does not
-/// cover, a position another transfer holds, or a short option leg while the margin engine is
+/// cover, a position another transfer holds, an order of a leg's account resting on the series
+/// and outcome, a settlement of the series, or a short option leg while the margin engine is
 /// not running (the destination would refuse it, so it is refused before anything is held).
 pub(crate) fn prepare_transfer(
     request: TransferRequest,
@@ -367,9 +394,7 @@ fn outgoing_changes(
     series: &Series,
     margin_engine_active: bool,
 ) -> Result<Vec<LegChange>, TransferRejection> {
-    validate_legs(&offer.legs)?;
-    ensure_price_within_payoff_bound(series, &offer.valuation_price)
-        .map_err(|_| TransferRejection::ValuationPriceOutOfBounds)?;
+    ensure_offer_admissible(offer, series)?;
 
     POSITIONS.with(|positions| {
         let positions = positions.borrow();
@@ -379,6 +404,11 @@ fn outgoing_changes(
             .map(|leg| {
                 ensure_position_free(leg.user, &offer.series_id, offer.outcome_id.as_ref())
                     .map_err(TransferRejection::PositionInTransfer)?;
+                // An order resting on a held position could not fill, and one that was placed
+                // to shrink the position would open a new one once the leg has left.
+                if has_resting_order(offer, leg.user) {
+                    return Err(TransferRejection::RestingOrdersExist { user: leg.user });
+                }
                 let held = positions.get(&leg_key(offer, leg.user));
                 let held_qty = held.map_or(0, |p| p.net_qty);
                 let covered = (leg.qty > 0) == (held_qty > 0)
@@ -506,6 +536,15 @@ pub(crate) fn cancel_transfer(
     })
 }
 
+/// The answer this clearing gave `source` for the transfer, if it gave one.
+pub(crate) fn kept_answer(source: Principal, transfer_id: &TransferId) -> Option<TransferAnswer> {
+    INCOMING_TRANSFERS.with(|m| {
+        m.borrow()
+            .get(&(source, transfer_id.clone()))
+            .map(|kept| kept.answer.clone())
+    })
+}
+
 /// Returns the answer kept for the transfer, or decides it now and keeps it.
 fn answer_once(
     source: Principal,
@@ -513,9 +552,8 @@ fn answer_once(
     now: u64,
     decide: impl FnOnce() -> Result<(), TransferRejection>,
 ) -> TransferAnswer {
-    let key = (source, transfer_id.clone());
-    if let Some(kept) = INCOMING_TRANSFERS.with(|m| m.borrow().get(&key).cloned()) {
-        return kept.answer;
+    if let Some(kept) = kept_answer(source, transfer_id) {
+        return kept;
     }
     let answer = match decide() {
         Ok(()) => TransferAnswer::Accepted,
@@ -523,7 +561,7 @@ fn answer_once(
     };
     INCOMING_TRANSFERS.with(|m| {
         m.borrow_mut().insert(
-            key,
+            (source, transfer_id.clone()),
             IncomingTransfer {
                 answer: answer.clone(),
                 answered_at_ns: now,
@@ -545,9 +583,7 @@ fn incoming_changes(
             expires_at_ns: offer.expires_at_ns,
         });
     }
-    validate_legs(&offer.legs)?;
-    ensure_price_within_payoff_bound(series, &offer.valuation_price)
-        .map_err(|_| TransferRejection::ValuationPriceOutOfBounds)?;
+    ensure_offer_admissible(offer, series)?;
 
     let changes: Vec<LegChange> = POSITIONS.with(|positions| {
         let positions = positions.borrow();
