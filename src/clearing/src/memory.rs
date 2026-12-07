@@ -10,7 +10,7 @@ use shared::types::{
 
 use crate::{
     account::reassignment::ReassignmentMark,
-    migrations::{into_current, LegacyStableState},
+    migrations::{into_current, options::move_options_to_margin_model, LegacyStableState},
     risk::state::RiskState,
     types::{
         event::{Event, EventType, SeriesTradePoint, SeriesVolumeAggregate},
@@ -210,6 +210,7 @@ pub fn save_state() {
         reassignment_plans: Some(reassignment_plans),
         equity_readers: Some(equity_readers),
         risk: Some(risk),
+        options_on_margin_model: Some(true),
     };
 
     #[expect(
@@ -235,6 +236,8 @@ pub fn restore_state() {
             )),
         },
     };
+
+    let state = move_options_to_margin_model(state);
 
     let StableState {
         config,
@@ -262,6 +265,7 @@ pub fn restore_state() {
         reassignment_plans,
         equity_readers,
         risk,
+        options_on_margin_model: _,
     } = state;
 
     POSITIONS.with(|p: &RefCell<PositionsMap>| {

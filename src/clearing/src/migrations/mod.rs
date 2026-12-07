@@ -14,6 +14,8 @@
 //! past the release that introduced `Series::resolution`. See
 //! `docs/ai/migrations.md` for the convention.
 
+pub mod options;
+
 use std::collections::BTreeMap;
 
 use candid::{CandidType, Principal};
@@ -102,6 +104,7 @@ pub fn into_current(legacy: LegacyStableState) -> StableState {
         reassignment_plans: None,
         equity_readers: None,
         risk: None,
+        options_on_margin_model: None,
     }
 }
 
@@ -203,7 +206,7 @@ mod tests {
         }
     }
 
-    fn legacy_state(series: BTreeMap<SeriesId, LegacySeries>) -> LegacyStableState {
+    pub(super) fn legacy_state(series: BTreeMap<SeriesId, LegacySeries>) -> LegacyStableState {
         LegacyStableState {
             config: default_config(),
             positions: Vec::new(),
@@ -303,6 +306,8 @@ mod tests {
         let decoded: StableState = decode_one(&bytes).unwrap();
 
         assert!(decoded.risk.is_none());
+        // Nor does it carry the marker of `options`, so its option positions are closed once.
+        assert!(decoded.options_on_margin_model.is_none());
         assert_eq!(decoded.next_id, 42);
         assert!(decoded
             .reassignment_plans

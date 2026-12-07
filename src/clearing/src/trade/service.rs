@@ -11,9 +11,10 @@ use crate::{
         index_executed_trade, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS,
         EXECUTED_TRADES, NEXT_EVENT_ID, POSITIONS,
     },
-    payoffs::{get_required_margin, scale_price, RoundingMode},
+    payoffs::{get_required_margin, get_trade_premium, scale_price, RoundingMode},
+    risk::margin_engine_active,
     trade::{
-        rules::{check_deleveraging_only, check_trading_rules},
+        rules::{check_deleveraging_only, check_short_option, check_trading_rules},
         types::ExecuteTradeParams,
     },
     types::{
@@ -55,8 +56,9 @@ pub(crate) async fn internal_execute_trade(params: ExecuteTradeParams) -> Result
     execute_trade_impl(&series, params)
 }
 
-/// Executes a trade: [`apply_trade`], behind the deleveraging-only gate
-/// (`docs/risk/margin-model.md`, section 5.4). The gate runs after the checks
+/// Executes a trade: [`apply_trade`], behind the gate on short options
+/// ([`check_short_option`]) and the deleveraging-only gate
+/// (`docs/risk/margin-model.md`, section 5.4). The gates run after the checks
 /// that answer a replayed trade and refuse a self-trade, so both keep their
 /// answer.
 pub(crate) fn execute_trade_impl(
@@ -74,14 +76,12 @@ pub(crate) fn execute_trade_impl(
             };
             (net_qty(params.buyer), net_qty(params.seller))
         });
-        check_deleveraging_only(
-            series,
-            &[
-                (buyer_before, buyer_before.saturating_add(params.qty)),
-                (seller_before, seller_before.saturating_sub(params.qty)),
-            ],
-            now_ns(),
-        )?;
+        let changes = [
+            (buyer_before, buyer_before.saturating_add(params.qty)),
+            (seller_before, seller_before.saturating_sub(params.qty)),
+        ];
+        check_short_option(series, &changes, margin_engine_active())?;
+        check_deleveraging_only(series, &changes, now_ns())?;
     }
     apply_trade(series, params)
 }
@@ -182,6 +182,16 @@ pub(crate) fn ensure_price_within_payoff_bound(
     Ok(())
 }
 
+/// [`apply_trade`] with no gate in front: the accounting of trades a gate does not let through
+/// yet (a short option that grows) is proven before the gate opens.
+#[cfg(test)]
+pub(crate) fn apply_trade_ungated(
+    series: &Series,
+    params: ExecuteTradeParams,
+) -> Result<bool, TradeError> {
+    apply_trade(series, params)
+}
+
 /// Internal implementation of trade execution.
 ///
 /// 1. Calculates margin requirements and cash flows.
@@ -211,6 +221,17 @@ fn apply_trade(series: &Series, params: ExecuteTradeParams) -> Result<bool, Trad
 
     let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
     let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
+
+    // The premium of an option, paid by the buyer to the seller in this same
+    // message: one figure, so the two cash balances move by the same amount.
+    // Zero for every other payoff.
+    let premium = get_trade_premium(series, &price, qty)
+        .map_err(|e| {
+            TradeError::Common(CommonError::Internal(format!(
+                "Payoff calculation failed: {e:?}"
+            )))
+        })?
+        .cast_signed();
 
     let (
         buyer_cash_delta,
@@ -269,11 +290,17 @@ fn apply_trade(series: &Series, params: ExecuteTradeParams) -> Result<bool, Trad
             // Mark-to-Market Cashflow Model:
             // We calculate the realized PnL of the existing position
             // by comparing its cost-basis (old_margin) to its value at
-            // the CURRENT trade price (old_margin_at_price).
-            let buyer_cash_delta =
-                (old_buyer_margin.cast_signed()) - (old_buyer_margin_at_price.cast_signed());
-            let seller_cash_delta =
-                (old_seller_margin.cast_signed()) - (old_seller_margin_at_price.cast_signed());
+            // the CURRENT trade price (old_margin_at_price). An option
+            // reserves nothing at any price, so this term is zero for it:
+            // its profit and loss is the premiums it paid and received.
+            // `cash_delta` is what leaves the cash balance, so the premium
+            // is added for the buyer and subtracted for the seller.
+            let buyer_cash_delta = (old_buyer_margin.cast_signed())
+                - (old_buyer_margin_at_price.cast_signed())
+                + premium;
+            let seller_cash_delta = (old_seller_margin.cast_signed())
+                - (old_seller_margin_at_price.cast_signed())
+                - premium;
 
             // Margin Delta:
             // We calculate how much the TOTAL reserved margin in the account should change.
@@ -496,9 +523,9 @@ mod tests {
             underlying: "BTC".to_owned(),
             expiry_ns: 2_000_000_000,
             start_ns: None,
-            payoff_type: PayoffType::Call,
-            strike: Some(Price::new(50_000_000_000, 8)),
-            settlement_cap: None,
+            payoff_type: PayoffType::Linear,
+            strike: None,
+            settlement_cap: Some(Price::new(100_000_000_000, 8)),
             price_precision: 8,
             payout_unit: PayoutUnit::usd(),
             oracle_source: "oracle".to_owned(),

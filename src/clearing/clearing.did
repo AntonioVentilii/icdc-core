@@ -455,6 +455,13 @@ type FreezePositionForTransferParams = record {
 	// Optional valuation price to include in the proof.
 	valuation_price : opt Price
 };
+// Outcome of freezing a position for transfer.
+type FreezePositionForTransferResult = variant {
+	// The proof of the frozen position, or `None` when the user holds no such position.
+	Ok : opt PositionProof;
+	// The position may not be frozen; it is left as it was.
+	Err : TradeError
+};
 type FundType = variant { Insurance; Treasury };
 // A plan for processing an admin fund withdrawal in the background.
 type FundWithdrawalPlan = record {
@@ -1798,6 +1805,14 @@ type TradeError = variant {
 	SelfTradingNotAllowed;
 	// The specified order was not found.
 	OrderNotFound : text;
+	// The trade or order would open or grow a short `Call` or `Put` position. A seller of
+	// options is margined by liquidation and risk-based initial margin
+	// (`docs/risk/margin-model.md`, phases 5 and 6), which are not active yet: until they are,
+	// a short option position can only be reduced or closed.
+	ShortOptionRequiresMarginEngine : record {
+		// The option series.
+		series_id : text
+	};
 	// A `Linear` (forward/NDF/future) order price exceeds the series
 	// settlement cap. The agreed forward rate must stay within `[0, cap]` so
 	// the short leg is fully collateralized under the bounded-linear model.
@@ -2303,8 +2318,13 @@ service : (Config) -> {
 	//
 	// Once frozen, the position is removed from active state and a [`PositionProof`] is issued.
 	// This method is gated to canister controllers.
+	//
+	// # Errors
+	// [`TradeError::ShortOptionRequiresMarginEngine`] for a short `Call` or `Put` position while the
+	// margin engine is not running: the clearing that would accept it refuses it for the same
+	// reason, so it is refused here, before anything is frozen.
 	freeze_position_for_transfer : (FreezePositionForTransferParams) -> (
-		opt PositionProof
+		FreezePositionForTransferResult
 	);
 	// Retrieves the current user's account state, optionally refreshing balances.
 	//

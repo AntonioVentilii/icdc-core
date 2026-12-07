@@ -4,12 +4,14 @@
 
 use core::cmp::Ordering;
 
-use shared::types::{DecimalValue, OutcomeId, PayoffType, Price, Series, TradingRules};
+use shared::types::{
+    BalanceDomain, DecimalValue, OutcomeId, PayoffType, Price, Series, TradingRules,
+};
 
 use crate::{
     memory::{POSITIONS, RISK_STATE},
     types::{
-        trade::{DeleveragingOnly, Side, TradingRuleViolation},
+        trade::{DeleveragingOnly, ShortOptionNeedsMarginEngine, Side, TradingRuleViolation},
         user::User,
     },
 };
@@ -35,6 +37,38 @@ pub(crate) fn check_deleveraging_only(
         Some(underlying) => Err(DeleveragingOnly { underlying }),
         None => Ok(()),
     }
+}
+
+/// Rejects changes of position that open or grow a short `Call` or `Put` while the margin engine
+/// is not running. Each change is a position `(before, after)`; `margin_engine_active` is
+/// [`margin_engine_active`](crate::risk::margin_engine_active) at every call site.
+///
+/// A short option is margined by liquidation and risk-based initial margin, and nothing else: no
+/// reserve stands in for them. So until they run, a short can only shrink. A long can still be
+/// bought, from a holder who is selling one. A Social series moves no cash and is not gated.
+///
+/// # Errors
+/// [`ShortOptionNeedsMarginEngine`] when a change ends more short than it started.
+pub(crate) fn check_short_option(
+    series: &Series,
+    changes: &[(i128, i128)],
+    margin_engine_active: bool,
+) -> Result<(), ShortOptionNeedsMarginEngine> {
+    if margin_engine_active
+        || series.balance_domain == BalanceDomain::Social
+        || !matches!(series.payoff_type, PayoffType::Call | PayoffType::Put)
+    {
+        return Ok(());
+    }
+    let grows_short = changes
+        .iter()
+        .any(|&(before, after)| after < 0 && after < before);
+    if grows_short {
+        return Err(ShortOptionNeedsMarginEngine {
+            series_id: series.series_id.clone(),
+        });
+    }
+    Ok(())
 }
 
 /// Checks `user`'s order of `qty` shares on `side` at `price` against the

@@ -78,6 +78,15 @@ pub struct DeleveragingOnly {
     pub underlying: String,
 }
 
+/// A change of position that would open or grow a short `Call` or `Put` while the margin engine
+/// is not running (`docs/risk/margin-model.md`, section 15: a seller is margined by liquidation
+/// and risk-based initial margin, phases 5 and 6).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortOptionNeedsMarginEngine {
+    /// The option series.
+    pub series_id: SeriesId,
+}
+
 /// Why an order broke the series' trading rules (see
 /// [`TradingRules`](shared::types::TradingRules)).
 #[derive(Clone, Debug, PartialEq, Eq)]

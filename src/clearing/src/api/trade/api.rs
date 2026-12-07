@@ -17,8 +17,8 @@ use super::{
         SubmitLimitOrderParams, SubmitMarketOrderParams, SubmitMatchedTradeParams,
     },
     results::{
-        AcceptPositionTransferResult, SeriesPriceCandle, SeriesPriceHistory,
-        SeriesTradeHistoryPage, SeriesTradedVolume, SubmitMatchedTradeResult,
+        AcceptPositionTransferResult, FreezePositionForTransferResult, SeriesPriceCandle,
+        SeriesPriceHistory, SeriesTradeHistoryPage, SeriesTradedVolume, SubmitMatchedTradeResult,
     },
 };
 use crate::{
@@ -26,13 +26,14 @@ use crate::{
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
         ACCEPTED_TRANSFERS, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS,
-        EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, POSITIONS, REGISTRY_CANISTER,
+        EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, POSITIONS, REGISTRY_CANISTER, SERIES,
         SERIES_TRADED_VOLUME, SERIES_TRADE_HISTORY,
     },
-    payoffs::{get_required_margin, scale_price, RoundingMode},
+    payoffs::{get_order_reserve, get_required_margin, scale_price, RoundingMode},
+    risk::margin_engine_active,
     trade::{
         orders::cancel_resting_orders,
-        rules::{check_deleveraging_only, check_trading_rules},
+        rules::{check_deleveraging_only, check_short_option, check_trading_rules},
         service::{execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
     },
@@ -107,6 +108,11 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
         } else {
             position_before.saturating_sub(params.qty)
         };
+        check_short_option(
+            &series,
+            &[(position_before, position_after)],
+            margin_engine_active(),
+        )?;
         check_deleveraging_only(&series, &[(position_before, position_after)], now_ns())?;
 
         let SubmitLimitOrderParams {
@@ -121,10 +127,10 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
         let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
         let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
 
-        // Calculate required margin for this order in USD.
-        // For Sell orders, we pass -qty to get_required_margin to calculate Short margin.
+        // What the order blocks, in USD: the margin of the position it would open and, for
+        // the buyer of an option, the premium. A Sell passes -qty, for the Short margin.
         let margin_qty = if side == Side::Sell { -qty } else { qty };
-        let required_margin_usd = get_required_margin(&series, &price, margin_qty, &outcome_id)
+        let required_margin_usd = get_order_reserve(&series, &price, margin_qty, &outcome_id)
             .map_err(|e| {
                 TradeError::Common(CommonError::Internal(format!(
                     "Payoff calculation failed: {e:?}"
@@ -309,13 +315,13 @@ pub(crate) fn submit_market_order_impl(
         } else {
             remaining_qty
         };
-        get_required_margin(series, &order.price, margin_qty, &order.outcome_id).map_err(|e| {
+        get_order_reserve(series, &order.price, margin_qty, &order.outcome_id).map_err(|e| {
             TradeError::Common(CommonError::Internal(format!(
                 "Payoff calculation failed: {e:?}"
             )))
         })?
     };
-    // `get_required_margin` is linear in `abs(qty)`, so the margin for the remaining
+    // `get_order_reserve` is linear in `abs(qty)`, so the margin for the remaining
     // quantity can never exceed what the full order blocked; a violation means the
     // order and series data are out of sync, and silently unblocking too little would
     // strand the maker's collateral. Surface it instead; nothing has been mutated yet.
@@ -439,11 +445,26 @@ pub async fn submit_matched_trade(params: SubmitMatchedTradeParams) -> SubmitMat
 ///
 /// Once frozen, the position is removed from active state and a [`PositionProof`] is issued.
 /// This method is gated to canister controllers.
+///
+/// # Errors
+/// [`TradeError::ShortOptionRequiresMarginEngine`] for a short `Call` or `Put` position while the
+/// margin engine is not running: the clearing that would accept it refuses it for the same
+/// reason, so it is refused here, before anything is frozen.
 #[update(guard = "caller_is_controller")]
 #[must_use]
 pub fn freeze_position_for_transfer(
     params: FreezePositionForTransferParams,
-) -> Option<PositionProof> {
+) -> FreezePositionForTransferResult {
+    freeze_position_for_transfer_impl(params, canister_self(), margin_engine_active()).into()
+}
+
+/// The core of [`freeze_position_for_transfer`]: `clearing_id` is the canister that issues the
+/// proof, `margin_engine_active` is [`margin_engine_active`] at the call.
+pub(crate) fn freeze_position_for_transfer_impl(
+    params: FreezePositionForTransferParams,
+    clearing_id: Principal,
+    margin_engine_active: bool,
+) -> Result<Option<PositionProof>, TradeError> {
     let FreezePositionForTransferParams {
         transfer_id,
         user,
@@ -458,36 +479,41 @@ pub fn freeze_position_for_transfer(
             m.borrow().get(&transfer_id).cloned()
         })
     {
-        return Some(existing);
+        return Ok(Some(existing));
+    }
+
+    let key = (user, series_id.clone(), outcome_id.clone());
+    let Some(net_qty) = POSITIONS.with(|positions| positions.borrow().get(&key).map(|p| p.net_qty))
+    else {
+        return Ok(None);
+    };
+
+    // The position arrives on the other clearing as one opened from nothing. A series this
+    // clearing no longer knows has no payoff to check.
+    if let Some(series) = SERIES.with(|s| s.borrow().get(&series_id).cloned()) {
+        check_short_option(&series, &[(0, net_qty)], margin_engine_active)?;
     }
 
     // Otherwise, freeze now.
-    let proof_opt = POSITIONS.with(|positions: &RefCell<PositionsMap>| {
-        let mut positions = positions.borrow_mut();
-
-        positions
-            .remove(&(user, series_id.clone(), outcome_id.clone()))
-            .map(|pos| PositionProof {
-                transfer_id: transfer_id.clone(),
-                user,
-                series_id,
-                outcome_id,
-                qty: pos.net_qty,
-                clearing_id: canister_self(),
-                // Proofs are unsigned in the current cross-clearing protocol version.
-                signature: vec![],
-                valuation_price,
-            })
-    });
+    POSITIONS.with(|positions| positions.borrow_mut().remove(&key));
+    let proof = PositionProof {
+        transfer_id: transfer_id.clone(),
+        user,
+        series_id,
+        outcome_id,
+        qty: net_qty,
+        clearing_id,
+        // Proofs are unsigned in the current cross-clearing protocol version.
+        signature: vec![],
+        valuation_price,
+    };
 
     // Persist proof so retries are stable.
-    if let Some(proof) = &proof_opt {
-        FROZEN_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, PositionProof>>| {
-            m.borrow_mut().insert(transfer_id, proof.clone());
-        });
-    }
+    FROZEN_TRANSFERS.with(|m: &RefCell<BTreeMap<TransferId, PositionProof>>| {
+        m.borrow_mut().insert(transfer_id, proof.clone());
+    });
 
-    proof_opt
+    Ok(Some(proof))
 }
 
 /// Accepts a position transfer from another clearing canister.
@@ -518,6 +544,22 @@ pub async fn accept_position_transfer(proof: PositionProof) -> AcceptPositionTra
                     "No valuation price available for transfer".to_owned(),
                 ))
             })?;
+
+        let held = POSITIONS.with(|positions| {
+            positions
+                .borrow()
+                .get(&(
+                    proof.user,
+                    proof.series_id.clone(),
+                    proof.outcome_id.clone(),
+                ))
+                .map_or(0, |p| p.net_qty)
+        });
+        check_short_option(
+            &series,
+            &[(held, held.saturating_add(proof.qty))],
+            margin_engine_active(),
+        )?;
 
         POSITIONS.with(
             |positions: &RefCell<PositionsMap>| -> Result<(), TradeError> {
@@ -1325,9 +1367,9 @@ mod tests {
             underlying: "BTC".to_owned(),
             expiry_ns: 2_000_000_000,
             start_ns: None,
-            payoff_type: PayoffType::Call,
-            strike: Some(Price::new(50_000_000, 6)),
-            settlement_cap: None,
+            payoff_type: PayoffType::Linear,
+            strike: None,
+            settlement_cap: Some(Price::new(100_000_000, 6)),
             price_precision: 6,
             payout_unit: PayoutUnit::usd(),
             outcomes: Some(vec![

@@ -3,8 +3,8 @@
 //! it. Phase 3: marks, with the option maths behind them (the normal distribution, Black-76 and
 //! the implied-volatility solver).
 //!
-//! Nothing in this module feeds margin yet; see `docs/plans/margin-phase-1-implementation.md`,
-//! `docs/plans/margin-phase-2-implementation.md` and
+//! Nothing in this module feeds margin yet ([`margin_engine_active`]); see
+//! `docs/plans/margin-phase-1-implementation.md`, `docs/plans/margin-phase-2-implementation.md` and
 //! `docs/plans/margin-phase-3-implementation.md`.
 
 pub mod black76;
@@ -20,3 +20,14 @@ pub mod state;
 pub mod timelock;
 pub mod volatility;
 pub mod xrc;
+
+/// Whether liquidation and risk-based initial margin are running (`docs/risk/margin-model.md`,
+/// phases 5 and 6).
+///
+/// This is the one place that says so. Everything that needs the margin engine asks here and
+/// refuses with its own error while the answer is no, so the phases that build the engine switch
+/// it on in one place.
+#[must_use]
+pub const fn margin_engine_active() -> bool {
+    false
+}

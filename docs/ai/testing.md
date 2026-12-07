@@ -32,6 +32,7 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
 - Assert with `src/clearing/tests/it/utils/assertions.rs` (`assert_ok_value`, `assert_unauthorized`, `assert_err_msg`, `assert_decimal_eq`) and read balances with `utils/balances.rs` (`settlement_equity`, `settlement_balance`, `ledger_balance`); take principals, asset IDs and ledger fees (`ICP_FEE`) from `utils/constants.rs` and `utils/mock.rs`.
 - Cover the end-to-end flow a change touches: deposit, trade, settlement, withdrawal. Check final balances against expected values, and that a failed step changed nothing (`atomicity.rs`).
 - Significant changes to an API or to state logic need an integration test, not only unit tests. So do cross-canister changes.
+- A state no call of the canister can produce (one written by an earlier release, or a position a gate does not let through yet) is written where an upgrade reads it, never through an endpoint added for the test: upgrade so the canister saves its state, decode `StableState` from stable memory, change it, write it back, and upgrade again without running `pre_upgrade` (`Options::rewrite_saved_state` in `src/clearing/tests/it/options.rs`). Two installs in a row hit the subnet's rate limit: retry a round at a time, with a bound (`Options::install`).
 
 ## Naming
 

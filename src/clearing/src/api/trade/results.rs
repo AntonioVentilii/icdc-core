@@ -5,7 +5,10 @@ use shared::{
     types::{Price, SeriesId},
 };
 
-use crate::{api::trade::errors::TradeError, types::event::SeriesTradePoint};
+use crate::{
+    api::trade::errors::TradeError,
+    types::{event::SeriesTradePoint, state::PositionProof},
+};
 
 /// Outcome of a matched trade submission.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -26,6 +29,20 @@ pub enum AcceptPositionTransferResult {
     Err(TradeError),
 }
 impl_from_result!(AcceptPositionTransferResult, bool, TradeError);
+
+/// Outcome of freezing a position for transfer.
+#[derive(CandidType, Deserialize, Clone, Debug)]
+pub enum FreezePositionForTransferResult {
+    /// The proof of the frozen position, or `None` when the user holds no such position.
+    Ok(Option<PositionProof>),
+    /// The position may not be frozen; it is left as it was.
+    Err(TradeError),
+}
+impl_from_result!(
+    FreezePositionForTransferResult,
+    Option<PositionProof>,
+    TradeError
+);
 
 /// A page of executed trades scoped to a single series.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default)]

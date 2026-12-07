@@ -459,17 +459,19 @@ pub(crate) fn prepare_settlement_impl(
                     continue;
                 }
 
-                let payoff_u128 = get_settlement_value(ser, pos, settlement).map_err(|e| {
+                let value = get_settlement_value(ser, pos, settlement).map_err(|e| {
                     SettlementError::Common(CommonError::Internal(format!(
                         "Payoff calculation failed: {e:?}"
                     )))
                 })?;
 
-                let i_fee = calculate_settlement_fee(payoff_u128, insurance_fund_fee_ratio);
+                // Fees are a share of what a position receives. A short option receives
+                // nothing (its value is what it pays), so it is charged none.
+                let received = value.max(0).cast_unsigned();
+                let i_fee = calculate_settlement_fee(received, insurance_fund_fee_ratio);
+                let p_fee = calculate_settlement_fee(received, protocol_fee_ratio);
 
-                let p_fee = calculate_settlement_fee(payoff_u128, protocol_fee_ratio);
-
-                let cashflow: i128 = (payoff_u128.cast_signed())
+                let cashflow: i128 = value
                     - (pos.reserved_margin_usd.cast_signed())
                     - (i_fee.cast_signed())
                     - (p_fee.cast_signed());

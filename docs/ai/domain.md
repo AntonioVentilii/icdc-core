@@ -48,6 +48,16 @@ The mark of a series is its price for margin, profit and loss, and liquidation (
 
 **Nothing consumes a mark yet.** Equity is still cash plus collateral, margin is still full collateral, and settlement still uses the oracle fixing. Do not read a mark into equity, margin or a withdrawal before the phase that is planned for it (liquidation: phase 5, margin: phase 6, with section 5.3 of the design, which keeps gains on a model mark from being withdrawn). Design: section 5.2 of [`docs/risk/margin-model.md`](../risk/margin-model.md); plan: [`docs/plans/margin-phase-3-implementation.md`](../plans/margin-phase-3-implementation.md).
 
+## 5c. Options
+
+`Call` and `Put` follow the margin model ([`docs/plans/margin-options-implementation.md`](../plans/margin-options-implementation.md), design phase 3):
+
+- **The buyer pays the premium to the seller when the trade executes**, in the cash balance of the series' balance domain: one figure (`get_trade_premium` in `src/clearing/src/payoffs/mod.rs`), down for the buyer and up for the seller, in the message that changes the two positions. A resting buy order blocks that premium until it fills or is cancelled (`get_order_reserve`).
+- **An option reserves nothing per position.** A long is paid for. A short is margined on the whole account by liquidation and risk-based initial margin (design phases 5 and 6), and nothing stands in for them.
+- **Until those run, a short option can only shrink.** A trade, an order or a position transfer (on the clearing it leaves, `freeze_position_for_transfer`, and on the one that accepts it) that would leave a `Call` or `Put` position more short than it was is refused with `TradeError::ShortOptionRequiresMarginEngine` (`check_short_option` in `src/clearing/src/trade/rules.rs`). The condition is one function, `margin_engine_active` in `src/clearing/src/risk/mod.rs`: the phases that build the engine switch it on there, and nowhere else.
+- **At settlement the long receives the payoff and the short pays it** (`get_settlement_value` is signed), so the two legs of a contract sum to zero. Settlement fees are a share of what a position receives, so a short option pays none.
+- **A long option is not counted in equity** until the margin engine consumes marks (phase 6): see 5b.
+
 ## 6. Invariants
 
 Assert these in tests (see [`testing.md`](testing.md)) and never break them in code:

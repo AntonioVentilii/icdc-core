@@ -116,4 +116,8 @@ pub struct StableState {
     /// Risk engine state. Optional so blobs written before the risk engine existed still decode
     /// (see `docs/ai/migrations.md`).
     pub risk: Option<RiskState>,
+    /// `Some(true)` once the options of this state follow the margin model: absent in a blob
+    /// written before, whose option positions and orders are closed once on restore (see
+    /// `crate::migrations::options`).
+    pub options_on_margin_model: Option<bool>,
 }

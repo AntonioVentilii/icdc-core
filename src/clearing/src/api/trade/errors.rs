@@ -6,7 +6,7 @@ use crate::{
     account::reassignment::ReassignmentConflict,
     types::{
         errors::CommonError,
-        trade::{DeleveragingOnly, OrderId, TradingRuleViolation},
+        trade::{DeleveragingOnly, OrderId, ShortOptionNeedsMarginEngine, TradingRuleViolation},
         user::User,
     },
 };
@@ -128,6 +128,22 @@ pub enum TradeError {
         /// The underlying whose index is stale.
         underlying: String,
     },
+    /// The trade or order would open or grow a short `Call` or `Put` position. A seller of
+    /// options is margined by liquidation and risk-based initial margin
+    /// (`docs/risk/margin-model.md`, phases 5 and 6), which are not active yet: until they are,
+    /// a short option position can only be reduced or closed.
+    ShortOptionRequiresMarginEngine {
+        /// The option series.
+        series_id: SeriesId,
+    },
+}
+
+impl From<ShortOptionNeedsMarginEngine> for TradeError {
+    fn from(violation: ShortOptionNeedsMarginEngine) -> Self {
+        Self::ShortOptionRequiresMarginEngine {
+            series_id: violation.series_id,
+        }
+    }
 }
 
 impl From<DeleveragingOnly> for TradeError {
