@@ -22,7 +22,7 @@ use crate::{
         errors::CommonError,
         event::{Event, EventType, SeriesTradePoint},
         margin::{AccountState, Position, PositionsMap},
-        trade::Side,
+        trade::{PostTradeMarginError, Side},
         user::User,
     },
     utils::{
@@ -104,7 +104,7 @@ pub(crate) fn ensure_post_trade_margin(
     reserved_delta: i128,
     pre_trade_equity: i128,
     cash_delta: i128,
-) -> Result<(), TradeError> {
+) -> Result<(), PostTradeMarginError> {
     let required = if reserved_delta > 0 {
         reserved_usd + reserved_delta.cast_unsigned()
     } else {
@@ -113,10 +113,10 @@ pub(crate) fn ensure_post_trade_margin(
 
     let post_trade_equity = pre_trade_equity
         .checked_sub(cash_delta)
-        .ok_or(TradeError::Common(CommonError::MathOverflow))?;
+        .ok_or(PostTradeMarginError::MathOverflow)?;
 
     if post_trade_equity < required.cast_signed() {
-        return Err(TradeError::InsufficientMargin {
+        return Err(PostTradeMarginError::InsufficientMargin {
             user,
             balance: post_trade_equity.max(0).cast_unsigned(),
             required,

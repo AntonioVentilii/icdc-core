@@ -1,6 +1,7 @@
 pub mod binary;
 pub mod categorical;
 pub mod margin_checks;
+pub mod novation;
 pub mod options;
 pub mod partial_fill;
 pub mod price_history;

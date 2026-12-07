@@ -1,6 +1,6 @@
 //! Position transfers between two clearings (novation): the state machine of each end, with no
 //! call in it. The endpoints that carry an offer from one clearing to the other are in
-//! `crate::api::trade::transfers`; the design is in
+//! `api/trade/transfers.rs`; the design is in
 //! `docs/plans/position-novation-implementation.md`.
 //!
 //! A transfer moves legs of one series and outcome that net to zero, so the book they leave and
@@ -19,7 +19,6 @@ use candid::Principal;
 use shared::types::{BalanceDomain, OutcomeId, Price, Series, SeriesId};
 
 use crate::{
-    api::trade::errors::TradeError,
     memory::{
         ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS, INCOMING_TRANSFERS,
         NEXT_EVENT_ID, OUTGOING_TRANSFERS, POSITIONS, TRANSFER_LOCKS,
@@ -37,7 +36,7 @@ use crate::{
             PositionInTransfer, PositionTransferError, PositionTransferOffer, TransferAnswer,
             TransferLeg, TransferRejection, MAX_TRANSFER_LEGS, TRANSFER_ACCEPT_WINDOW_NS,
         },
-        trade::TransferId,
+        trade::{PostTradeMarginError, TransferId},
         user::User,
     },
     utils::system::canister_id,
@@ -611,7 +610,7 @@ fn ensure_margin_covered(
                 change.cash_delta,
             )
             .map_err(|e| match e {
-                TradeError::InsufficientMargin {
+                PostTradeMarginError::InsufficientMargin {
                     user,
                     balance,
                     required,
@@ -620,12 +619,9 @@ fn ensure_margin_covered(
                     balance,
                     required,
                 },
-                _ => overflow(),
+                PostTradeMarginError::MathOverflow => overflow(),
             })?;
         }
         Ok(())
     })
 }
-
-#[cfg(test)]
-mod tests;

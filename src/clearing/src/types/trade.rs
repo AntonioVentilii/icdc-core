@@ -106,3 +106,20 @@ pub enum TradingRuleViolation {
         min_share_cost: DecimalValue,
     },
 }
+
+/// Why an account cannot carry the reserved margin a trade, or a position transfer, leaves it
+/// with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PostTradeMarginError {
+    /// The equity after the trade does not cover the reserved margin.
+    InsufficientMargin {
+        /// The account.
+        user: User,
+        /// Its equity after the trade, floored at zero.
+        balance: u128,
+        /// The reserved margin it would carry.
+        required: u128,
+    },
+    /// A figure of the check does not fit.
+    MathOverflow,
+}

@@ -1,17 +1,36 @@
-use shared::types::{Description, PayoffType, PayoutUnit, Resolution, SettlementInput};
+use candid::Principal;
+use shared::types::{
+    BalanceDomain, Description, PayoffType, PayoutUnit, Price, Resolution, Series, SeriesId,
+    SettlementInput,
+};
 
-use super::*;
 use crate::{
     api::{
         settlement::{api::prepare_settlement_impl, errors::SettlementError},
-        trade::tests::utils::{
-            create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
-            verify_cash_balance, verify_position_qty, verify_reserved_margin,
+        trade::{
+            errors::TradeError,
+            tests::utils::{
+                create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
+                verify_cash_balance, verify_position_qty, verify_reserved_margin,
+            },
         },
     },
-    memory::{EXECUTED_TRADES, SETTLEMENT_PLANS},
-    trade::{service::execute_trade_impl, types::ExecuteTradeParams},
-    types::trade::TradeId,
+    memory::{
+        ACCOUNT_STATES, EVENTS, EXECUTED_TRADES, INCOMING_TRANSFERS, OUTGOING_TRANSFERS, POSITIONS,
+        SETTLEMENT_PLANS, TRANSFER_LOCKS,
+    },
+    trade::{novation::*, service::execute_trade_impl, types::ExecuteTradeParams},
+    types::{
+        event::EventType,
+        margin::Position,
+        novation::{
+            OutgoingTransferStatus, PositionInTransfer, PositionTransferError,
+            PositionTransferOffer, TransferAnswer, TransferLeg, TransferRejection,
+            MAX_TRANSFER_LEGS, TRANSFER_ACCEPT_WINDOW_NS,
+        },
+        trade::{TradeId, TransferId},
+        user::User,
+    },
 };
 
 const DOMAIN: BalanceDomain = BalanceDomain::Settlement;

@@ -7,7 +7,10 @@ use crate::{
     types::{
         errors::CommonError,
         novation::PositionInTransfer,
-        trade::{DeleveragingOnly, OrderId, ShortOptionNeedsMarginEngine, TradingRuleViolation},
+        trade::{
+            DeleveragingOnly, OrderId, PostTradeMarginError, ShortOptionNeedsMarginEngine,
+            TradingRuleViolation,
+        },
         user::User,
     },
 };
@@ -180,6 +183,23 @@ impl From<ReassignmentConflict> for TradeError {
     fn from(conflict: ReassignmentConflict) -> Self {
         Self::AccountUnderReassignment {
             user: conflict.user,
+        }
+    }
+}
+
+impl From<PostTradeMarginError> for TradeError {
+    fn from(error: PostTradeMarginError) -> Self {
+        match error {
+            PostTradeMarginError::InsufficientMargin {
+                user,
+                balance,
+                required,
+            } => Self::InsufficientMargin {
+                user,
+                balance,
+                required,
+            },
+            PostTradeMarginError::MathOverflow => Self::Common(CommonError::MathOverflow),
         }
     }
 }
