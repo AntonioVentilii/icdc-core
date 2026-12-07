@@ -43,7 +43,8 @@ risk/           margin-model risk engine: fixed point, price history, volatility
                 (docs/risk/margin-model.md)
 assets/         AssetHandler and the ICRC / EVM handlers that talk to ledgers
 types/          clearing-only domain types: margin, plans, events, leaderboard, user, state
-utils/          small helpers: subaccount derivation, registry calls, series gates, time, vUSD
+utils/          small helpers: checked amounts, subaccount derivation, registry calls, series
+                gates, time, vUSD
 memory.rs       every thread_local state map, save_state / restore_state, derived indexes
 migrations/     quarantined upgrade migration for the clearing's saved state
 guards.rs       endpoint guards

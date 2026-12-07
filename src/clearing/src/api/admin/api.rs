@@ -47,7 +47,7 @@ use crate::{
     trade::orders::cancel_resting_orders,
     types::{
         account::AssetAccount,
-        errors::CommonError,
+        errors::{AmountOverflow, CommonError},
         payment::PaymentReceipt,
         plans::{
             retry_decision, FundWithdrawalPlan, FundWithdrawalPlanParams, PlanStatus,
@@ -57,6 +57,7 @@ use crate::{
         user::User,
     },
     utils::{
+        amounts::add,
         operation_guard::{OperationGuard, OperationKey},
         registry,
         system::{now_ns, RESUME_STAGGER_STEP},
@@ -374,12 +375,18 @@ fn settle_failed_fund_withdrawal_attempt(plan: &mut FundWithdrawalPlan, error: &
         return;
     }
 
-    refund_fund(plan);
-    plan.restart();
+    // A refund that does not fit is not booked: the plan keeps the deduction, as it does when
+    // the outcome of the transfer is unknown.
+    if refund_fund(plan).is_ok() {
+        plan.restart();
+    }
 }
 
 /// Credits a deducted fund withdrawal back to the fund it came from.
-fn refund_fund(plan: &FundWithdrawalPlan) {
+///
+/// # Errors
+/// [`AmountOverflow`] when the fund's balance with the refund does not fit; nothing is credited.
+fn refund_fund(plan: &FundWithdrawalPlan) -> Result<(), AmountOverflow> {
     let store = match plan.fund_type {
         FundType::Insurance => &INSURANCE_FUND,
         FundType::Treasury => &TREASURY,
@@ -387,9 +394,10 @@ fn refund_fund(plan: &FundWithdrawalPlan) {
 
     store.with(|f| {
         let mut f = f.borrow_mut();
-        let current = f.get(&plan.asset_id).copied().unwrap_or(0);
-        f.insert(plan.asset_id.clone(), current.saturating_add(plan.amount));
-    });
+        let refunded = add(f.get(&plan.asset_id).copied().unwrap_or(0), plan.amount)?;
+        f.insert(plan.asset_id.clone(), refunded);
+        Ok(())
+    })
 }
 
 /// Cancels a stuck fund withdrawal and refunds the internal ledger balance.
@@ -425,7 +433,11 @@ pub fn cancel_fund_withdrawal(params: CancelFundWithdrawalParams) -> CancelFundW
         return Err(CancelFundWithdrawalError::InvalidPlanStatus).into();
     }
 
-    refund_fund(&plan);
+    // A refund that does not fit is refused, and the plan is put back with its deduction.
+    if refund_fund(&plan).is_err() {
+        FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(params.request_id, plan));
+        return Err(CancelFundWithdrawalError::Common(CommonError::MathOverflow)).into();
+    }
 
     Ok(()).into()
 }

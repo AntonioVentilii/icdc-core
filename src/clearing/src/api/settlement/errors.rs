@@ -2,7 +2,10 @@ use candid::CandidType;
 use serde::{Deserialize, Serialize};
 use shared::types::{asset::errors::AssetError, SettlementInput};
 
-use crate::types::errors::CommonError;
+use crate::{
+    payoffs::PayoffError,
+    types::errors::{AmountOverflow, CommonError},
+};
 
 /// Errors occurring during derivative series settlement.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -29,4 +32,23 @@ pub enum SettlementError {
         existing: Box<SettlementInput>,
         requested: Box<SettlementInput>,
     },
+}
+
+impl From<AmountOverflow> for SettlementError {
+    fn from(_: AmountOverflow) -> Self {
+        Self::MathOverflow
+    }
+}
+
+impl From<PayoffError> for SettlementError {
+    /// A figure that does not fit is [`SettlementError::MathOverflow`]; anything else says the
+    /// series and the settlement input do not go together.
+    fn from(error: PayoffError) -> Self {
+        match error {
+            PayoffError::MathError(_) => Self::MathOverflow,
+            other => Self::Common(CommonError::Internal(format!(
+                "Payoff calculation failed: {other:?}"
+            ))),
+        }
+    }
 }

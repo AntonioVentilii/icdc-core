@@ -4,7 +4,10 @@ use shared::types::{asset::errors::AssetError, AssetId, BalanceDomain};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
-    types::user::{User, WithdrawalId},
+    types::{
+        errors::AmountOverflow,
+        user::{User, WithdrawalId},
+    },
     utils::operation_guard::OperationInProgress,
 };
 
@@ -121,4 +124,16 @@ pub enum BlockingError {
     },
     /// Overflow during calculation.
     MathOverflow,
+}
+
+impl From<AmountOverflow> for DepositCollateralError {
+    fn from(_: AmountOverflow) -> Self {
+        Self::MathOverflow
+    }
+}
+
+impl From<AmountOverflow> for WithdrawCollateralError {
+    fn from(_: AmountOverflow) -> Self {
+        Self::MathOverflow
+    }
 }

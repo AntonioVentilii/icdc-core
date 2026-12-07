@@ -19,6 +19,7 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
   - every validation failure path (for example `InsufficientMargin`);
   - the state after a mutation (equity, cash balance, reserved margin, positions);
   - decimal scaling, especially with assets of mixed decimals;
+  - the limits of the integer range (`i128::MAX`, `u128::MAX`, `MAX_ORDER_QTY`): the largest figure that fits is exact, the next one is refused with the typed error and changes nothing (`src/clearing/src/api/trade/tests/checked_amounts.rs`, `src/clearing/src/utils/amounts.rs`);
   - the edge cases of margin, settlement and transfers. Use property-style loops over inputs where they fit, as `settlement_exhaustive.rs` does.
 - `now_ns()` returns `0` off-chain, so pass explicit `now` values to time-dependent cores.
 

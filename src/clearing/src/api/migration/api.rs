@@ -18,6 +18,7 @@ use crate::{
         trade::{LimitOrder, OrderId},
         user::User,
     },
+    utils::amounts::{add, add_signed, sub_signed},
 };
 
 /// Migrates a user's entire domain state (balances, cash, margin, positions, orders)
@@ -165,41 +166,47 @@ pub(crate) fn migrate_domain_impl(
     }
 
     // ---------- Phase B: Atomic mutation ----------
-    // Move balances
-    ACCOUNT_STATES.with(|accounts| {
-        let mut accounts = accounts.borrow_mut();
-        let state = accounts
-            .entry(user)
-            .or_insert_with(|| AccountState::new(user));
+    // The account after the move is computed on a copy and written only when every figure
+    // fits, so a refusal leaves the account as it was.
+    let mut state = ACCOUNT_STATES
+        .with(|accounts| accounts.borrow().get(&user).cloned())
+        .unwrap_or_else(|| AccountState::new(user));
 
-        // Move asset balances
-        for (asset_id, amount) in &plan.balances {
-            let current_from = state.get_balance(from_domain, asset_id);
-            state.set_balance(
-                from_domain,
-                asset_id.clone(),
-                current_from.saturating_sub(*amount),
-            );
-
-            let current_to = state.get_balance(to_domain, asset_id);
-            state.set_balance(to_domain, asset_id.clone(), current_to + amount);
-        }
-
-        // Move cash balance
-        let current_cash_from = state.get_cash_balance_usd(from_domain);
-        state.set_cash_balance_usd(from_domain, current_cash_from - plan.cash_balance_usd);
-        let current_cash_to = state.get_cash_balance_usd(to_domain);
-        state.set_cash_balance_usd(to_domain, current_cash_to + plan.cash_balance_usd);
-
-        // Move reserved margin
-        let current_margin_from = state.get_reserved_margin_usd(from_domain);
-        state.set_reserved_margin_usd(
+    // Move asset balances
+    for (asset_id, amount) in &plan.balances {
+        let current_from = state.get_balance(from_domain, asset_id);
+        state.set_balance(
             from_domain,
-            current_margin_from.saturating_sub(plan.reserved_margin_usd),
+            asset_id.clone(),
+            current_from.saturating_sub(*amount),
         );
-        let current_margin_to = state.get_reserved_margin_usd(to_domain);
-        state.set_reserved_margin_usd(to_domain, current_margin_to + plan.reserved_margin_usd);
-    });
+
+        let moved = add(state.get_balance(to_domain, asset_id), *amount)?;
+        state.set_balance(to_domain, asset_id.clone(), moved);
+    }
+
+    // Move cash balance
+    let cash_from = sub_signed(
+        state.get_cash_balance_usd(from_domain),
+        plan.cash_balance_usd,
+    )?;
+    state.set_cash_balance_usd(from_domain, cash_from);
+    let cash_to = add_signed(state.get_cash_balance_usd(to_domain), plan.cash_balance_usd)?;
+    state.set_cash_balance_usd(to_domain, cash_to);
+
+    // Move reserved margin
+    let current_margin_from = state.get_reserved_margin_usd(from_domain);
+    state.set_reserved_margin_usd(
+        from_domain,
+        current_margin_from.saturating_sub(plan.reserved_margin_usd),
+    );
+    let margin_to = add(
+        state.get_reserved_margin_usd(to_domain),
+        plan.reserved_margin_usd,
+    )?;
+    state.set_reserved_margin_usd(to_domain, margin_to);
+
+    ACCOUNT_STATES.with(|accounts| accounts.borrow_mut().insert(user, state));
 
     // Move orders: update balance_domain tag
     LIMIT_ORDERS.with(|orders: &RefCell<BTreeMap<OrderId, LimitOrder>>| {

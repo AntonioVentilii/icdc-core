@@ -149,7 +149,9 @@ fn categorical_lifecycle_scenario() {
         },
     );
 
-    verify_cash_balance(seller, 206_667); // 200,000 + 6,667 PnL from selling A at profit
+    // The set reserves 100,000, split 33,334 on A (the first outcome takes what does not
+    // divide by three) and 33,333 on B and on C. Selling A at 40,000 realises 6,666.
+    verify_cash_balance(seller, 206_666);
     verify_cash_balance(buyer, 100_000); // Cash stays same
 
     verify_position_qty(seller, &series_id, Some(&outcome_a.clone()), 0);
@@ -160,7 +162,9 @@ fn categorical_lifecycle_scenario() {
     settle_series_checked(&series, &SettlementInput::Outcome(outcome_a.clone()));
 
     verify_cash_balance(buyer, 160_000); // 100k initial + (100k payoff - 40k margin)
-    verify_cash_balance(seller, 140_001); // 206,667 post-trade - 66,666 margin release
+                                         // 206,666 after the trade, less the 66,666 reserved on B and C, which pay nothing. The two
+                                         // accounts started with 300,000 between them and end with 300,000.
+    verify_cash_balance(seller, 140_000);
 
     verify_position_qty(buyer, &series_id, Some(&outcome_a.clone()), 0);
     verify_position_qty(seller, &series_id, Some(&outcome_b.clone()), 0);

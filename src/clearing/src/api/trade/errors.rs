@@ -4,9 +4,13 @@ use shared::types::{DecimalValue, SeriesId};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
+    payoffs::PayoffError,
     types::{
-        errors::CommonError,
-        trade::{DeleveragingOnly, OrderId, ShortOptionNeedsMarginEngine, TradingRuleViolation},
+        errors::{AmountOverflow, CommonError},
+        trade::{
+            DeleveragingOnly, OrderId, QuantityOutOfRange, ShortOptionNeedsMarginEngine,
+            TradingRuleViolation,
+        },
         user::User,
     },
 };
@@ -136,6 +140,41 @@ pub enum TradeError {
         /// The option series.
         series_id: SeriesId,
     },
+    /// The quantity of an order, a trade or a complete set is above the largest the clearing
+    /// accepts in one request (`MAX_ORDER_QTY` in `src/clearing/src/trade/rules.rs`). Split it
+    /// into several requests.
+    QuantityExceedsMaximum {
+        /// The largest quantity accepted, in contracts.
+        max: i128,
+    },
+}
+
+impl From<AmountOverflow> for TradeError {
+    fn from(overflow: AmountOverflow) -> Self {
+        Self::Common(overflow.into())
+    }
+}
+
+impl From<PayoffError> for TradeError {
+    /// A figure that does not fit is [`CommonError::MathOverflow`]; anything else says the series
+    /// and the request do not go together.
+    fn from(error: PayoffError) -> Self {
+        Self::Common(match error {
+            PayoffError::MathError(_) => CommonError::MathOverflow,
+            other => CommonError::Internal(format!("Payoff calculation failed: {other:?}")),
+        })
+    }
+}
+
+impl From<QuantityOutOfRange> for TradeError {
+    fn from(violation: QuantityOutOfRange) -> Self {
+        match violation {
+            QuantityOutOfRange::NotPositive => Self::Common(CommonError::InvalidInput(
+                "Quantity must be positive".to_owned(),
+            )),
+            QuantityOutOfRange::AboveMaximum { max } => Self::QuantityExceedsMaximum { max },
+        }
+    }
 }
 
 impl From<ShortOptionNeedsMarginEngine> for TradeError {

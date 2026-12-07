@@ -1,13 +1,15 @@
 use std::collections::BTreeMap;
 
-use candid::{CandidType, Nat};
+use candid::CandidType;
 use serde::{Deserialize, Serialize};
-use shared::{
-    constants::{BPS_BASE, USD_DECIMALS},
-    types::{AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig, OutcomeId, SeriesId},
+use shared::types::{
+    AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig, OutcomeId, SeriesId,
 };
 
-use crate::types::user::User;
+use crate::{
+    types::{errors::AmountOverflow, user::User},
+    utils::amounts::{add_signed, collateral_value, signed, sub_signed},
+};
 
 /// A composite key used to look up a position in a map.
 pub type PositionKey = (User, SeriesId, Option<OutcomeId>);
@@ -108,88 +110,69 @@ impl AccountState {
     }
 
     /// Calculates the total account equity in USD using provided asset valuations for a specific
-    /// domain.
+    /// domain: cash plus each enabled collateral asset at its price, after its haircut
+    /// ([`collateral_value`]), floored at zero.
     ///
-    /// Formula (all integer):
-    /// `value_usd` = (balance * `price_value` * (10000 - `haircut_bps`)) / (10000 * 10^(decimals +
-    /// `price_decimals` - `USD_DECIMALS`))
-    #[must_use]
+    /// # Errors
+    /// [`AmountOverflow`] when a value or the total does not fit.
     pub fn calculate_equity_usd(
         &self,
         domain: BalanceDomain,
         configs: &BTreeMap<AssetId, CollateralAssetConfig>,
         metrics: &BTreeMap<AssetId, AssetMetrics>,
-    ) -> u128 {
-        let raw = self.calculate_raw_equity_i128(domain, configs, metrics);
-        if raw < 0 {
-            0
-        } else {
-            raw.cast_unsigned()
-        }
+    ) -> Result<u128, AmountOverflow> {
+        let raw = self.calculate_raw_equity_i128(domain, configs, metrics)?;
+        Ok(raw.max(0).unsigned_abs())
     }
 
     /// Returns the raw (unclamped, signed) equity for a specific domain.
     ///
     /// Use this when you need to simulate post-settlement equity by adding a
     /// cashflow before applying the `max(0, ...)` floor.
-    #[must_use]
+    ///
+    /// # Errors
+    /// [`AmountOverflow`] when a value or the total does not fit.
     pub fn calculate_raw_equity_i128(
         &self,
         domain: BalanceDomain,
         configs: &BTreeMap<AssetId, CollateralAssetConfig>,
         metrics: &BTreeMap<AssetId, AssetMetrics>,
-    ) -> i128 {
-        let mut total_equity_usd: i128 = self.get_cash_balance_usd(domain);
+    ) -> Result<i128, AmountOverflow> {
+        let Some(domain_balances) = self.balances.get(&domain) else {
+            return Ok(self.get_cash_balance_usd(domain));
+        };
 
-        let target_decimals = u32::from(USD_DECIMALS);
-
-        if let Some(domain_balances) = self.balances.get(&domain) {
-            for (asset_id, balance) in domain_balances {
-                if let (Some(config), Some(metric)) = (configs.get(asset_id), metrics.get(asset_id))
-                {
-                    if config.is_enabled {
-                        let price_value = metric.price_usd.value;
-                        let price_decimals = u32::from(metric.price_usd.decimals);
-                        let asset_decimals = u32::from(config.decimals);
-
-                        let haircut_multiplier =
-                            u128::from(BPS_BASE).saturating_sub(u128::from(metric.haircut_bps));
-
-                        let numerator = Nat::from(*balance)
-                            * Nat::from(price_value)
-                            * Nat::from(haircut_multiplier);
-
-                        let total_source_decimals = asset_decimals + price_decimals;
-
-                        let value_usd_nat = if total_source_decimals >= target_decimals {
-                            let divisor = Nat::from(BPS_BASE)
-                                * Nat::from(10_u128.pow(total_source_decimals - target_decimals));
-                            numerator / divisor
-                        } else {
-                            let multiplier =
-                                Nat::from(10_u128.pow(target_decimals - total_source_decimals));
-                            (numerator * multiplier) / Nat::from(BPS_BASE)
-                        };
-
-                        let value_usd: u128 = value_usd_nat.0.try_into().unwrap_or(u128::MAX);
-                        total_equity_usd += value_usd.cast_signed();
-                    }
+        domain_balances.iter().try_fold(
+            self.get_cash_balance_usd(domain),
+            |equity, (asset_id, balance)| {
+                let (Some(config), Some(metric)) = (configs.get(asset_id), metrics.get(asset_id))
+                else {
+                    return Ok(equity);
+                };
+                if !config.is_enabled {
+                    return Ok(equity);
                 }
-            }
-        }
-
-        total_equity_usd
+                add_signed(
+                    equity,
+                    signed(collateral_value(*balance, config, metric)?.usd)?,
+                )
+            },
+        )
     }
 
     /// Calculates the available equity (excess margin) in USD for a specific domain.
-    #[must_use]
+    ///
+    /// # Errors
+    /// [`AmountOverflow`] when the equity or the difference does not fit.
     pub fn get_available_margin_usd(
         &self,
         domain: BalanceDomain,
         configs: &BTreeMap<AssetId, CollateralAssetConfig>,
         metrics: &BTreeMap<AssetId, AssetMetrics>,
-    ) -> i128 {
-        let equity = self.calculate_equity_usd(domain, configs, metrics);
-        (equity.cast_signed()) - (self.get_reserved_margin_usd(domain).cast_signed())
+    ) -> Result<i128, AmountOverflow> {
+        sub_signed(
+            signed(self.calculate_equity_usd(domain, configs, metrics)?)?,
+            signed(self.get_reserved_margin_usd(domain))?,
+        )
     }
 }

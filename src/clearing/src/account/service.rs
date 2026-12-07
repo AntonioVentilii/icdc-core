@@ -1,90 +1,66 @@
 use std::collections::BTreeMap;
 
-use candid::Nat;
-use shared::{
-    constants::{BPS_BASE, USD_DECIMALS},
-    types::{AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig},
-};
+use shared::types::{AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig};
 
 use crate::{
     api::account::results::{AccountStateResponse, AssetWorth},
-    types::margin::AccountState,
+    types::{errors::AmountOverflow, margin::AccountState},
+    utils::amounts::{collateral_value, CollateralValue},
 };
 
 pub struct AccountService;
 
 impl AccountService {
-    #[must_use]
+    /// The account's state in `domain` with each collateral balance valued in USD
+    /// ([`collateral_value`]); an asset that is not enabled or has no price is worth nothing.
+    ///
+    /// # Errors
+    /// [`AmountOverflow`] when a value or the equity does not fit.
     pub fn build_account_state_response(
         state: AccountState,
         domain: BalanceDomain,
         configs: &BTreeMap<AssetId, CollateralAssetConfig>,
         metrics: &BTreeMap<AssetId, AssetMetrics>,
-    ) -> AccountStateResponse {
-        let mut asset_worths = Vec::new();
-        let target_decimals = u32::from(USD_DECIMALS);
-
-        if let Some(domain_balances) = state.balances.get(&domain) {
-            for (asset_id, balance) in domain_balances {
-                let mut value_usd = 0_u128;
-                let mut pre_haircut_value_usd = 0_u128;
-                let mut haircut_bps = 0_u16;
-
-                if let (Some(config), Some(metric)) = (configs.get(asset_id), metrics.get(asset_id))
-                {
-                    if config.is_enabled {
-                        let price_value = metric.price_usd.value;
-                        let price_decimals = u32::from(metric.price_usd.decimals);
-                        let asset_decimals = u32::from(config.decimals);
-                        haircut_bps = metric.haircut_bps;
-
-                        let haircut_multiplier =
-                            u128::from(BPS_BASE).saturating_sub(u128::from(metric.haircut_bps));
-
-                        let numerator_pre = Nat::from(*balance) * Nat::from(price_value);
-                        let numerator_post = numerator_pre.clone() * Nat::from(haircut_multiplier);
-
-                        let total_source_decimals = asset_decimals + price_decimals;
-
-                        let (v_post_nat, v_pre_nat) = if total_source_decimals >= target_decimals {
-                            let diff = total_source_decimals - target_decimals;
-                            let divisor_raw = Nat::from(10_u128.pow(diff));
-                            let divisor_post = Nat::from(BPS_BASE) * divisor_raw.clone();
-
-                            (numerator_post / divisor_post, numerator_pre / divisor_raw)
-                        } else {
-                            let diff = target_decimals - total_source_decimals;
-                            let multiplier_raw = Nat::from(10_u128.pow(diff));
-                            (
-                                (numerator_post * multiplier_raw.clone()) / Nat::from(BPS_BASE),
-                                numerator_pre * multiplier_raw,
-                            )
-                        };
-
-                        value_usd = v_post_nat.0.try_into().unwrap_or(u128::MAX);
-                        pre_haircut_value_usd = v_pre_nat.0.try_into().unwrap_or(u128::MAX);
-                    }
-                }
-
-                asset_worths.push(AssetWorth {
+    ) -> Result<AccountStateResponse, AmountOverflow> {
+        let assets = state
+            .balances
+            .get(&domain)
+            .into_iter()
+            .flatten()
+            .map(|(asset_id, balance)| {
+                let priced = configs
+                    .get(asset_id)
+                    .filter(|config| config.is_enabled)
+                    .zip(metrics.get(asset_id));
+                let (value, haircut_bps) = match priced {
+                    Some((config, metric)) => (
+                        collateral_value(*balance, config, metric)?,
+                        metric.haircut_bps,
+                    ),
+                    None => (
+                        CollateralValue {
+                            usd: 0,
+                            pre_haircut_usd: 0,
+                        },
+                        0,
+                    ),
+                };
+                Ok(AssetWorth {
                     asset_id: asset_id.clone(),
                     balance: *balance,
-                    value_usd,
-                    pre_haircut_value_usd,
+                    value_usd: value.usd,
+                    pre_haircut_value_usd: value.pre_haircut_usd,
                     haircut_bps,
-                });
-            }
-        }
+                })
+            })
+            .collect::<Result<_, AmountOverflow>>()?;
 
-        let total_equity_usd = state.calculate_equity_usd(domain, configs, metrics);
-        let available_margin_usd = state.get_available_margin_usd(domain, configs, metrics);
-
-        AccountStateResponse {
+        Ok(AccountStateResponse {
+            total_equity_usd: state.calculate_equity_usd(domain, configs, metrics)?,
+            available_margin_usd: state.get_available_margin_usd(domain, configs, metrics)?,
+            assets,
             state,
-            assets: asset_worths,
-            total_equity_usd,
-            available_margin_usd,
-        }
+        })
     }
 }
 
@@ -149,7 +125,8 @@ mod tests {
             BalanceDomain::Settlement,
             &configs,
             &metrics,
-        );
+        )
+        .unwrap();
 
         assert_eq!(response.assets.len(), 1);
         let worth = &response.assets[0];
@@ -206,7 +183,8 @@ mod tests {
             BalanceDomain::Settlement,
             &configs,
             &metrics,
-        );
+        )
+        .unwrap();
 
         let worth = &response.assets[0];
         assert_eq!(worth.pre_haircut_value_usd, 30_000_000); // $3000
@@ -254,7 +232,8 @@ mod tests {
             BalanceDomain::Settlement,
             &configs,
             &metrics,
-        );
+        )
+        .unwrap();
 
         let worth = &response.assets[0];
         assert_eq!(worth.pre_haircut_value_usd, 10_000); // $1
@@ -303,7 +282,8 @@ mod tests {
             BalanceDomain::Settlement,
             &configs,
             &metrics,
-        );
+        )
+        .unwrap();
 
         let worth = &response.assets[0];
         // 1 ICP * $3.00 = $3.00 = 30_000 (scaled to 4 USD decimals)

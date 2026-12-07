@@ -101,7 +101,7 @@ Release wasms from `npm run build`, before this change and with it. Registry and
 
 | Canister | Before (bytes) | After (bytes) | Change | Before, gzip | After, gzip | Change |
 | -------- | -------------- | ------------- | ------ | ------------ | ----------- | ------ |
-| clearing | 6,200,599      | 6,233,142     | +0.52% | 1,241,356    | 1,245,522   | +0.34% |
+| clearing | 6,200,599      | 6,233,299     | +0.53% | 1,241,356    | 1,245,586   | +0.34% |
 | registry | 2,344,074      | 2,363,316     | +0.82% | 518,174      | 523,876     | +1.10% |
 | minter   | 1,082,631      | 1,104,643     | +2.03% | 292,232      | 297,548     | +1.82% |
 

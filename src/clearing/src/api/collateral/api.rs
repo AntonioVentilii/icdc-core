@@ -2,12 +2,9 @@ use candid::Nat;
 use ic_cdk::api::msg_caller;
 use ic_cdk_macros::{query, update};
 use ic_cdk_timers::set_timer;
-use shared::{
-    constants::{BPS_BASE, USD_DECIMALS},
-    types::{
-        asset::errors::AssetError, Asset, AssetId, AssetMetrics, BalanceDomain,
-        CollateralAssetConfig, CollateralAssetInfo, SeriesId,
-    },
+use shared::types::{
+    asset::errors::AssetError, Asset, AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig,
+    CollateralAssetInfo, SeriesId,
 };
 
 use super::{
@@ -31,6 +28,7 @@ use crate::{
     },
     types::{
         account::AssetAccount,
+        errors::AmountOverflow,
         margin::AccountState,
         plans::{
             retry_decision, DepositPlan, DepositPlanParams, PlanStatus, RetryDecision,
@@ -39,6 +37,7 @@ use crate::{
         user::{User, WithdrawalKey},
     },
     utils::{
+        amounts::{add, collateral_value},
         operation_guard::{OperationGuard, OperationKey},
         system::{now_ns, RESUME_STAGGER_STEP},
         vusd::is_internal_asset,
@@ -159,15 +158,18 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
                 .try_into()
                 .map_err(|_| DepositCollateralError::MathOverflow)?;
 
+            // A balance that does not fit leaves the plan as it is, with its receipt: nothing
+            // is credited and a retry finds the same transfer.
             ACCOUNT_STATES.with(|accounts| {
                 let mut accounts = accounts.borrow_mut();
                 let state = accounts
                     .entry(user)
                     .or_insert_with(|| AccountState::new(user));
 
-                let current = state.get_balance(balance_domain, &asset_id);
-                state.set_balance(balance_domain, asset_id.clone(), current + amount_u128);
-            });
+                let credited = add(state.get_balance(balance_domain, &asset_id), amount_u128)?;
+                state.set_balance(balance_domain, asset_id.clone(), credited);
+                Ok::<(), DepositCollateralError>(())
+            })?;
 
             plan.status = PlanStatus::Finalised;
             DEPOSIT_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan));
@@ -276,31 +278,7 @@ async fn withdraw_collateral_for(
             .try_into()
             .map_err(|_| WithdrawCollateralError::MathOverflow)?;
 
-        let price_value = metric.price_usd.value;
-        let price_decimals = u32::from(metric.price_usd.decimals);
-        let asset_decimals = u32::from(config.decimals);
-        let target_decimals = u32::from(USD_DECIMALS);
-
-        let withdrawal_value_usd_nat = {
-            let haircut_multiplier =
-                u128::from(BPS_BASE).saturating_sub(u128::from(metric.haircut_bps));
-
-            let numerator =
-                Nat::from(amount_u128) * Nat::from(price_value) * Nat::from(haircut_multiplier);
-
-            let total_source_decimals = asset_decimals + price_decimals;
-
-            if total_source_decimals >= target_decimals {
-                let divisor = Nat::from(BPS_BASE)
-                    * Nat::from(10_u128.pow(total_source_decimals - target_decimals));
-                numerator / divisor
-            } else {
-                let multiplier = Nat::from(10_u128.pow(target_decimals - total_source_decimals));
-                (numerator * multiplier) / Nat::from(BPS_BASE)
-            }
-        };
-
-        let withdrawal_value_usd: u128 = withdrawal_value_usd_nat.0.try_into().unwrap_or(u128::MAX);
+        let withdrawal_value_usd = collateral_value(amount_u128, &config, &metric)?.usd;
 
         let balance = ACCOUNT_STATES.with(|accounts| {
             accounts
@@ -330,7 +308,7 @@ async fn withdraw_collateral_for(
                 let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
                 let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
 
-                let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics);
+                let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
 
                 let mut temp_state = state.clone();
                 let current = temp_state.get_balance(balance_domain, &asset_id);
@@ -341,7 +319,7 @@ async fn withdraw_collateral_for(
                 );
 
                 let post_equity =
-                    temp_state.calculate_equity_usd(balance_domain, &configs, &metrics);
+                    temp_state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
                 Ok::<(u128, u128, u128), WithdrawCollateralError>((
                     post_equity,
                     temp_state.get_reserved_margin_usd(balance_domain),
@@ -664,18 +642,20 @@ fn settle_failed_withdrawal_attempt(
 
     if let Some(tokens) = plan.reserved_amount {
         let balance_domain = plan.reserved_domain.unwrap_or(balance_domain);
-        ACCOUNT_STATES.with(|accounts| {
+        let refunded = ACCOUNT_STATES.with(|accounts| {
             let mut accounts = accounts.borrow_mut();
             let state = accounts
                 .entry(plan.user)
                 .or_insert_with(|| AccountState::new(plan.user));
-            let current = state.get_balance(balance_domain, &plan.asset_id);
-            state.set_balance(
-                balance_domain,
-                plan.asset_id.clone(),
-                current.saturating_add(tokens),
-            );
+            let refunded = add(state.get_balance(balance_domain, &plan.asset_id), tokens)?;
+            state.set_balance(balance_domain, plan.asset_id.clone(), refunded);
+            Ok::<(), AmountOverflow>(())
         });
+        // A refund that does not fit is not booked: the plan keeps its reservation, as it does
+        // when the outcome of the transfer is unknown.
+        if refunded.is_err() {
+            return;
+        }
     }
     plan.restart();
 }
