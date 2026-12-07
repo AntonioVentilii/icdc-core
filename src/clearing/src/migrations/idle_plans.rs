@@ -43,10 +43,9 @@ mod tests {
 
     use super::drop_plans_that_never_started;
     use crate::{
-        api::admin::params::FundType,
         migrations::{into_current, tests::legacy_state},
         types::{
-            plans::{DepositPlan, FundWithdrawalPlan, PlanStatus, WithdrawalPlan},
+            plans::{DepositPlan, FundType, FundWithdrawalPlan, PlanStatus, WithdrawalPlan},
             state::StableState,
             user::{DepositId, User, WithdrawalId},
         },
@@ -68,6 +67,7 @@ mod tests {
             uncertain_attempts: None,
             transfer_retry: None,
             trace: None,
+            asset: None,
         }
     }
 

@@ -21,7 +21,7 @@ use crate::{
         asset::params::{
             AssetBalanceOfParams, AssetTransferFromParams, AssetTransferParams, PlannedTransfer,
         },
-        icrc::history::{find_transfer, HistoryScan, TransferIdentity},
+        icrc::history::{find_transfer, resolve_history, HistoryScan, TransferIdentity},
         types::AssetAmount,
     },
     memory::{cached_transfer_fee, note_ledger_block, update_cached_transfer_fee},
@@ -363,11 +363,18 @@ impl IcrcHandler {
         let identity = TransferIdentity {
             from: resolve_account(&transfer.from)?,
             to: resolve_account(&transfer.to)?,
+            spender: transfer.spender.as_ref().map(resolve_account).transpose()?,
             amount: transfer.amount,
             memo: transfer.memo.clone(),
             created_at_time_ns: transfer.created_at_time_ns,
         };
         find_transfer(ledger_id, &identity, from_block).await
+    }
+
+    /// Checks that the history of the asset's ledger can be read, asking the
+    /// ledger when it has not been asked yet (see [`resolve_history`]).
+    pub async fn ensure_history(&self, asset: &Asset) -> Result<(), AssetError> {
+        resolve_history(*asset.as_icrc()?).await.map(|_| ())
     }
 
     /// Asks the ledger whether a transfer created at `created_at_time_ns`

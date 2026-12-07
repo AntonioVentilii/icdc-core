@@ -598,6 +598,7 @@ mod tests {
                     uncertain_attempts: Some(0),
                     transfer_retry: None,
                     trace: None,
+                    asset: None,
                 },
             );
         });

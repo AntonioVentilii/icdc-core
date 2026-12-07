@@ -252,6 +252,10 @@ pub async fn drive_transfer<P: TransferPlan>(
         if let Some(outcome) = search_history(plan, &handler, &transfer).await {
             return cleared(plan, outcome);
         }
+    } else if let Err(error) = handler.ensure_history(route.asset).await {
+        // Nothing has been sent: a ledger whose history cannot be read is
+        // not asked for a transfer whose lost answer could never be resolved.
+        return TransferOutcome::NotExecuted(error);
     }
     let outcome = send(plan, &handler, &transfer).await;
     cleared(plan, outcome)

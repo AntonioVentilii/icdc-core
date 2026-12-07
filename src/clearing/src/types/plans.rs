@@ -6,7 +6,6 @@ use shared::{
 };
 
 use crate::{
-    api::admin::params::FundType,
     memory::{
         DEPOSIT_PLANS, FUND_WITHDRAWAL_PLANS, MIGRATION_PLANS, REASSIGNMENT_PLANS,
         SETTLEMENT_PLANS, WITHDRAWAL_PLANS,
@@ -18,6 +17,13 @@ use crate::{
     },
     utils::system::now_ns,
 };
+
+/// The fund an administrative withdrawal draws on.
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FundType {
+    Insurance,
+    Treasury,
+}
 
 /// The execution status of a background operation plan.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -110,6 +116,12 @@ pub struct DepositPlan {
     pub transfer_retry: Option<TransferRetry>,
     /// See [`WithdrawalPlan::trace`].
     pub trace: Option<TransferTrace>,
+    /// The asset (network and ledger) the deposit is pulled from, pinned
+    /// before the first attempt, so every later pass searches and resends on
+    /// the ledger that holds the first attempt even if the asset's
+    /// configuration changes. `None` before that, and on plans saved before
+    /// this field existed.
+    pub asset: Option<Asset>,
 }
 impl DepositPlan {
     /// Retrieves an existing deposit plan or creates a new one if it doesn't exist.
@@ -144,11 +156,19 @@ impl DepositPlan {
                 uncertain_attempts: Some(0),
                 transfer_retry: None,
                 trace: None,
+                asset: None,
             };
 
             m.insert(key, plan.clone());
             plan
         })
+    }
+
+    /// Pins `configured`, the asset the collateral is configured with now, as
+    /// the asset of this deposit unless one is pinned already, and returns
+    /// the pinned one.
+    pub fn pin_asset(&mut self, configured: &Asset) -> Asset {
+        self.asset.get_or_insert_with(|| configured.clone()).clone()
     }
 }
 
@@ -817,11 +837,14 @@ impl ReassignmentPlan {
 #[cfg(test)]
 mod tests {
     use candid::{decode_one, encode_one, CandidType, Nat, Principal};
-    use shared::constants::{HOUR_NS, MINUTE_NS};
+    use shared::{
+        constants::{HOUR_NS, MINUTE_NS},
+        types::Asset,
+    };
 
     use super::{
-        is_stalled, retry_decision, DepositPlan, PlanStatus, RetryDecision, TransferPlan as _,
-        TransferRetry, STALLED_AFTER_TRANSFER_ATTEMPTS,
+        is_stalled, retry_decision, DepositPlan, DepositPlanParams, PlanStatus, RetryDecision,
+        TransferPlan as _, TransferRetry, STALLED_AFTER_TRANSFER_ATTEMPTS,
     };
     use crate::types::{
         payment::{PaymentIdempotency, PaymentReceipt},
@@ -865,6 +888,23 @@ mod tests {
         assert!(plan.trace.is_none());
         // Nothing says what it sent, so only the ledger can settle it.
         assert!(plan.transfer_state().is_unresolved());
+    }
+
+    #[test]
+    fn a_deposit_keeps_the_asset_of_its_first_attempt() {
+        let first = Asset::Icrc(Principal::from_slice(&[1]));
+        let reconfigured = Asset::Icrc(Principal::from_slice(&[2]));
+        let mut plan = DepositPlan::get_or_create(DepositPlanParams {
+            deposit_id: DepositId("pinned".to_owned()),
+            user: User(Principal::from_slice(&[9])),
+            asset_id: "ICP".to_owned(),
+            amount: Nat::from(5_u8),
+        });
+
+        assert_eq!(plan.pin_asset(&first), first);
+        // The asset id now names another ledger: the plan stays on the first.
+        assert_eq!(plan.pin_asset(&reconfigured), first);
+        assert_eq!(plan.asset, Some(first));
     }
 
     #[test]

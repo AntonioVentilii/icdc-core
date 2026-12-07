@@ -22,13 +22,13 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `payout.rs`: `PayoutUnit` (`usd()`, `to_asset`), `FiatUnit`, `NonMonetaryUnit`, `SocialReward` (`validate`).
 - `domain.rs`: `BalanceDomain`, `AllowedBalanceDomains` (validated, non-empty), `DomainPolicy`.
 - `collateral.rs`: `AssetId`, `CollateralAssetConfig`, `CollateralAssetInfo`, `AssetMetrics`.
-- `asset/`: `Asset` (`as_icrc`, `as_evm`), `AssetError` (`moved_nothing`: only a decoded ledger rejection proves a transfer moved nothing; `is_expired`: the ledger called the transfer too old, `TransferExpired`), EVM types `Chain`, `ChainId`, `NativeEvmAsset`, `ErcToken`, `EvmAssetRef`.
+- `asset/`: `Asset` (`as_icrc`, `as_evm`), `AssetError` (`moved_nothing`: only a decoded ledger rejection proves a transfer moved nothing; `is_expired`: the ledger called the transfer too old, `TransferExpired`; `LedgerHistoryUnsupported`: no transfer is sent on a ledger whose history cannot be read), EVM types `Chain`, `ChainId`, `NativeEvmAsset`, `ErcToken`, `EvmAssetRef`.
 - `description.rs`: `Description` (`plain`, `markdown`, `all`). `resolution.rs`: `Resolution::new`.
 - `engine.rs`: `Engine`, `EngineId`, `EngineRole`, `RoleGrant`, their params, `EngineError`, `EngineResult`, `RegisterEngineResult`.
 - `trading_rules.rs`: `TradingRules` (`validate`), `OrderSizeRule`, `TradingRulesError`, `MAX_SHARE_COST_DECIMALS`: an engine's admission rules for opening orders, copied into each `Series` it creates.
 - `groups.rs`: `Group`, `GroupId`, `TradingAccess`, their params, `GroupError`, `GroupResult`, `CreateGroupResult`.
 - `oracle.rs`: `Oracle`, `OracleMetadata`, their params, `OracleError`, `OracleResult`.
-- `minter.rs`: minter `Config`, `MinterArg`, `UpgradeArg`, `MintParams` (with its `request_key`), `MintRequest`, `MAX_MINT_REQUEST_KEY_BYTES`, `MintResult`, `ConfigResult`.
+- `minter.rs`: minter `Config`, `MinterArg`, `UpgradeArg`, `MintParams` (with its `request_key` and `created_at_time_ns`), `MintRequest`, `MAX_MINT_REQUEST_KEY_BYTES`, `MINT_REQUEST_RETENTION_NS`, `MINT_CREATED_AT_DRIFT_NS`, `MintResult`, `ConfigResult`.
 - `status.rs`: `CanisterStatus`.
 
 ### Guards (`guards.rs`)
@@ -58,7 +58,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `account/reassignment.rs`: `ReassignmentGuard` (`acquire`, `revalidate`), `ReassignmentMark`, `ReassignmentConflict`, `reassign_account`.
 - `payoffs/mod.rs`: `get_unit_payoff`, `get_settlement_value` (signed: what a position receives at settlement, or pays), `get_required_margin`, `get_trade_premium` (what the buyer of an option pays the seller), `get_order_reserve` (what a resting order blocks: its margin plus the premium of a buy), `PayoffError`; `payoffs/fees.rs`: `calculate_settlement_fee`; `payoffs/utils.rs`: `scale_price`, `checked_scale_price` (the same scaling with checked arithmetic, for a figure that moves cash as it is); `payoffs/types.rs`: `RoundingMode`.
 - `assets/asset/handler.rs`: `get_handler`, `AssetHandler` (`balance_of`, `transfer`, `transfer_from`, `get_fee`; for a plan's transfer `send`, `find`, `probe_expired`); `assets/asset/params.rs`: `PlannedTransfer`; `assets/icrc/handler.rs`: `IcrcHandler` (also `get_symbol`, `get_decimals`, `get_metadata`), `IcrcMetadata`; `assets/evm/`: `EvmHandler`, the EVM RPC client.
-- `assets/reconcile.rs`: `drive_transfer` (one pass on a plan's transfer: search the ledger's history for an attempt with an unknown outcome, then send), `reconcile_transfer` (the same without ever sending), `TransferOutcome`, `TransferRoute`. Every plan that asks a ledger for a transfer goes through them. `assets/icrc/history.rs`: `find_transfer` (one transfer in a ledger's ICRC-3 block log, archives included), `TransferIdentity`, `HistoryScan`, `block_matches`.
+- `assets/reconcile.rs`: `drive_transfer` (one pass on a plan's transfer: search the ledger's history for an attempt with an unknown outcome, then send), `reconcile_transfer` (the same without ever sending), `TransferOutcome`, `TransferRoute`. Every plan that asks a ledger for a transfer goes through them. `assets/icrc/history.rs`: `resolve_history` (how a ledger's history is read, from what the ledger offers: `LedgerHistory::Icrc3` or `IcpQueryBlocks`), `find_transfer` (one transfer in a ledger's block log, archives included), `TransferIdentity`, `HistoryScan`; the readers are `history/icrc3.rs` and `history/icp.rs`. A new kind of ledger is a new reader there, not a branch in an endpoint.
 - `api/trade/api.rs`: `validate_no_arbitrage`, `mint_complete_set_logic`, `redeem_complete_set_logic`, `submit_market_order_impl`.
 - `risk/mod.rs`: `margin_engine_active` (whether liquidation and risk-based initial margin run: the one place that says so).
 - `migrations/options.rs`: `move_options_to_margin_model` (the one-shot step of `restore_state` that closes option positions and orders written before options followed the margin model).
@@ -69,8 +69,8 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 ### Types (`types/`)
 
 - `margin.rs`: `Position`, `PositionKey`, `PositionsMap`, `AccountState` (balance getters and setters per domain, `calculate_equity_usd`, `calculate_raw_equity_i128`, `get_available_margin_usd`).
-- `plans.rs`: `PlanStatus` and the durable plans `DepositPlan`, `WithdrawalPlan`, `SettlementPlan`, `FundWithdrawalPlan`, `MigrationPlan`, `ReassignmentPlan` (each with `get_or_create`), `SettlementStatusView`. The deposit plan and the two withdrawal plans implement `TransferPlan` (the `created_at_time`, the memo, `transfer_state`, `store`); `TransferState` tracks their attempts (`is_unresolved`, `begin_attempt`, `attempt_refused`, `count_pass`), and `retry_decision` turns the `TransferRetry` into the automatic retry schedule (`TRANSFER_RETRY_BASE_DELAY_NS`, `TRANSFER_RETRY_MAX_DELAY_NS`; `is_stalled`, `STALLED_AFTER_TRANSFER_ATTEMPTS`).
-- `user.rs`: `User`, `DepositId`, `WithdrawalId`, `DepositKey`, `WithdrawalKey`. `payment.rs`: `PaymentIdempotency` (`created_at_time_ns`), `PaymentReceipt`, `transfer_memo` (the memo of a plan's transfer, from its key), `TransferTrace`, `PendingReason`.
+- `plans.rs`: `FundType`, `PlanStatus` and the durable plans `DepositPlan`, `WithdrawalPlan`, `SettlementPlan`, `FundWithdrawalPlan`, `MigrationPlan`, `ReassignmentPlan` (each with `get_or_create`), `SettlementStatusView`. The deposit plan and the two withdrawal plans implement `TransferPlan` (the `created_at_time`, the memo, `transfer_state`, `store`); `TransferState` tracks their attempts (`is_unresolved`, `begin_attempt`, `attempt_refused`, `count_pass`), and `retry_decision` turns the `TransferRetry` into the automatic retry schedule (`TRANSFER_RETRY_BASE_DELAY_NS`, `TRANSFER_RETRY_MAX_DELAY_NS`; `is_stalled`, `STALLED_AFTER_TRANSFER_ATTEMPTS`).
+- `user.rs`: `User`, `DepositId`, `WithdrawalId`, `DepositKey`, `WithdrawalKey`. `payment.rs`: `PaymentIdempotency` (`created_at_time_ns`), `PaymentReceipt`, `transfer_memo` (the memo of a plan's transfer, from its key), `TransferTrace`, `PendingReason`, `LedgerHistory`.
 - `event.rs`: `Event`, `EventType` (`realises_cash`: the kinds whose `qty` is realised cash, `Settled` and `Redeemed`), `SeriesTradePoint` (`notional_usd_base`), `SeriesVolumeAggregate` (`record`).
 - `leaderboard.rs`: `LeaderboardWindow` (`period_id`, `prior_period_id`), `PnlAggregate`. `price_history.rs`: `PriceHistoryInterval` (`bucket_ns`, `bucket_start`).
 - `errors.rs`: `CommonError`. `state.rs`: `Config`, `PositionProof`. `stats.rs`, `http.rs`, `trade.rs`, `account.rs`.
@@ -79,7 +79,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 - Every state map (`CONFIG`, `POSITIONS`, `ACCOUNT_STATES`, `SERIES`, `EVENTS`, the plan maps, `INSURANCE_FUND`, `TREASURY`, `RISK_STATE`, the indexes) and `save_state`, `restore_state`.
 - `cached_transfer_fee`, `update_cached_transfer_fee`: the ledger fee cache with `BadFee` retry.
-- `note_ledger_block`, `ledger_tip` (`LEDGER_TIPS`): per ledger, the index after the highest block it returned as a receipt, where the search for a later transfer starts.
+- `note_ledger_block`, `ledger_tip` (`LEDGER_TIPS`): per ledger, the index after the highest block it returned as a receipt, where the search for a later transfer starts. `note_ledger_history`, `ledger_history` (`LEDGER_HISTORIES`): per ledger, how its history is read.
 - `index_executed_trade`, `index_settled_events` and the `rebuild_*` functions for the derived indexes.
 
 ### Guards (`guards.rs`)
@@ -97,7 +97,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 ## Minter (`src/minter/src/`)
 
-- `state/mod.rs`: `read_config`, `set_config`, `apply_upgrade`, `claim_mint_request` (a mint request by its key, with the `created_at_time` of its transfer), `record_mint_block`, `MintInFlight`. `utils.rs`: `to_account`. `guards.rs`: `caller_is_authorized`, and the two shared guards (re-exported).
+- `state/mod.rs`: `read_config`, `set_config`, `apply_upgrade`, `claim_mint_request` (a mint request by its key, within the retention; drops older records), `record_mint_block`, `MintInFlight`. `utils.rs`: `to_account`. `guards.rs`: `caller_is_authorized`, and the two shared guards (re-exported).
 
 ## Test fixtures
 

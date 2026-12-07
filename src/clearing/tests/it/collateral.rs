@@ -5,8 +5,13 @@ use clearing::{
     api::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
         admin::{
-            params::{UpdateCollateralAllowedDomainsParams, UpdateCollateralAssetParams},
-            results::{StalledWithdrawals, UpdateCollateralAllowedDomainsResult},
+            params::{
+                ReassignAccountParams, UpdateCollateralAllowedDomainsParams,
+                UpdateCollateralAssetParams,
+            },
+            results::{
+                ReassignAccountResult, StalledWithdrawals, UpdateCollateralAllowedDomainsResult,
+            },
         },
         collateral::{
             errors::{DepositCollateralError, WithdrawCollateralError},
@@ -1023,5 +1028,59 @@ fn the_ledger_calls_an_old_transfer_too_old_whatever_the_balance() {
     assert!(
         matches!(outside, Err(TransferError::TooOld)),
         "got {outside:?}"
+    );
+}
+
+/// No transfer is asked for on an asset whose history the clearing cannot
+/// read: a transfer whose answer were lost there could never be resolved. The
+/// deposit is refused with an error that names the missing history, and it
+/// leaves no plan behind: its owner's account can be reassigned right after.
+#[test]
+fn an_asset_without_a_readable_history_takes_no_transfer() {
+    let env = TestSetup::with_icp();
+    let user = test_user(58);
+    env.deposit_collateral(user, "ICP", Nat::from(1_000_000_000_u128), None);
+    env.setup_evm_asset("ETH", "ETH", 18, 3_000_000_000, 6, 500);
+
+    for _ in 0..2 {
+        let res: DepositCollateralResult = env
+            .clearing
+            .update(
+                user,
+                "deposit_collateral",
+                (DepositCollateralParams {
+                    amount: Nat::from(1_000_u64),
+                    asset_id: "ETH".to_owned(),
+                    deposit_id: DepositId("eth".to_owned()),
+                    domain: Some(BalanceDomain::Settlement),
+                },),
+            )
+            .unwrap();
+        assert!(
+            matches!(
+                res,
+                DepositCollateralResult::Err(DepositCollateralError::Asset(
+                    AssetError::LedgerHistoryUnsupported { .. }
+                ))
+            ),
+            "got {res:?}"
+        );
+    }
+
+    let reassigned: ReassignAccountResult = env
+        .clearing
+        .update(
+            env.controller,
+            "admin_reassign_account",
+            (ReassignAccountParams {
+                reassignment_id: "after_refusal".to_owned(),
+                old_owner: user,
+                new_owner: Principal::from_slice(&[202, 7, 7]),
+            },),
+        )
+        .unwrap();
+    assert!(
+        matches!(reassigned, ReassignAccountResult::Ok),
+        "got {reassigned:?}"
     );
 }

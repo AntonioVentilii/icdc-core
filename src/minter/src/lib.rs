@@ -78,17 +78,19 @@ pub fn update_config(config: Config) {
     set_config(config);
 }
 
-/// Mints `params.amount` to `params.to`, once per `params.request_key`.
+/// Mints `params.amount` to `params.to`, once per request.
 ///
-/// The first call with a key sets the `created_at_time` of its ledger
-/// transfer, and the key is the transfer's memo, so a call that repeats the
-/// key sends the same transfer and the ledger answers with the block of the
-/// first one instead of minting again. Once that block is known it is
+/// The request's key is the memo of the ledger transfer and its
+/// `created_at_time_ns` the transfer's `created_at_time`, so a call that
+/// repeats both sends the same transfer and the ledger answers with the block
+/// of the first one instead of minting again. Once that block is known it is
 /// returned without asking the ledger.
 ///
-/// An error leaves the request recorded: repeat the call with the same key.
-/// When the ledger refuses the transfer as too old before any answer was
-/// recorded, the key mints nothing further and the error says so: whether the
+/// An error leaves the request recorded: repeat the call with the same key
+/// and time. The minter keeps a request for `MINT_REQUEST_RETENTION_NS` from
+/// its `created_at_time_ns` and refuses one older than that, so a request
+/// whose record is gone mints nothing. When the ledger refuses the transfer
+/// as too old before any answer was recorded, the error says so: whether the
 /// first attempt minted is read from the ledger, where the transfer carries
 /// the key as its memo.
 #[update(guard = "caller_is_authorized")]

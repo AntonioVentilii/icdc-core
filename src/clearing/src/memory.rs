@@ -19,6 +19,7 @@ use crate::{
         event::{Event, EventType, SeriesTradePoint, SeriesVolumeAggregate},
         leaderboard::{LeaderboardWindow, PnlAggregate},
         margin::{AccountState, Position, PositionsMap},
+        payment::LedgerHistory,
         plans::{
             DepositPlan, FundWithdrawalPlan, MigrationKey, MigrationPlan, PlanStatus,
             ReassignmentKey, ReassignmentPlan, SettlementPlan, WithdrawalPlan,
@@ -122,6 +123,9 @@ thread_local! {
     /// lands at or above it, which is where the search for it starts
     /// ([`ledger_tip`]). Persisted with the rest of the state.
     pub static LEDGER_TIPS: RefCell<BTreeMap<Principal, u64>> = const { RefCell::new(BTreeMap::new()) };
+    /// Per ledger, how its history is read, as the ledger itself declared it
+    /// ([`ledger_history`]). Persisted with the rest of the state.
+    pub static LEDGER_HISTORIES: RefCell<BTreeMap<Principal, LedgerHistory>> = const { RefCell::new(BTreeMap::new()) };
     /// Risk engine state (`docs/risk/margin-model.md`, phase 1): roles, parameters, timelock, price history.
     pub static RISK_STATE: RefCell<RiskState> = RefCell::new(RiskState::default());
 }
@@ -173,6 +177,17 @@ pub fn ledger_tip(ledger: &Principal) -> u64 {
     LEDGER_TIPS.with(|tips| tips.borrow().get(ledger).copied().unwrap_or(0))
 }
 
+/// Records how the history of `ledger` is read.
+pub fn note_ledger_history(ledger: Principal, history: LedgerHistory) {
+    LEDGER_HISTORIES.with(|histories| histories.borrow_mut().insert(ledger, history));
+}
+
+/// How the history of `ledger` is read, once the ledger has been asked.
+#[must_use]
+pub fn ledger_history(ledger: &Principal) -> Option<LedgerHistory> {
+    LEDGER_HISTORIES.with(|histories| histories.borrow().get(ledger).copied())
+}
+
 pub fn save_state() {
     let config: Config = CONFIG.with(|c| c.borrow().clone());
     let positions: Vec<Position> = POSITIONS.with(|p| p.borrow().values().cloned().collect());
@@ -210,6 +225,8 @@ pub fn save_state() {
     let equity_readers: BTreeSet<Principal> = EQUITY_READERS.with(|f| f.borrow().clone());
     let risk: RiskState = RISK_STATE.with(|f| f.borrow().clone());
     let ledger_tips: BTreeMap<Principal, u64> = LEDGER_TIPS.with(|f| f.borrow().clone());
+    let ledger_histories: BTreeMap<Principal, LedgerHistory> =
+        LEDGER_HISTORIES.with(|f| f.borrow().clone());
     let state = StableState {
         config,
         positions,
@@ -238,6 +255,7 @@ pub fn save_state() {
         risk: Some(risk),
         options_on_margin_model: Some(true),
         ledger_tips: Some(ledger_tips),
+        ledger_histories: Some(ledger_histories),
     };
 
     #[expect(
@@ -294,6 +312,7 @@ pub fn restore_state() {
         risk,
         options_on_margin_model: _,
         ledger_tips,
+        ledger_histories,
     } = state;
 
     POSITIONS.with(|p: &RefCell<PositionsMap>| {
@@ -333,6 +352,7 @@ pub fn restore_state() {
     EQUITY_READERS.with(|f| *f.borrow_mut() = equity_readers.unwrap_or_default());
     RISK_STATE.with(|f| *f.borrow_mut() = risk.unwrap_or_default());
     LEDGER_TIPS.with(|f| *f.borrow_mut() = ledger_tips.unwrap_or_default());
+    LEDGER_HISTORIES.with(|f| *f.borrow_mut() = ledger_histories.unwrap_or_default());
     rebuild_reassignment_marks();
 }
 

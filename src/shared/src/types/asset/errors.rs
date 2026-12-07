@@ -21,6 +21,14 @@ pub enum AssetError {
         /// The ledger method that refused the request.
         method: String,
     },
+    /// The ledger offers no history this canister can read: neither the
+    /// ICRC-3 block log (`icrc3_get_blocks`) nor the ICP ledger's
+    /// `query_blocks`. A transfer on it could not be resolved if its answer
+    /// were lost, so none is sent until the ledger offers one of the two.
+    LedgerHistoryUnsupported {
+        /// What the ledger was asked and what it answered.
+        reason: String,
+    },
     /// The asset variant is incompatible with the current handler.
     InvalidAssetForHandler,
     /// The specified asset is not supported.

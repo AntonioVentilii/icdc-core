@@ -6,11 +6,15 @@ type ConfigResult = variant { Ok : Config; Err : text };
 // A request to mint `amount` to `to`.
 type MintParams = record {
 	to : principal;
+	// When the caller created the request, in nanoseconds since the epoch.
+	// The caller keeps it with the key and sends both again on a retry: the
+	// two are the memo and the `created_at_time` of the ledger transfer, so
+	// a retry is the same transfer and mints nothing more. It must lie
+	// within [`MINT_REQUEST_RETENTION_NS`] before the minter's clock.
+	created_at_time_ns : nat64;
 	amount : nat;
 	// The caller's name for this mint, unique per mint, between 1 and
-	// [`MAX_MINT_REQUEST_KEY_BYTES`] bytes. A call that repeats a key repeats
-	// the same mint: it returns the block of the first one instead of minting
-	// again, and it must name the same `to` and `amount`.
+	// [`MAX_MINT_REQUEST_KEY_BYTES`] bytes.
 	request_key : text
 };
 type MintResult = variant { Ok : nat; Err : text };
@@ -28,17 +32,19 @@ type UpgradeArg = record {
 };
 service : (MinterArg) -> {
 	config : () -> (ConfigResult) query;
-	// Mints `params.amount` to `params.to`, once per `params.request_key`.
+	// Mints `params.amount` to `params.to`, once per request.
 	//
-	// The first call with a key sets the `created_at_time` of its ledger
-	// transfer, and the key is the transfer's memo, so a call that repeats the
-	// key sends the same transfer and the ledger answers with the block of the
-	// first one instead of minting again. Once that block is known it is
+	// The request's key is the memo of the ledger transfer and its
+	// `created_at_time_ns` the transfer's `created_at_time`, so a call that
+	// repeats both sends the same transfer and the ledger answers with the block
+	// of the first one instead of minting again. Once that block is known it is
 	// returned without asking the ledger.
 	//
-	// An error leaves the request recorded: repeat the call with the same key.
-	// When the ledger refuses the transfer as too old before any answer was
-	// recorded, the key mints nothing further and the error says so: whether the
+	// An error leaves the request recorded: repeat the call with the same key
+	// and time. The minter keeps a request for `MINT_REQUEST_RETENTION_NS` from
+	// its `created_at_time_ns` and refuses one older than that, so a request
+	// whose record is gone mints nothing. When the ledger refuses the transfer
+	// as too old before any answer was recorded, the error says so: whether the
 	// first attempt minted is read from the ledger, where the transfer carries
 	// the key as its memo.
 	mint : (MintParams) -> (MintResult);

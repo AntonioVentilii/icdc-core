@@ -2,7 +2,10 @@ use candid::{CandidType, Deserialize, Nat, Principal};
 use icrc_ledger_types::icrc1::transfer::BlockIndex;
 use serde::Serialize;
 
-use crate::impl_from_result;
+use crate::{
+    constants::{DAY_NS, MINUTE_NS},
+    impl_from_result,
+};
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
@@ -42,25 +45,40 @@ impl_from_result!(ConfigResult, Config, String);
 /// accepts.
 pub const MAX_MINT_REQUEST_KEY_BYTES: usize = 32;
 
+/// How long the minter keeps a mint request, counted from the request's
+/// `created_at_time`. A request older than this is refused, so a request
+/// whose record is gone can never be accepted again; it is longer than the
+/// deduplication window of the ledgers, which refuse such a transfer as too
+/// old well before.
+pub const MINT_REQUEST_RETENTION_NS: u64 = 7 * DAY_NS;
+
+/// How far ahead of the minter's clock the `created_at_time` of a request may
+/// lie.
+pub const MINT_CREATED_AT_DRIFT_NS: u64 = MINUTE_NS;
+
 /// A request to mint `amount` to `to`.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct MintParams {
     pub to: Principal,
     pub amount: Nat,
     /// The caller's name for this mint, unique per mint, between 1 and
-    /// [`MAX_MINT_REQUEST_KEY_BYTES`] bytes. A call that repeats a key repeats
-    /// the same mint: it returns the block of the first one instead of minting
-    /// again, and it must name the same `to` and `amount`.
+    /// [`MAX_MINT_REQUEST_KEY_BYTES`] bytes.
     pub request_key: String,
+    /// When the caller created the request, in nanoseconds since the epoch.
+    /// The caller keeps it with the key and sends both again on a retry: the
+    /// two are the memo and the `created_at_time` of the ledger transfer, so
+    /// a retry is the same transfer and mints nothing more. It must lie
+    /// within [`MINT_REQUEST_RETENTION_NS`] before the minter's clock.
+    pub created_at_time_ns: u64,
 }
 
-/// What the minter keeps of a mint request, under its key.
+/// What the minter keeps of a mint request, under its key, for
+/// [`MINT_REQUEST_RETENTION_NS`].
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct MintRequest {
     pub to: Principal,
     pub amount: Nat,
-    /// The `created_at_time` every transfer of this request carries, set
-    /// when the key was first seen, so the ledger deduplicates a resend.
+    /// The `created_at_time` of the request, carried by every transfer of it.
     pub created_at_time_ns: u64,
     /// The block the ledger recorded the mint in, once known.
     pub block_index: Option<BlockIndex>,

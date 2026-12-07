@@ -108,3 +108,12 @@ pub enum PendingReason {
     /// as too old.
     NotInHistoryYet,
 }
+
+/// How a ledger's history is read to find a transfer in it.
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LedgerHistory {
+    /// The ICRC-3 block log (`icrc3_get_blocks`).
+    Icrc3,
+    /// The ICP ledger's block log (`query_blocks`).
+    IcpQueryBlocks,
+}

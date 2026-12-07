@@ -1,6 +1,10 @@
+use core::time::Duration;
+
 use candid::{Nat, Principal};
 use icrc_ledger_types::icrc1::account::Account;
-use shared::types::minter::{Config as MinterConfig, MintParams, MintResult};
+use shared::types::minter::{
+    Config as MinterConfig, MintParams, MintResult, MINT_REQUEST_RETENTION_NS,
+};
 
 use crate::utils::{
     pic_canister::PicCanister,
@@ -12,6 +16,8 @@ use crate::utils::{
 struct Mint {
     env: TestSetup,
     ledger: PicCanister,
+    /// When the requests of the test were created.
+    created_at_time_ns: u64,
 }
 
 impl Mint {
@@ -28,7 +34,12 @@ impl Mint {
                 },),
             )
             .expect("pointing the minter at the ledger failed");
-        Self { env, ledger }
+        let created_at_time_ns = env.pic.get_time().as_nanos_since_unix_epoch();
+        Self {
+            env,
+            ledger,
+            created_at_time_ns,
+        }
     }
 
     fn mint(&self, key: &str, to: Principal, amount: u64) -> MintResult {
@@ -41,6 +52,7 @@ impl Mint {
                     to,
                     amount: Nat::from(amount),
                     request_key: key.to_owned(),
+                    created_at_time_ns: self.created_at_time_ns,
                 },),
             )
             .unwrap()
@@ -138,5 +150,24 @@ fn a_mint_whose_answer_was_lost_is_deduplicated_by_the_ledger() {
         matches!(&again, MintResult::Ok(b) if *b == block),
         "got {again:?}"
     );
+    assert_eq!(mint.balance(to), Nat::from(700_u64));
+}
+
+/// The minter keeps a request for its retention only. Past it, the same
+/// request is refused instead of minting again, so dropping its record lets
+/// nothing through.
+#[test]
+fn a_request_older_than_the_retention_mints_nothing_more() {
+    let mint = Mint::new();
+    let to = test_user(54);
+    assert!(matches!(mint.mint("payout-1", to, 700), MintResult::Ok(_)));
+
+    mint.env
+        .pic
+        .advance_time(Duration::from_nanos(MINT_REQUEST_RETENTION_NS + 1));
+    mint.env.pic.tick();
+
+    let res = mint.mint("payout-1", to, 700);
+    assert!(matches!(res, MintResult::Err(_)), "got {res:?}");
     assert_eq!(mint.balance(to), Nat::from(700_u64));
 }

@@ -107,6 +107,7 @@ pub fn into_current(legacy: LegacyStableState) -> StableState {
         risk: None,
         options_on_margin_model: None,
         ledger_tips: None,
+        ledger_histories: None,
     }
 }
 

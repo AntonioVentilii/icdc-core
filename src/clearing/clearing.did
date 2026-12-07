@@ -186,6 +186,14 @@ type AssetError = variant {
 	};
 	// The asset variant is incompatible with the current handler.
 	InvalidAssetForHandler;
+	// The ledger offers no history this canister can read: neither the
+	// ICRC-3 block log (`icrc3_get_blocks`) nor the ICP ledger's
+	// `query_blocks`. A transfer on it could not be resolved if its answer
+	// were lost, so none is sent until the ledger offers one of the two.
+	LedgerHistoryUnsupported : record {
+		// What the ledger was asked and what it answered.
+		reason : text
+	};
 	// The specified asset is not supported.
 	UnsupportedAsset
 };
@@ -492,6 +500,7 @@ type FreezePositionForTransferResult = variant {
 	// The position may not be frozen; it is left as it was.
 	Err : TradeError
 };
+// The fund an administrative withdrawal draws on.
 type FundType = variant { Insurance; Treasury };
 // A plan for processing an admin fund withdrawal in the background.
 type FundWithdrawalPlan = record {

@@ -15,10 +15,9 @@ use crate::{
 /// What a handler answers when asked for the history of a network it cannot
 /// read yet.
 fn no_history_reader() -> AssetError {
-    AssetError::TransferError(
-        "no reader for this network's transfer history: an EVM transfer cannot be reconciled yet"
-            .to_owned(),
-    )
+    AssetError::LedgerHistoryUnsupported {
+        reason: "no reader for the transfer history of an EVM network".to_owned(),
+    }
 }
 
 /// A unified handler for different types of assets (e.g., ICRC-1, ICRC-2).
@@ -100,6 +99,16 @@ impl AssetHandler {
     ) -> Result<HistoryScan, AssetError> {
         match self {
             AssetHandler::Icrc(h) => h.find(transfer, from_block).await,
+            AssetHandler::Evm(_) => Err(no_history_reader()),
+        }
+    }
+
+    /// Checks that a transfer of `asset` could be found in its ledger's
+    /// history. A plan sends nothing on an asset that fails this: an answer
+    /// lost on it could never be resolved.
+    pub async fn ensure_history(&self, asset: &Asset) -> Result<(), AssetError> {
+        match self {
+            AssetHandler::Icrc(h) => h.ensure_history(asset).await,
             AssetHandler::Evm(_) => Err(no_history_reader()),
         }
     }

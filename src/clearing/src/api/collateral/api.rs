@@ -121,10 +121,13 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
         // ---------- Phase B: Execute transfer (async, resumable) ----------
         if plan.receipt.is_none() {
             plan.status = PlanStatus::Executing;
+            // Every pass goes to the ledger of the first attempt, whatever
+            // the asset's configuration says by then.
+            let asset = plan.pin_asset(&config.asset);
             plan.store();
 
             let route = TransferRoute {
-                asset: &config.asset,
+                asset: &asset,
                 asset_id: &asset_id,
                 spender: Some(AssetAccount::CanisterMain),
                 from: AssetAccount::external_principal(user.principal()),

@@ -12,6 +12,7 @@ use crate::{
     types::{
         event::Event,
         margin::{AccountState, Position},
+        payment::LedgerHistory,
         plans::{
             DepositPlan, FundWithdrawalPlan, MigrationKey, MigrationPlan, ReassignmentKey,
             ReassignmentPlan, SettlementPlan, WithdrawalPlan,
@@ -124,4 +125,7 @@ pub struct StableState {
     /// `crate::memory::LEDGER_TIPS`). Optional so blobs written before it existed still decode
     /// (see `docs/ai/migrations.md`).
     pub ledger_tips: Option<BTreeMap<Principal, u64>>,
+    /// Per ledger, how its history is read (see `crate::memory::LEDGER_HISTORIES`). Optional so
+    /// blobs written before it existed still decode (see `docs/ai/migrations.md`).
+    pub ledger_histories: Option<BTreeMap<Principal, LedgerHistory>>,
 }
