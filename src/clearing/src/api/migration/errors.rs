@@ -9,6 +9,9 @@ pub enum MigrationError {
     SameDomain,
     InFlightPlansExist,
     NoStateTOMigrate,
+    /// The source domain no longer holds what the plan recorded for the move (an asset balance
+    /// or the reserved margin is below the planned amount). Nothing is moved.
+    SourceStateChanged,
 }
 
 impl From<AmountOverflow> for MigrationError {

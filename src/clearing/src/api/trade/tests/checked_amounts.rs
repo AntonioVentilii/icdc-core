@@ -242,6 +242,78 @@ fn a_market_order_over_the_maximum_quantity_is_refused() {
     LIMIT_ORDERS.with(|orders| orders.borrow_mut().clear());
 }
 
+/// A resting order may carry more than one request may (one placed before the bound existed):
+/// taking all of it is refused, whichever way the fill quantity is derived, and it stays on the
+/// book.
+#[test]
+fn a_fill_over_the_maximum_quantity_is_refused() {
+    let (maker, taker) = (create_test_user(1), create_test_user(2));
+    let series = series("binary", PayoffType::Binary, &[], None);
+    setup_test_state(vec![(maker, 10_000_000), (taker, 10_000_000)]);
+    let order = LimitOrder {
+        order_id: OrderId::from("large".to_owned()),
+        creator: maker,
+        series_id: series.series_id.clone(),
+        outcome_id: None,
+        side: Side::Buy,
+        qty: MAX_ORDER_QTY + 1,
+        price: Price::new(4_000, 4),
+        blocked_margin_usd: 0,
+        balance_domain: BalanceDomain::Settlement,
+        vetted_by_rules: Some(false),
+    };
+    LIMIT_ORDERS.with(|orders| {
+        orders
+            .borrow_mut()
+            .insert(order.order_id.clone(), order.clone());
+    });
+
+    let result = submit_market_order_impl(
+        taker,
+        &order,
+        &TradeId::from("whole".to_owned()),
+        &series,
+        None,
+    );
+
+    assert!(matches!(
+        result,
+        Err(TradeError::QuantityExceedsMaximum { max }) if max == MAX_ORDER_QTY
+    ));
+    assert_eq!(
+        LIMIT_ORDERS.with(|orders| orders.borrow()[&order.order_id].qty),
+        MAX_ORDER_QTY + 1
+    );
+    for user in [maker, taker] {
+        assert_eq!(snapshot(user), (10_000_000, 0, vec![]));
+    }
+    LIMIT_ORDERS.with(|orders| orders.borrow_mut().clear());
+}
+
+/// A categorical series that lists no outcome has no complete set: neither minting nor
+/// redeeming one reserves or pays anything.
+#[test]
+fn a_complete_set_of_no_outcomes_is_refused() {
+    let user = create_test_user(1);
+    let series = Series {
+        outcomes: Some(vec![]),
+        ..series("empty", PayoffType::Categorical, &[], None)
+    };
+    let id = series.series_id.clone();
+    setup_test_state(vec![(user, 10_000_000)]);
+
+    for result in [
+        mint_complete_set_logic(user, &id, &series, 5),
+        redeem_complete_set_logic(user, &id, &series, 5),
+    ] {
+        assert!(matches!(
+            result,
+            Err(TradeError::Common(CommonError::Internal(_)))
+        ));
+    }
+    assert_eq!(snapshot(user), (10_000_000, 0, vec![]));
+}
+
 /// A `Linear` series with a cap of `10^18` USD admits prices whose notional, at an admitted
 /// quantity, does not fit a signed amount.
 #[test]

@@ -21,11 +21,11 @@ Every money amount and every quantity in the clearing is computed with checked a
 
 **Decision 2: the maximum quantity is a global constant.** `MAX_ORDER_QTY = 10^18` in `src/clearing/src/trade/rules.rs`, enforced by `check_quantity` on every path that takes a quantity from a caller. It is derived from the integer range: amounts are signed 128-bit integers, a little over `10^38`; the bound gives the quantity 18 digits and leaves 20 for the price of one contract in base units (up to `10^16` USD at `USD_DECIMALS`), so the notional of any admitted request at such a price fits. A price above that is refused by the checked arithmetic of the path. The bound limits a request, not a holding: a position may pass it through several trades, and the sum is checked. Runner-up: a field of the per-series `TradingRules`. Those are a venue's admission policy: optional, set per engine in the registry, and applied only to orders that open exposure on `Binary` and `Categorical` series. A bound that protects the arithmetic must hold on every series, every payoff and every path, whether or not a venue set rules.
 
-**Decision 3: which errors.** One new variant, `TradeError::QuantityExceedsMaximum { max }`. A figure that does not fit uses the variants the error enums already have: `CommonError::MathOverflow` (inside `TradeError::Common` and `MigrationError::Common`) and the `MathOverflow` of `SettlementError`, the collateral errors and `AccountStateError`. Runner-up: a new variant per enum that names the figure; callers can do nothing different with the name, and each would be one more incompatible Candid change.
+**Decision 3: which errors.** Two new variants, `TradeError::QuantityExceedsMaximum { max }` and `MigrationError::SourceStateChanged` (decision 5). A figure that does not fit uses the variants the error enums already have: `CommonError::MathOverflow` (inside `TradeError::Common` and `MigrationError::Common`) and the `MathOverflow` of `SettlementError`, the collateral errors and `AccountStateError`. Runner-up: a new variant per enum that names the figure; callers can do nothing different with the name, and each would be one more incompatible Candid change.
 
 **Decision 4: the remainder of a complete set goes to the first outcome.** `split_exactly(total, n)` gives every outcome `total / n` and the first outcome of the series, in the order the series lists them, `total % n` more. Runner-up: one base unit to each of the first `total % n` outcomes. Both add up; the first is one rule that a reader can check by hand, and the difference is below one base unit (0.0001 USD) per outcome.
 
-**Decision 5: a release of reserved margin still stops at zero.** A reservation that grows is checked. One that is released (a fill, a cancellation, a settlement, a redemption, a domain migration) is floored at zero, as before. Runner-up: refuse a release larger than the reservation. That would be the strict reading, but an account holding less than it is asked to release could then never close its position without an operator; the invariant of section 2.5 is what keeps the two equal, and its tests are what would show a difference.
+**Decision 5: a release of reserved margin still stops at zero.** A reservation that grows is checked. One that is released (a fill, a cancellation, a settlement, a redemption) is floored at zero, as before. A domain migration is the exception: it moves the amounts its plan recorded, so a source domain that holds less than the plan (an asset balance or the reserved margin) is refused with `MigrationError::SourceStateChanged` and nothing moves. Runner-up: refuse a release larger than the reservation. That would be the strict reading, but an account holding less than it is asked to release could then never close its position without an operator; the invariant of section 2.5 is what keeps the two equal, and its tests are what would show a difference.
 
 **Decision 6: equity is a `Result`.** `calculate_equity_usd`, `calculate_raw_equity_i128` and `get_available_margin_usd` return `Result<_, AmountOverflow>`, and every action that reads equity is refused when it does not fit. `aggregate_total_equity` answers a list of principals and keeps its return type: a principal whose equity does not fit is left out of the answer. Runner-up for that query: an answer per principal that is a figure or a reason, as `get_marks` gives; it changes the return type of a query a venue already reads.
 
@@ -66,21 +66,21 @@ Every money amount and every quantity in the clearing is computed with checked a
 
 ### 2.3 Paths
 
-| Path                                             | What is checked                                                                                                                               |
-| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| Payoffs (`payoffs/`)                             | scaling, unit payoff, settlement value, required margin, premium, order reserve, settlement fee                                               |
-| Trade (`trade/service.rs`)                       | new quantities, mark to market, premium, reserved delta, the cash and the reservation each party ends with, post-trade equity                 |
-| Orders (`api/trade/api.rs`)                      | the quantity, the position the order would leave, the reserve, the reservation after it, the remaining quantity and reserve of a partial fill |
-| Matched trades                                   | the quantity, the amounts to unblock                                                                                                          |
-| Position transfers                               | the quantity after the transfer, its margin, the reservation after it                                                                         |
-| Complete sets                                    | the quantity, the cost, the reservation, each position's quantity and margin, the released margin and the cash on redemption                  |
-| No-arbitrage checks                              | every scaled price, the sum of the best bids                                                                                                  |
-| Settlement (`api/settlement/api.rs`)             | value, fees, cashflow, fee totals, net payoff, the cashflow and the cash of each account, post-settlement equity, the funds after their fees  |
-| Collateral (`api/collateral/api.rs`)             | the credited balance of a deposit, the value of a withdrawal, equity before and after it, the refunded balance                                |
-| Equity (`types/margin.rs`, `account/service.rs`) | each collateral value, the total, the available margin                                                                                        |
-| Domain migration (`api/migration/api.rs`)        | the balances, the cash and the reservation of the destination domain                                                                          |
-| Funds (`api/admin/api.rs`)                       | the refund of a fund withdrawal                                                                                                               |
-| Marks (`risk/`)                                  | already `Fixed`, whose operations are checked; no amount is produced outside it                                                               |
+| Path                                             | What is checked                                                                                                                                                                                  |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Payoffs (`payoffs/`)                             | scaling, unit payoff, settlement value, required margin, premium, order reserve, settlement fee                                                                                                  |
+| Trade (`trade/service.rs`)                       | new quantities, mark to market, premium, reserved delta, the cash and the reservation each party ends with, post-trade equity                                                                    |
+| Orders (`api/trade/api.rs`)                      | the quantity (also the one a fill derives from a resting order), the position the order would leave, the reserve, the reservation after it, the remaining quantity and reserve of a partial fill |
+| Matched trades                                   | the quantity, the amounts to unblock                                                                                                                                                             |
+| Position transfers                               | the quantity after the transfer, its margin, the reservation after it                                                                                                                            |
+| Complete sets                                    | the quantity, the cost, the reservation, each position's quantity and margin, the released margin and the cash on redemption                                                                     |
+| No-arbitrage checks                              | every scaled price, the sum of the best bids                                                                                                                                                     |
+| Settlement (`api/settlement/api.rs`)             | value, fees, cashflow, fee totals, net payoff, the cashflow and the cash of each account, post-settlement equity, the funds after their fees                                                     |
+| Collateral (`api/collateral/api.rs`)             | the credited balance of a deposit, the value of a withdrawal, equity before and after it, the refunded balance                                                                                   |
+| Equity (`types/margin.rs`, `account/service.rs`) | each collateral value, the total, the available margin                                                                                                                                           |
+| Domain migration (`api/migration/api.rs`)        | the balances, the cash and the reservation of the destination domain                                                                                                                             |
+| Funds (`api/admin/api.rs`)                       | the refund of a fund withdrawal                                                                                                                                                                  |
+| Marks (`risk/`)                                  | already `Fixed`, whose operations are checked; no amount is produced outside it                                                                                                                  |
 
 ### 2.4 Compute, then write
 
@@ -107,7 +107,7 @@ Release wasms from `npm run build`, before this change and with it. Registry and
 
 ## 4. Endpoints and Candid
 
-No new endpoint and no changed signature. `TradeError` gains `QuantityExceedsMaximum`, which is an incompatible Candid change for the results that carry it (`submit_limit_order`, `submit_market_order`, `submit_matched_trade`, `cancel_limit_order`, `freeze_position_for_transfer`, `accept_position_transfer`, `mint_complete_set`, `redeem_complete_set`), so the PR carries the breaking-change marker.
+No new endpoint and no changed signature. `TradeError` gains `QuantityExceedsMaximum`, which is an incompatible Candid change for the results that carry it (`submit_limit_order`, `submit_market_order`, `submit_matched_trade`, `cancel_limit_order`, `freeze_position_for_transfer`, `accept_position_transfer`, `mint_complete_set`, `redeem_complete_set`), and `MigrationError` gains `SourceStateChanged` (`migrate_domain`), so the PR carries the breaking-change marker.
 
 ## 5. Storage and upgrade
 
@@ -123,7 +123,9 @@ Unit, with state (`api/trade/tests/checked_amounts.rs`):
 
 - `check_quantity` at zero, at the maximum and past it, and the derivation of the maximum;
 - complete sets of two, three and seven outcomes: the invariant after each mint and each redemption, and nothing left after the last;
-- a mint, a redemption and a market order over the maximum: `QuantityExceedsMaximum`, nothing changed;
+- a mint, a redemption and a market order over the maximum: `QuantityExceedsMaximum`, nothing changed; the same for a market order that would take the whole of a resting order larger than the maximum;
+- a categorical series that lists no outcome: minting and redeeming a set are both refused (one shared check, `complete_set_outcomes`);
+- a domain migration retried after its source holds less than the plan recorded: `SourceStateChanged`, nothing moved, and it completes once the source matches (`api/migration/api.rs`);
 - a trade whose notional does not fit, a price that does not scale and an amount to unblock that does not fit: `MathOverflow`, neither account changed, no trade recorded;
 - a position that would pass `i128::MAX`: refused;
 - settlement accounting with a cash balance that would not fit: the error, the cursor on that position, the earlier position applied once, and the same on a second call.

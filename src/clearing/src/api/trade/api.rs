@@ -6,7 +6,7 @@ use ic_cdk::api::{canister_self, msg_caller};
 use ic_cdk_macros::{query, update};
 use shared::{
     constants::USD_DECIMALS,
-    types::{BalanceDomain, OutcomeId, PayoffType, Series, SeriesId, TradingAccess},
+    types::{BalanceDomain, Outcome, OutcomeId, PayoffType, Series, SeriesId, TradingAccess},
 };
 
 use super::{
@@ -266,6 +266,9 @@ pub(crate) fn submit_market_order_impl(
     let order = current;
 
     let fill_qty = requested_qty.map_or(order.qty, |q| q.min(order.qty));
+    // The quantity that trades is checked whichever way it was derived: a resting order may
+    // carry more than one request may.
+    check_quantity(fill_qty)?;
     let remaining_qty = sub_signed(order.qty, fill_qty)?;
 
     // The maker passed the rules when the order was placed; the taker opens on
@@ -1069,6 +1072,20 @@ pub async fn mint_complete_set(series_id: SeriesId, qty: i128) -> Result<bool, T
     mint_complete_set_logic(caller, &series_id, &series, qty)
 }
 
+/// The outcomes a complete set of `series` is made of: at least one. Minting and redeeming both
+/// start here, so neither reserves nor pays for a set that has no position.
+fn complete_set_outcomes(series: &Series) -> Result<&[Outcome], TradeError> {
+    series
+        .outcomes
+        .as_deref()
+        .filter(|outcomes| !outcomes.is_empty())
+        .ok_or_else(|| {
+            TradeError::Common(CommonError::Internal(
+                "Categorical series has no outcomes defined".to_owned(),
+            ))
+        })
+}
+
 /// Internal logic for minting a complete set.
 ///
 /// In a categorical market with N outcomes, exactly one outcome will eventually pay out 1.0 unit
@@ -1094,15 +1111,7 @@ pub(crate) fn mint_complete_set_logic(
         )));
     }
 
-    let outcomes = series
-        .outcomes
-        .as_ref()
-        .filter(|outcomes| !outcomes.is_empty())
-        .ok_or_else(|| {
-            TradeError::Common(CommonError::Internal(
-                "Categorical series has no outcomes defined".to_owned(),
-            ))
-        })?;
+    let outcomes = complete_set_outcomes(series)?;
 
     // ---------- Validation: nothing is mutated here ----------
     let total_cost_usd = notional(qty, pow10(u32::from(USD_DECIMALS))?)?;
@@ -1209,11 +1218,7 @@ pub(crate) fn redeem_complete_set_logic(
         )));
     }
 
-    let outcomes = series.outcomes.as_ref().ok_or_else(|| {
-        TradeError::Common(CommonError::Internal(
-            "Categorical series has no outcomes defined".to_owned(),
-        ))
-    })?;
+    let outcomes = complete_set_outcomes(series)?;
 
     let qty_units = qty.unsigned_abs();
 
