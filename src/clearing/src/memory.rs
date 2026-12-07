@@ -10,7 +10,10 @@ use shared::types::{
 
 use crate::{
     account::reassignment::ReassignmentMark,
-    migrations::{into_current, options::move_options_to_margin_model, LegacyStableState},
+    migrations::{
+        idle_plans::drop_plans_that_never_started, into_current,
+        options::move_options_to_margin_model, LegacyStableState,
+    },
     risk::state::RiskState,
     types::{
         event::{Event, EventType, SeriesTradePoint, SeriesVolumeAggregate},
@@ -114,6 +117,11 @@ thread_local! {
     /// [`aggregate_total_equity`](crate::api::account::aggregate_total_equity),
     /// set by a controller. Persisted with the rest of the state.
     pub static EQUITY_READERS: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
+    /// Per ledger, the index after the highest block that ledger has returned
+    /// to this canister as the receipt of a transfer. A transfer sent later
+    /// lands at or above it, which is where the search for it starts
+    /// ([`ledger_tip`]). Persisted with the rest of the state.
+    pub static LEDGER_TIPS: RefCell<BTreeMap<Principal, u64>> = const { RefCell::new(BTreeMap::new()) };
     /// Risk engine state (`docs/risk/margin-model.md`, phase 1): roles, parameters, timelock, price history.
     pub static RISK_STATE: RefCell<RiskState> = RefCell::new(RiskState::default());
 }
@@ -146,6 +154,23 @@ pub fn update_cached_transfer_fee(asset_id: &AssetId, fee: u128) {
             metrics.last_updated_ns = Some(now_ns());
         }
     });
+}
+
+/// Records that `ledger` returned `block` as the receipt of a transfer.
+pub fn note_ledger_block(ledger: Principal, block: u128) {
+    let after = u64::try_from(block).map_or(u64::MAX, |block| block.saturating_add(1));
+    LEDGER_TIPS.with(|tips| {
+        let mut tips = tips.borrow_mut();
+        let tip = tips.entry(ledger).or_insert(0);
+        *tip = (*tip).max(after);
+    });
+}
+
+/// The lowest block of `ledger` a transfer sent from now on can land in, as
+/// far as this canister has seen: `0` for a ledger it has no receipt from.
+#[must_use]
+pub fn ledger_tip(ledger: &Principal) -> u64 {
+    LEDGER_TIPS.with(|tips| tips.borrow().get(ledger).copied().unwrap_or(0))
 }
 
 pub fn save_state() {
@@ -184,6 +209,7 @@ pub fn save_state() {
         REASSIGNMENT_PLANS.with(|f| f.borrow().clone());
     let equity_readers: BTreeSet<Principal> = EQUITY_READERS.with(|f| f.borrow().clone());
     let risk: RiskState = RISK_STATE.with(|f| f.borrow().clone());
+    let ledger_tips: BTreeMap<Principal, u64> = LEDGER_TIPS.with(|f| f.borrow().clone());
     let state = StableState {
         config,
         positions,
@@ -211,6 +237,7 @@ pub fn save_state() {
         equity_readers: Some(equity_readers),
         risk: Some(risk),
         options_on_margin_model: Some(true),
+        ledger_tips: Some(ledger_tips),
     };
 
     #[expect(
@@ -237,7 +264,7 @@ pub fn restore_state() {
         },
     };
 
-    let state = move_options_to_margin_model(state);
+    let state = drop_plans_that_never_started(move_options_to_margin_model(state));
 
     let StableState {
         config,
@@ -266,6 +293,7 @@ pub fn restore_state() {
         equity_readers,
         risk,
         options_on_margin_model: _,
+        ledger_tips,
     } = state;
 
     POSITIONS.with(|p: &RefCell<PositionsMap>| {
@@ -304,6 +332,7 @@ pub fn restore_state() {
     REASSIGNMENT_PLANS.with(|f| *f.borrow_mut() = reassignment_plans.unwrap_or_default());
     EQUITY_READERS.with(|f| *f.borrow_mut() = equity_readers.unwrap_or_default());
     RISK_STATE.with(|f| *f.borrow_mut() = risk.unwrap_or_default());
+    LEDGER_TIPS.with(|f| *f.borrow_mut() = ledger_tips.unwrap_or_default());
     rebuild_reassignment_marks();
 }
 
@@ -422,23 +451,26 @@ fn record_settled_pnl(
     }
 }
 
-/// Indexes the `Settled` rows in a freshly emitted batch of events into
-/// [`SETTLEMENT_LEADERBOARD`]. Called at each site that appends settlement
-/// events to `EVENTS` (live settlement and the one-shot backfill), so the
-/// leaderboard stays current between upgrades. Non-`Settled` events are
-/// ignored. A `Settled` event's `qty` is the position's signed `cashflow_usd`.
+/// Indexes the rows of a freshly emitted batch of events that realise cash
+/// ([`EventType::realises_cash`]: `Settled` and `Redeemed`) into
+/// [`SETTLEMENT_LEADERBOARD`]. Called at each site that appends such events
+/// to `EVENTS` (live settlement, the one-shot backfill, the redemption of a
+/// complete set), so the leaderboard stays current between upgrades. Other
+/// events are ignored. The `qty` of such an event is the signed cash it
+/// realised.
 pub(crate) fn index_settled_events(events: &[Event]) {
     SETTLEMENT_LEADERBOARD.with(|idx| {
         let mut idx = idx.borrow_mut();
         for e in events {
-            if matches!(e.event_type, EventType::Settled) {
+            if e.event_type.realises_cash() {
                 record_settled_pnl(&mut idx, e.user, e.qty, e.timestamp);
             }
         }
     });
 }
 
-/// Rebuilds [`SETTLEMENT_LEADERBOARD`] from the `Settled` rows in `EVENTS`.
+/// Rebuilds [`SETTLEMENT_LEADERBOARD`] from the rows in `EVENTS` that realise
+/// cash (`Settled` and `Redeemed`).
 ///
 /// The index is a pure projection of `EVENTS`, so it is not part of the
 /// persisted [`StableState`]; `restore_state` reconstructs it after `EVENTS` is
@@ -452,7 +484,7 @@ pub(crate) fn rebuild_leaderboard() {
 
         EVENTS.with(|events| {
             for e in events.borrow().iter() {
-                if matches!(e.event_type, EventType::Settled) {
+                if e.event_type.realises_cash() {
                     record_settled_pnl(&mut idx, e.user, e.qty, e.timestamp);
                 }
             }

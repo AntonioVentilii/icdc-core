@@ -13,6 +13,7 @@ mod engine;
 mod fork;
 mod marks;
 mod migration;
+mod minter;
 mod options;
 mod oracle_engine;
 mod prices;

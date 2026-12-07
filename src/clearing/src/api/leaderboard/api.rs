@@ -13,7 +13,7 @@ use crate::{
     guards::caller_is_not_anonymous,
     memory::{EVENTS, SETTLEMENT_LEADERBOARD},
     types::{
-        event::{Event, EventType},
+        event::Event,
         leaderboard::{LeaderboardWindow, PnlAggregate},
         user::User,
     },
@@ -64,8 +64,9 @@ pub fn list_leaderboard(params: ListLeaderboardParams) -> LeaderboardPage {
 /// Unlike [`list_leaderboard`], the arbitrary window cannot use the
 /// `(window, period)` index, so this scans the raw `EVENTS` log once:
 /// `O(events)`, the same cost class as [`get_trade_history`] and the
-/// post-upgrade leaderboard rebuild. Only `Settled` events count; a `Settled`
-/// event's `qty` is the position's signed `cashflow_usd`, so a win is
+/// post-upgrade leaderboard rebuild. Only events that realise cash count
+/// (`Settled`, and `Redeemed` for a complete set redeemed early); the `qty`
+/// of such an event is the signed cash it realised, so a win is
 /// `qty > 0`, matching the leaderboard's rule exactly. Pass `series_ids` to
 /// scope the count to a set of series (e.g. one market category); `None`
 /// counts every series. Guarded by `caller_is_not_anonymous`, matching the
@@ -122,7 +123,7 @@ fn aggregate_settlement_accuracy_impl(
 
     let mut acc: BTreeMap<User, PnlAggregate> = BTreeMap::new();
     for e in events {
-        if matches!(e.event_type, EventType::Settled)
+        if e.event_type.realises_cash()
             && members.contains(&e.user)
             && series_filter
                 .as_ref()
@@ -383,7 +384,7 @@ mod tests {
     use shared::types::Price;
 
     use super::*;
-    use crate::memory::index_settled_events;
+    use crate::{memory::index_settled_events, types::event::EventType};
 
     const DAY_NS: u64 = 86_400_000_000_000;
 

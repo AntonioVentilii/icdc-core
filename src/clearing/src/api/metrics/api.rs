@@ -79,6 +79,7 @@ pub fn stats() -> Stats {
                 }
                 EventType::Settled => "settled",
                 EventType::Liquidated => "liquidated",
+                EventType::Redeemed => "redeemed",
             };
             *counts.entry(label.to_owned()).or_insert(0_u64) += 1;
         }

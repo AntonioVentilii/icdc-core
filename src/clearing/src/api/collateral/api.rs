@@ -17,13 +17,7 @@ use super::{
 };
 use crate::{
     account::reassignment::ReassignmentGuard,
-    assets::{
-        asset::{
-            handler::get_handler,
-            params::{AssetTransferFromParams, AssetTransferParams},
-        },
-        types::AssetAmount,
-    },
+    assets::reconcile::{drive_transfer, TransferOutcome, TransferRoute},
     guards::caller_is_not_anonymous,
     memory::{
         ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, DEPOSIT_PLANS, POSITIONS, RISK_STATE,
@@ -33,8 +27,8 @@ use crate::{
         account::AssetAccount,
         margin::AccountState,
         plans::{
-            retry_decision, DepositPlan, DepositPlanParams, PlanStatus, RetryDecision,
-            WithdrawalPlan, WithdrawalPlanParams,
+            is_stalled, retry_decision, DepositPlan, DepositPlanParams, PlanStatus, RetryDecision,
+            TransferPlan as _, WithdrawalPlan, WithdrawalPlanParams,
         },
         user::{User, WithdrawalKey},
     },
@@ -98,6 +92,12 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
             });
         }
 
+        let amount_u128: u128 = amount
+            .0
+            .clone()
+            .try_into()
+            .map_err(|_| DepositCollateralError::MathOverflow)?;
+
         // ---------- Phase A: Build plan (no awaits) ----------
         let mut plan = DepositPlan::get_or_create(DepositPlanParams {
             deposit_id: deposit_id.clone(),
@@ -105,6 +105,12 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
             asset_id: asset_id.clone(),
             amount: amount.clone(),
         });
+
+        // The stored plan decides what this id deposits: its transfer is
+        // sent again unchanged and looked up in the ledger as it was sent.
+        if plan.asset_id != asset_id || plan.amount != amount {
+            return Err(DepositCollateralError::DepositIdInUse { deposit_id });
+        }
 
         if plan.status == PlanStatus::Finalised {
             return Ok(());
@@ -115,50 +121,35 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
         // ---------- Phase B: Execute transfer (async, resumable) ----------
         if plan.receipt.is_none() {
             plan.status = PlanStatus::Executing;
+            plan.store();
 
-            DEPOSIT_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
-
-            let handler = get_handler(&config.asset).map_err(DepositCollateralError::Asset)?;
-
-            let amount_u128: u128 = amount
-                .0
-                .clone()
-                .try_into()
-                .map_err(|_| DepositCollateralError::MathOverflow)?;
-
-            let res = handler
-                .transfer_from(AssetTransferFromParams {
-                    asset: &config.asset,
-                    spender: AssetAccount::CanisterMain,
-                    from: AssetAccount::external_principal(user.principal()),
-                    to: AssetAccount::UserClearing(user),
-                    amount: AssetAmount::Fixed(amount_u128),
-                    created_at_time_ns: plan.idempotency_ns.to_created_at_time_ns(),
-                })
-                .await;
-
-            match res {
-                Ok(block_index) => {
+            let route = TransferRoute {
+                asset: &config.asset,
+                asset_id: &asset_id,
+                spender: Some(AssetAccount::CanisterMain),
+                from: AssetAccount::external_principal(user.principal()),
+                to: AssetAccount::UserClearing(user),
+                amount: amount_u128,
+            };
+            match drive_transfer(&mut plan, &route).await {
+                TransferOutcome::Executed(block_index) => {
                     plan.receipt = Some(Nat::from(block_index).into());
                 }
-                Err(e) => {
-                    DEPOSIT_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
-
+                TransferOutcome::NotExecuted(e) => {
+                    // Nothing was set aside for a deposit: the plan ends here
+                    // and the id is free again.
+                    DEPOSIT_PLANS.with(|m| m.borrow_mut().remove(&key));
                     return Err(DepositCollateralError::Asset(e));
                 }
+                TransferOutcome::Pending(reason) => {
+                    return Err(DepositCollateralError::TransferUnresolved(reason));
+                }
             }
-
-            DEPOSIT_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
+            plan.store();
         }
 
         // ---------- Phase C: Finalise (no awaits, idempotent) ----------
         if plan.receipt.is_some() && plan.status != PlanStatus::Finalised {
-            let amount_u128: u128 = amount
-                .0
-                .clone()
-                .try_into()
-                .map_err(|_| DepositCollateralError::MathOverflow)?;
-
             ACCOUNT_STATES.with(|accounts| {
                 let mut accounts = accounts.borrow_mut();
                 let state = accounts
@@ -261,130 +252,20 @@ async fn withdraw_collateral_for(
     }
 
     if plan.reserved_amount.is_none() {
-        let ReservationAdmission {
-            config,
-            metric,
-            balance_domain,
-        } = match admission {
-            Some(admission) => admission,
-            None => admit_new_reservation(&asset_id, domain)?,
-        };
-
-        let amount_u128: u128 = amount
-            .0
-            .clone()
-            .try_into()
-            .map_err(|_| WithdrawCollateralError::MathOverflow)?;
-
-        let price_value = metric.price_usd.value;
-        let price_decimals = u32::from(metric.price_usd.decimals);
-        let asset_decimals = u32::from(config.decimals);
-        let target_decimals = u32::from(USD_DECIMALS);
-
-        let withdrawal_value_usd_nat = {
-            let haircut_multiplier =
-                u128::from(BPS_BASE).saturating_sub(u128::from(metric.haircut_bps));
-
-            let numerator =
-                Nat::from(amount_u128) * Nat::from(price_value) * Nat::from(haircut_multiplier);
-
-            let total_source_decimals = asset_decimals + price_decimals;
-
-            if total_source_decimals >= target_decimals {
-                let divisor = Nat::from(BPS_BASE)
-                    * Nat::from(10_u128.pow(total_source_decimals - target_decimals));
-                numerator / divisor
-            } else {
-                let multiplier = Nat::from(10_u128.pow(target_decimals - total_source_decimals));
-                (numerator * multiplier) / Nat::from(BPS_BASE)
-            }
-        };
-
-        let withdrawal_value_usd: u128 = withdrawal_value_usd_nat.0.try_into().unwrap_or(u128::MAX);
-
-        let balance = ACCOUNT_STATES.with(|accounts| {
-            accounts
-                .borrow()
-                .get(&user)
-                .map_or(0, |state| state.get_balance(balance_domain, &asset_id))
-        });
-        if balance < amount_u128 {
-            return Err(WithdrawCollateralError::Asset(
-                AssetError::InsufficientBalance {
-                    balance,
-                    required: amount_u128,
-                },
-            ));
+        // A plan that reserves nothing has asked the ledger for nothing: it
+        // ends here, so it does not stay behind as a plan in flight.
+        if let Err(e) = reserve_withdrawal(&mut plan, admission, domain) {
+            WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&key));
+            return Err(e);
         }
-
-        let (post_equity_usd, reserved_margin_usd, pre_equity_usd) =
-            ACCOUNT_STATES.with(|accounts| {
-                let accounts = accounts.borrow();
-                let state = accounts.get(&user).ok_or(
-                    WithdrawCollateralError::InsufficientExcessMargin {
-                        available: 0,
-                        requested: withdrawal_value_usd,
-                    },
-                )?;
-
-                let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-                let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-
-                let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics);
-
-                let mut temp_state = state.clone();
-                let current = temp_state.get_balance(balance_domain, &asset_id);
-                temp_state.set_balance(
-                    balance_domain,
-                    asset_id.clone(),
-                    current.saturating_sub(amount_u128),
-                );
-
-                let post_equity =
-                    temp_state.calculate_equity_usd(balance_domain, &configs, &metrics);
-                Ok::<(u128, u128, u128), WithdrawCollateralError>((
-                    post_equity,
-                    temp_state.get_reserved_margin_usd(balance_domain),
-                    pre_equity,
-                ))
-            })?;
-
-        if post_equity_usd < reserved_margin_usd {
-            return Err(WithdrawCollateralError::InsufficientExcessMargin {
-                available: pre_equity_usd.saturating_sub(reserved_margin_usd),
-                requested: withdrawal_value_usd,
-            });
-        }
-
-        let reserved_cash_usd: Option<i128> = None;
-
-        // Debit internal balance
-        ACCOUNT_STATES.with(|accounts| {
-            let mut accounts = accounts.borrow_mut();
-            if let Some(state) = accounts.get_mut(&user) {
-                let current = state.get_balance(balance_domain, &asset_id);
-                state.set_balance(
-                    balance_domain,
-                    asset_id.clone(),
-                    current.saturating_sub(amount_u128),
-                );
-            }
-        });
-
-        plan.reserved_amount = Some(amount_u128);
-        plan.reserved_domain = Some(balance_domain);
-        plan.asset = Some(config.asset);
-        plan.reserved_cash_usd = reserved_cash_usd;
-        WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
     }
 
     // ---------- Phase C: Execute ledger transfer ----------
     if plan.receipt.is_none() {
         plan.status = PlanStatus::Executing;
-        WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
+        plan.store();
 
         let asset = withdrawal_asset(&plan)?;
-        let handler = get_handler(&asset).map_err(WithdrawCollateralError::Asset)?;
 
         #[expect(
             clippy::unwrap_used,
@@ -392,35 +273,28 @@ async fn withdraw_collateral_for(
         )]
         let amount_u128: u128 = plan.reserved_amount.unwrap();
 
-        plan.begin_transfer_attempt();
-        WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
-
-        let res = handler
-            .transfer(AssetTransferParams {
-                asset: &asset,
-                asset_id: &asset_id,
-                from: AssetAccount::UserClearing(user),
-                to: AssetAccount::external_icrc(plan.to_account.0, plan.to_account.1),
-                amount: AssetAmount::Fixed(amount_u128),
-                created_at_time_ns: plan.idempotency_ns.to_created_at_time_ns(),
-            })
-            .await;
-
-        match res {
-            Ok(block_index) => {
+        let route = TransferRoute {
+            asset: &asset,
+            asset_id: &asset_id,
+            spender: None,
+            from: AssetAccount::UserClearing(user),
+            to: AssetAccount::external_icrc(plan.to_account.0, plan.to_account.1),
+            amount: amount_u128,
+        };
+        match drive_transfer(&mut plan, &route).await {
+            TransferOutcome::Executed(block_index) => {
                 plan.receipt = Some(Nat::from(block_index).into());
             }
-            Err(e) => {
-                settle_failed_withdrawal_attempt(
-                    &mut plan,
-                    domain.unwrap_or(BalanceDomain::Settlement),
-                    &e,
-                );
-                WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
+            TransferOutcome::NotExecuted(e) => {
+                release_reservation(&plan, domain.unwrap_or(BalanceDomain::Settlement));
+                WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&key));
                 return Err(WithdrawCollateralError::Asset(e));
             }
+            TransferOutcome::Pending(reason) => {
+                return Err(WithdrawCollateralError::TransferUnresolved(reason));
+            }
         }
-        WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan.clone()));
+        plan.store();
     }
 
     // ---------- Phase D: Finalise ----------
@@ -429,6 +303,138 @@ async fn withdraw_collateral_for(
         WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan));
     }
 
+    Ok(())
+}
+
+/// Checks a new withdrawal against the account and debits what it reserves.
+///
+/// Validation first, then the debit, with no await in between: the balance
+/// must cover the amount and equity must still cover the reserved margin
+/// without it. The plan records the amount, the domain it came from and the
+/// asset it is paid in.
+fn reserve_withdrawal(
+    plan: &mut WithdrawalPlan,
+    admission: Option<ReservationAdmission>,
+    domain: Option<BalanceDomain>,
+) -> Result<(), WithdrawCollateralError> {
+    let ReservationAdmission {
+        config,
+        metric,
+        balance_domain,
+    } = match admission {
+        Some(admission) => admission,
+        None => admit_new_reservation(&plan.asset_id, domain)?,
+    };
+    let user = plan.user;
+    let asset_id = plan.asset_id.clone();
+
+    let amount_u128: u128 = plan
+        .amount
+        .0
+        .clone()
+        .try_into()
+        .map_err(|_| WithdrawCollateralError::MathOverflow)?;
+
+    let price_value = metric.price_usd.value;
+    let price_decimals = u32::from(metric.price_usd.decimals);
+    let asset_decimals = u32::from(config.decimals);
+    let target_decimals = u32::from(USD_DECIMALS);
+
+    let withdrawal_value_usd_nat = {
+        let haircut_multiplier =
+            u128::from(BPS_BASE).saturating_sub(u128::from(metric.haircut_bps));
+
+        let numerator =
+            Nat::from(amount_u128) * Nat::from(price_value) * Nat::from(haircut_multiplier);
+
+        let total_source_decimals = asset_decimals + price_decimals;
+
+        if total_source_decimals >= target_decimals {
+            let divisor = Nat::from(BPS_BASE)
+                * Nat::from(10_u128.pow(total_source_decimals - target_decimals));
+            numerator / divisor
+        } else {
+            let multiplier = Nat::from(10_u128.pow(target_decimals - total_source_decimals));
+            (numerator * multiplier) / Nat::from(BPS_BASE)
+        }
+    };
+
+    let withdrawal_value_usd: u128 = withdrawal_value_usd_nat.0.try_into().unwrap_or(u128::MAX);
+
+    let balance = ACCOUNT_STATES.with(|accounts| {
+        accounts
+            .borrow()
+            .get(&user)
+            .map_or(0, |state| state.get_balance(balance_domain, &asset_id))
+    });
+    if balance < amount_u128 {
+        return Err(WithdrawCollateralError::Asset(
+            AssetError::InsufficientBalance {
+                balance,
+                required: amount_u128,
+            },
+        ));
+    }
+
+    let (post_equity_usd, reserved_margin_usd, pre_equity_usd) =
+        ACCOUNT_STATES.with(|accounts| {
+            let accounts = accounts.borrow();
+            let state =
+                accounts
+                    .get(&user)
+                    .ok_or(WithdrawCollateralError::InsufficientExcessMargin {
+                        available: 0,
+                        requested: withdrawal_value_usd,
+                    })?;
+
+            let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
+            let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
+
+            let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics);
+
+            let mut temp_state = state.clone();
+            let current = temp_state.get_balance(balance_domain, &asset_id);
+            temp_state.set_balance(
+                balance_domain,
+                asset_id.clone(),
+                current.saturating_sub(amount_u128),
+            );
+
+            let post_equity = temp_state.calculate_equity_usd(balance_domain, &configs, &metrics);
+            Ok::<(u128, u128, u128), WithdrawCollateralError>((
+                post_equity,
+                temp_state.get_reserved_margin_usd(balance_domain),
+                pre_equity,
+            ))
+        })?;
+
+    if post_equity_usd < reserved_margin_usd {
+        return Err(WithdrawCollateralError::InsufficientExcessMargin {
+            available: pre_equity_usd.saturating_sub(reserved_margin_usd),
+            requested: withdrawal_value_usd,
+        });
+    }
+
+    let reserved_cash_usd: Option<i128> = None;
+
+    // Debit internal balance
+    ACCOUNT_STATES.with(|accounts| {
+        let mut accounts = accounts.borrow_mut();
+        if let Some(state) = accounts.get_mut(&user) {
+            let current = state.get_balance(balance_domain, &asset_id);
+            state.set_balance(
+                balance_domain,
+                asset_id.clone(),
+                current.saturating_sub(amount_u128),
+            );
+        }
+    });
+
+    plan.reserved_amount = Some(amount_u128);
+    plan.reserved_domain = Some(balance_domain);
+    plan.asset = Some(config.asset);
+    plan.reserved_cash_usd = reserved_cash_usd;
+    plan.store();
     Ok(())
 }
 
@@ -545,9 +551,8 @@ fn withdrawal_asset(plan: &WithdrawalPlan) -> Result<Asset, WithdrawCollateralEr
 /// backoff has elapsed at `now`.
 ///
 /// A plan qualifies only while it holds a reservation and no receipt: that is
-/// the one state in which resending is both needed and safe, since it reuses
-/// the plan's idempotency key. A plan back in `Planned` after a refund waits
-/// for its owner, who has to pass the margin check again.
+/// the one state in which a pass is both needed and safe, since it looks the
+/// transfer up in the ledger and resends it unchanged.
 pub(crate) fn withdrawals_due_for_retry(now: u64) -> Vec<WithdrawalKey> {
     WITHDRAWAL_PLANS.with(|plans| {
         plans
@@ -587,8 +592,8 @@ fn pending_resend(key: &WithdrawalKey) -> Option<WithdrawCollateralParams> {
 /// Resends the transfer of the plan at `key` if it still awaits one.
 ///
 /// The check runs when the timer fires, not when the sweep chose the plan: an
-/// owner's call in between may have paid it out or had it refunded and
-/// restarted, and resending a restarted plan would reserve and send a new
+/// owner's call in between may have paid it out or ended it with its
+/// reservation released, and resending then would reserve and send a new
 /// withdrawal nobody asked for. Nothing awaits between the check and the
 /// reservation checks of the shared body, so the two see the same plan.
 async fn resend_withdrawal(key: WithdrawalKey) {
@@ -599,17 +604,14 @@ async fn resend_withdrawal(key: WithdrawalKey) {
     }
 }
 
-/// Withdrawal plans whose automatic attempts are used up while their transfer
-/// has still not landed.
-pub(crate) fn stalled_collateral_withdrawals(now: u64) -> Vec<WithdrawalPlan> {
+/// Withdrawal plans whose transfer is still unresolved after so many passes
+/// that an operator should look at them ([`is_stalled`]).
+pub(crate) fn stalled_collateral_withdrawals() -> Vec<WithdrawalPlan> {
     WITHDRAWAL_PLANS.with(|plans| {
         plans
             .borrow()
             .values()
-            .filter(|plan| {
-                is_awaiting_transfer(plan)
-                    && retry_decision(plan.transfer_retry.as_ref(), now) == RetryDecision::GiveUp
-            })
+            .filter(|plan| is_awaiting_transfer(plan) && is_stalled(plan.transfer_retry.as_ref()))
             .cloned()
             .collect()
     })
@@ -627,8 +629,8 @@ pub(crate) fn resume_due_collateral_withdrawals(now: u64) {
 }
 
 /// Refuses a call that reuses `plan`'s withdrawal id for another asset or
-/// amount. The domain may change, so a restarted plan can reserve elsewhere: a
-/// refund follows the reservation, not the request.
+/// amount: the plan's transfer is sent again unchanged and looked up in the
+/// ledger as it was sent.
 fn ensure_withdrawal_retry_matches(
     plan: &WithdrawalPlan,
     asset_id: &AssetId,
@@ -643,41 +645,30 @@ fn ensure_withdrawal_retry_matches(
     }
 }
 
-/// Books a failed withdrawal transfer on `plan`.
+/// Gives the reserved amount of `plan` back to the balance it was debited
+/// from: the domain of the request that reserved it, `fallback_domain` only
+/// for a plan saved before the domain was recorded.
 ///
-/// When the ledger refused it and no earlier attempt can have moved funds, the
-/// reserved amount goes back to the balance it was debited from (the domain of
-/// the request that reserved it, `balance_domain` only for a plan saved before
-/// the domain was recorded) and the plan
-/// restarts with a fresh idempotency key, so a retry is validated again from
-/// scratch. Otherwise the outcome is unknown: the reservation stays and the plan
-/// stays `Executing`, so a retry resends the same transfer and the ledger
-/// deduplicates it if the first one landed.
-fn settle_failed_withdrawal_attempt(
-    plan: &mut WithdrawalPlan,
-    balance_domain: BalanceDomain,
-    error: &AssetError,
-) {
-    if !plan.moved_nothing_after(error) {
+/// Call only when the plan's transfer is proven not to have happened
+/// ([`TransferOutcome::NotExecuted`]), and remove the plan with it, so the
+/// amount is given back once.
+fn release_reservation(plan: &WithdrawalPlan, fallback_domain: BalanceDomain) {
+    let Some(tokens) = plan.reserved_amount else {
         return;
-    }
-
-    if let Some(tokens) = plan.reserved_amount {
-        let balance_domain = plan.reserved_domain.unwrap_or(balance_domain);
-        ACCOUNT_STATES.with(|accounts| {
-            let mut accounts = accounts.borrow_mut();
-            let state = accounts
-                .entry(plan.user)
-                .or_insert_with(|| AccountState::new(plan.user));
-            let current = state.get_balance(balance_domain, &plan.asset_id);
-            state.set_balance(
-                balance_domain,
-                plan.asset_id.clone(),
-                current.saturating_add(tokens),
-            );
-        });
-    }
-    plan.restart();
+    };
+    let balance_domain = plan.reserved_domain.unwrap_or(fallback_domain);
+    ACCOUNT_STATES.with(|accounts| {
+        let mut accounts = accounts.borrow_mut();
+        let state = accounts
+            .entry(plan.user)
+            .or_insert_with(|| AccountState::new(plan.user));
+        let current = state.get_balance(balance_domain, &plan.asset_id);
+        state.set_balance(
+            balance_domain,
+            plan.asset_id.clone(),
+            current.saturating_add(tokens),
+        );
+    });
 }
 
 /// Returns a list of all supported collateral assets with their metrics.
@@ -701,11 +692,11 @@ mod tests {
     use candid::{Nat, Principal};
     use shared::{
         constants::{BPS_BASE, USD_DECIMALS},
-        types::{asset::errors::AssetError, Asset, BalanceDomain, CollateralAssetConfig},
+        types::{Asset, BalanceDomain, CollateralAssetConfig},
     };
 
     use super::{
-        ensure_withdrawal_retry_matches, pending_resend, settle_failed_withdrawal_attempt,
+        ensure_withdrawal_retry_matches, pending_resend, release_reservation,
         stalled_collateral_withdrawals, withdrawal_asset, withdrawals_due_for_retry,
         WithdrawCollateralError,
     };
@@ -714,29 +705,14 @@ mod tests {
         types::{
             margin::AccountState,
             plans::{
-                PlanStatus, TransferRetry, WithdrawalPlan, WithdrawalPlanParams,
-                MAX_AUTOMATIC_TRANSFER_ATTEMPTS,
+                PlanStatus, TransferPlan as _, TransferRetry, WithdrawalPlan, WithdrawalPlanParams,
+                STALLED_AFTER_TRANSFER_ATTEMPTS,
             },
             user::{User, WithdrawalId, WithdrawalKey},
         },
     };
 
     const RESERVED: u128 = 500;
-
-    fn rejected() -> AssetError {
-        AssetError::LedgerRejected {
-            method: "icrc1_transfer".to_owned(),
-            reason: "InsufficientFunds".to_owned(),
-        }
-    }
-
-    fn call_failed() -> AssetError {
-        AssetError::CallError {
-            method: "icrc1_transfer".to_owned(),
-            code: 6,
-            message: "deadline expired".to_owned(),
-        }
-    }
 
     fn balance(user: User, domain: BalanceDomain) -> u128 {
         ACCOUNT_STATES.with(|a| {
@@ -765,47 +741,34 @@ mod tests {
         plan.reserved_amount = Some(RESERVED);
         plan.reserved_domain = Some(BalanceDomain::Settlement);
         plan.status = PlanStatus::Executing;
-        plan.begin_transfer_attempt();
+        plan.transfer_state().begin_attempt();
         plan
     }
 
     #[test]
-    fn rejected_withdrawal_refunds_the_reserved_domain_and_restarts() {
-        let mut plan = in_flight_withdrawal(70);
+    fn a_release_goes_back_to_the_reserved_domain() {
+        let plan = in_flight_withdrawal(70);
 
-        // The retry names another domain: the refund still goes where the
-        // reservation came from.
-        settle_failed_withdrawal_attempt(&mut plan, BalanceDomain::Playground, &rejected());
+        // The retry names another domain: the amount still goes back where
+        // the reservation came from.
+        release_reservation(&plan, BalanceDomain::Playground);
 
         assert_eq!(
             balance(plan.user, BalanceDomain::Settlement),
             1000 + RESERVED
         );
         assert_eq!(balance(plan.user, BalanceDomain::Playground), 0);
-        assert_eq!(plan.status, PlanStatus::Planned);
-        assert_eq!(plan.reserved_amount, None);
-        assert_eq!(plan.reserved_domain, None);
-        assert_eq!(plan.uncertain_attempts, Some(0));
     }
 
     #[test]
-    fn withdrawal_with_unknown_outcome_keeps_the_reservation() {
+    fn a_plan_saved_without_its_domain_is_released_to_the_request_domain() {
         let mut plan = in_flight_withdrawal(71);
+        plan.reserved_domain = None;
 
-        settle_failed_withdrawal_attempt(&mut plan, BalanceDomain::Settlement, &call_failed());
-
-        assert_eq!(balance(plan.user, BalanceDomain::Settlement), 1000);
-        assert_eq!(plan.status, PlanStatus::Executing);
-        assert_eq!(plan.reserved_amount, Some(RESERVED));
-        assert_eq!(plan.uncertain_attempts, Some(1));
-
-        // A refused retry does not prove the first attempt moved nothing.
-        plan.begin_transfer_attempt();
-        settle_failed_withdrawal_attempt(&mut plan, BalanceDomain::Settlement, &rejected());
+        release_reservation(&plan, BalanceDomain::Playground);
 
         assert_eq!(balance(plan.user, BalanceDomain::Settlement), 1000);
-        assert_eq!(plan.reserved_amount, Some(RESERVED));
-        assert_eq!(plan.uncertain_attempts, Some(1));
+        assert_eq!(balance(plan.user, BalanceDomain::Playground), RESERVED);
     }
 
     #[test]
@@ -822,19 +785,6 @@ mod tests {
             ensure_withdrawal_retry_matches(&plan, &asset, &Nat::from(RESERVED + 1)),
             Err(WithdrawCollateralError::WithdrawalIdInUse { .. })
         ));
-    }
-
-    #[test]
-    fn refund_is_applied_once() {
-        let mut plan = in_flight_withdrawal(72);
-
-        settle_failed_withdrawal_attempt(&mut plan, BalanceDomain::Settlement, &rejected());
-        settle_failed_withdrawal_attempt(&mut plan, BalanceDomain::Settlement, &rejected());
-
-        assert_eq!(
-            balance(plan.user, BalanceDomain::Settlement),
-            1000 + RESERVED
-        );
     }
 
     #[test]
@@ -918,50 +868,50 @@ mod tests {
 
     #[test]
     fn only_reserved_unpaid_withdrawals_are_resent() {
-        let mut awaiting = in_flight_withdrawal(80);
-        settle_failed_withdrawal_attempt(&mut awaiting, BalanceDomain::Settlement, &call_failed());
+        let awaiting = in_flight_withdrawal(80);
         store(&awaiting);
 
-        let mut refunded = in_flight_withdrawal(81);
-        settle_failed_withdrawal_attempt(&mut refunded, BalanceDomain::Settlement, &rejected());
-        store(&refunded);
+        // Never reserved: nothing to send.
+        let mut idle = in_flight_withdrawal(81);
+        idle.status = PlanStatus::Planned;
+        idle.reserved_amount = None;
+        store(&idle);
 
-        let mut used_up = in_flight_withdrawal(82);
-        used_up.transfer_retry = Some(TransferRetry {
-            attempts: MAX_AUTOMATIC_TRANSFER_ATTEMPTS,
+        let mut stalled = in_flight_withdrawal(82);
+        stalled.transfer_retry = Some(TransferRetry {
+            attempts: STALLED_AFTER_TRANSFER_ATTEMPTS,
             last_attempt_ns: 0,
         });
-        store(&used_up);
+        store(&stalled);
 
         let due = withdrawals_due_for_retry(u64::MAX);
         assert!(due.contains(&key_of(&awaiting)));
+        assert!(!due.contains(&key_of(&idle)));
         assert!(
-            !due.contains(&key_of(&refunded)),
-            "a refunded plan waits for its owner"
+            due.contains(&key_of(&stalled)),
+            "a stalled plan is listed and still retried"
         );
-        assert!(!due.contains(&key_of(&used_up)));
 
         // The resend repeats the request and names the reserved domain.
         let params = pending_resend(&key_of(&awaiting)).unwrap();
         assert_eq!(params.domain, Some(BalanceDomain::Settlement));
         assert_eq!(params.amount, awaiting.amount);
 
-        let stalled = stalled_collateral_withdrawals(u64::MAX);
-        assert!(stalled.iter().any(|plan| plan.user == used_up.user));
-        assert!(!stalled.iter().any(|plan| plan.user == awaiting.user));
+        let listed = stalled_collateral_withdrawals();
+        assert!(listed.iter().any(|plan| plan.user == stalled.user));
+        assert!(!listed.iter().any(|plan| plan.user == awaiting.user));
     }
 
     #[test]
-    fn a_resend_queued_before_a_refund_does_nothing() {
+    fn a_resend_queued_before_the_plan_ended_does_nothing() {
         // The sweep picks the plan, then the owner's own retry is refused by
-        // the ledger and the plan restarts before the queued timer fires.
-        let mut plan = in_flight_withdrawal(83);
+        // the ledger and the plan is removed before the queued timer fires.
+        let plan = in_flight_withdrawal(83);
         store(&plan);
         let key = key_of(&plan);
         assert!(withdrawals_due_for_retry(u64::MAX).contains(&key));
 
-        settle_failed_withdrawal_attempt(&mut plan, BalanceDomain::Settlement, &rejected());
-        store(&plan);
+        WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&key));
 
         assert!(pending_resend(&key).is_none());
     }

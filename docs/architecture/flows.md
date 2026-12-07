@@ -124,8 +124,11 @@ sequenceDiagram
     Clearing->>Clearing: mark_plan(Status: Finalised)
     Clearing-->>User: Ok()
 
-    Note over Clearing, Ledger: On Failure: Refund internal balance
+    Note over Clearing, Ledger: Ledger refused the only attempt: give the amount back, remove the plan
+    Note over Clearing, Ledger: Outcome unknown: keep the reservation, search the ledger's history, then resend the same transfer
 ```
+
+A transfer whose answer was lost is looked up in the ledger's history (ICRC-3 `icrc3_get_blocks`) by its accounts, amount, memo and `created_at_time`. Found, the plan is finalised with that block. The amount is given back only when the ledger refuses the transfer as too old and its history does not hold it. See [`docs/ai/patterns.md`](../ai/patterns.md#plan-execute-finalise).
 
 ## 4. Inter-canister Interaction Map
 

@@ -2,7 +2,7 @@ use candid::{CandidType, Deserialize};
 use serde::Serialize;
 
 /// Errors related to Asset interactions.
-#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum AssetError {
     /// Failed to transfer tokens/assets.
     TransferError(String),
@@ -13,6 +13,13 @@ pub enum AssetError {
         method: String,
         /// The ledger's rejection, as it reported it.
         reason: String,
+    },
+    /// The ledger refused the transfer because its `created_at_time` lies
+    /// before the ledger's deduplication window. This call moved nothing, and
+    /// the ledger will refuse every later copy of the same transfer too.
+    TransferExpired {
+        /// The ledger method that refused the request.
+        method: String,
     },
     /// The asset variant is incompatible with the current handler.
     InvalidAssetForHandler,
@@ -48,6 +55,16 @@ impl AssetError {
     /// unknown.
     #[must_use]
     pub fn moved_nothing(&self) -> bool {
-        matches!(self, Self::LedgerRejected { .. })
+        matches!(
+            self,
+            Self::LedgerRejected { .. } | Self::TransferExpired { .. }
+        )
+    }
+
+    /// Whether the ledger said this transfer can no longer execute: no copy of
+    /// it, sent earlier or later, will be accepted from now on.
+    #[must_use]
+    pub fn is_expired(&self) -> bool {
+        matches!(self, Self::TransferExpired { .. })
     }
 }

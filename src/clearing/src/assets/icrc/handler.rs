@@ -8,19 +8,23 @@ use ic_cdk::{
 use icrc_ledger_types::{
     icrc1::{
         account::Account,
-        transfer::{TransferArg, TransferError},
+        transfer::{Memo, TransferArg, TransferError},
     },
     icrc2::transfer_from::{TransferFromArgs, TransferFromError},
 };
 use num_traits::ToPrimitive as _;
+use serde_bytes::ByteBuf;
 use shared::types::{asset::errors::AssetError, Asset, AssetId};
 
 use crate::{
     assets::{
-        asset::params::{AssetBalanceOfParams, AssetTransferFromParams, AssetTransferParams},
+        asset::params::{
+            AssetBalanceOfParams, AssetTransferFromParams, AssetTransferParams, PlannedTransfer,
+        },
+        icrc::history::{find_transfer, HistoryScan, TransferIdentity},
         types::AssetAmount,
     },
-    memory::{cached_transfer_fee, update_cached_transfer_fee},
+    memory::{cached_transfer_fee, note_ledger_block, update_cached_transfer_fee},
     traits::ClearingAccountExt as _,
     types::account::{AssetAccount, ExternalAssetAccount},
 };
@@ -28,14 +32,21 @@ use crate::{
 /// `AssetError::CallError.code` when the failure is not an IC reject (e.g. insufficient cycles).
 const LEDGER_CALL_CODE_NON_REJECT: i32 = -1;
 /// `AssetError::CallError.code` when the response bytes could not be decoded as Candid.
-const LEDGER_CALL_CODE_CANDID_DECODE: i32 = -2;
+pub(super) const LEDGER_CALL_CODE_CANDID_DECODE: i32 = -2;
+/// `AssetError::CallError.code` when a ledger answered a history request with
+/// something that cannot be a part of its block log.
+pub(super) const LEDGER_CALL_CODE_MALFORMED_HISTORY: i32 = -3;
 /// Used when `raw_reject_code` does not fit in `i32`.
 const LEDGER_CALL_REJECT_CODE_OVERFLOW: i32 = i32::MAX;
 
 const ICRC1_TRANSFER: &str = "icrc1_transfer";
 const ICRC2_TRANSFER_FROM: &str = "icrc2_transfer_from";
 
-fn map_ledger_call_failed(method: &str, err: CallFailed) -> AssetError {
+/// The subaccount of this canister that [`IcrcHandler::probe_expired`] sends
+/// from. Nothing ever credits it, so a transfer from it cannot move funds.
+const EXPIRY_PROBE_SUBACCOUNT: [u8; 32] = *b"icdc.expiry-probe\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
+
+pub(super) fn map_ledger_call_failed(method: &str, err: CallFailed) -> AssetError {
     match err {
         CallFailed::CallRejected(r) => AssetError::CallError {
             method: method.to_owned(),
@@ -99,6 +110,9 @@ fn settle_transfer(res: Result<Nat, TransferError>) -> Result<SettledTransfer, A
         )),
         Err(TransferError::BadFee { expected_fee }) => Ok(SettledTransfer::BadFee {
             expected_fee: expected_fee.0.to_u128().ok_or(AssetError::MathOverflow)?,
+        }),
+        Err(TransferError::TooOld) => Err(AssetError::TransferExpired {
+            method: ICRC1_TRANSFER.to_owned(),
         }),
         Err(e) => Err(ledger_rejected(ICRC1_TRANSFER, &e)),
     }
@@ -269,16 +283,19 @@ impl IcrcHandler {
             to: to_account,
             amount: Nat::from(amount_u128),
             fee: fee.map(Nat::from),
-            memo: None,
+            memo: params.memo.clone().map(|memo| Memo(ByteBuf::from(memo))),
             created_at_time: params.created_at_time_ns,
         };
 
         let cached_fee = cached_transfer_fee(params.asset_id);
 
-        run_cached_fee_transfer(params.asset_id, cached_fee, build_args, |args| async move {
-            settle_transfer(send_icrc1_transfer(ledger_id, args).await?)
-        })
-        .await
+        let block =
+            run_cached_fee_transfer(params.asset_id, cached_fee, build_args, |args| async move {
+                settle_transfer(send_icrc1_transfer(ledger_id, args).await?)
+            })
+            .await?;
+        note_ledger_block(ledger_id, block);
+        Ok(block)
     }
 
     /// Executes an ICRC-2 `transfer_from` call.
@@ -302,7 +319,7 @@ impl IcrcHandler {
             to: to_account,
             amount: Nat::from(amount_u128),
             fee: None,
-            memo: None,
+            memo: params.memo.map(|memo| Memo(ByteBuf::from(memo))),
             created_at_time: params.created_at_time_ns,
         };
 
@@ -319,13 +336,69 @@ impl IcrcHandler {
                 message: e.to_string(),
             })?;
 
-        match res {
-            Ok(block) => block.0.to_u128().ok_or(AssetError::MathOverflow),
-            Err(TransferFromError::Duplicate { duplicate_of }) => {
-                duplicate_of.0.to_u128().ok_or(AssetError::MathOverflow)
+        let block = match res {
+            Ok(block)
+            | Err(TransferFromError::Duplicate {
+                duplicate_of: block,
+            }) => block.0.to_u128().ok_or(AssetError::MathOverflow)?,
+            Err(TransferFromError::TooOld) => {
+                return Err(AssetError::TransferExpired {
+                    method: ICRC2_TRANSFER_FROM.to_owned(),
+                })
             }
-            Err(e) => Err(ledger_rejected(ICRC2_TRANSFER_FROM, &e)),
-        }
+            Err(e) => return Err(ledger_rejected(ICRC2_TRANSFER_FROM, &e)),
+        };
+        note_ledger_block(*ledger_id, block);
+        Ok(block)
+    }
+
+    /// Searches the ledger's history for `transfer`, from block `from_block`
+    /// on (see [`find_transfer`]).
+    pub async fn find(
+        &self,
+        transfer: &PlannedTransfer<'_>,
+        from_block: u64,
+    ) -> Result<HistoryScan, AssetError> {
+        let ledger_id = *transfer.asset.as_icrc()?;
+        let identity = TransferIdentity {
+            from: resolve_account(&transfer.from)?,
+            to: resolve_account(&transfer.to)?,
+            amount: transfer.amount,
+            memo: transfer.memo.clone(),
+            created_at_time_ns: transfer.created_at_time_ns,
+        };
+        find_transfer(ledger_id, &identity, from_block).await
+    }
+
+    /// Asks the ledger whether a transfer created at `created_at_time_ns`
+    /// lies before its deduplication window, without risking a payment.
+    ///
+    /// It sends a transfer with that `created_at_time` from a subaccount that
+    /// holds nothing. A ledger answers `TooOld` only when the time is past its
+    /// window, whatever the account, so `true` is the ledger's own word. Any
+    /// other answer, an accepted transfer included, says only that the ledger
+    /// did not call it too old, so `false` never licenses a refund.
+    pub async fn probe_expired(
+        &self,
+        asset: &Asset,
+        created_at_time_ns: u64,
+    ) -> Result<bool, AssetError> {
+        let ledger_id = *asset.as_icrc()?;
+        let args = TransferArg {
+            from_subaccount: Some(EXPIRY_PROBE_SUBACCOUNT),
+            to: Account {
+                owner: canister_self(),
+                subaccount: None,
+            },
+            amount: Nat::from(1_u8),
+            fee: None,
+            memo: None,
+            created_at_time: Some(created_at_time_ns),
+        };
+        Ok(matches!(
+            send_icrc1_transfer(ledger_id, args).await?,
+            Err(TransferError::TooOld)
+        ))
     }
 
     /// Fetches all relevant metadata for an ICRC token.
@@ -566,9 +639,19 @@ mod tests {
     }
 
     #[test]
-    fn settle_other_error_is_a_ledger_rejection() {
+    fn settle_too_old_says_the_transfer_can_no_longer_execute() {
         let err = settle_transfer(Err(TransferError::TooOld)).err().unwrap();
         assert!(err.moved_nothing());
+        assert!(err.is_expired());
+    }
+
+    #[test]
+    fn settle_other_error_is_a_ledger_rejection() {
+        let err = settle_transfer(Err(TransferError::TemporarilyUnavailable))
+            .err()
+            .unwrap();
+        assert!(err.moved_nothing());
+        assert!(!err.is_expired());
         assert!(
             matches!(err, AssetError::LedgerRejected { method, .. } if method == "icrc1_transfer")
         );

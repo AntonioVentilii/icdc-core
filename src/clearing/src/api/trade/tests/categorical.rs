@@ -9,9 +9,14 @@ use crate::{
         api::{mint_complete_set_logic, redeem_complete_set_logic},
         tests::utils::*,
     },
-    memory::{ACCOUNT_STATES, POSITIONS},
+    memory::{ACCOUNT_STATES, EVENTS, POSITIONS, SETTLEMENT_LEADERBOARD},
     trade::types::ExecuteTradeParams,
-    types::{trade::TradeId, user::User},
+    types::{
+        event::{Event, EventType},
+        leaderboard::LeaderboardWindow,
+        trade::TradeId,
+        user::User,
+    },
 };
 
 #[test]
@@ -536,4 +541,93 @@ fn redeeming_without_every_outcome_changes_nothing() {
     verify_reserved_margin(buyer, 80_000);
     verify_position_qty(buyer, &series.series_id, Some(&ids[0]), 10);
     verify_position_qty(buyer, &series.series_id, Some(&ids[1]), 10);
+}
+
+fn redemptions_of(user: User) -> Vec<Event> {
+    EVENTS.with(|events| {
+        events
+            .borrow()
+            .iter()
+            .filter(|e| e.user == user && matches!(e.event_type, EventType::Redeemed))
+            .cloned()
+            .collect()
+    })
+}
+
+fn all_time_pnl(user: User) -> Option<(i128, u64)> {
+    SETTLEMENT_LEADERBOARD.with(|index| {
+        index
+            .borrow()
+            .get(&(LeaderboardWindow::AllTime, 0))
+            .and_then(|period| period.get(&user))
+            .map(|aggregate| (aggregate.realized_pnl, aggregate.settled_count))
+    })
+}
+
+/// A redemption is recorded as one event that carries the cash it realised,
+/// and that cash reaches the leaderboard as a settlement's does.
+#[test]
+fn a_redemption_is_recorded_with_the_cash_it_realised() {
+    let buyer = create_test_user(1);
+    let seller = create_test_user(2);
+    let (series, ids) = three_outcome_series("redeemed_event");
+    setup_test_state(vec![(buyer, 1_000_000), (seller, 1_000_000)]);
+    let cheap = || Price::new(30, 2);
+    buy_every_outcome(
+        &series,
+        &ids,
+        buyer,
+        seller,
+        10,
+        [cheap(), cheap(), cheap()],
+    );
+
+    redeem_complete_set_logic(buyer, &series.series_id, &series, 4).expect("redeem failed");
+
+    let events = redemptions_of(buyer);
+    assert_eq!(events.len(), 1, "one event per redemption");
+    assert_eq!(events[0].series_id, series.series_id);
+    assert_eq!(events[0].qty, 4_000, "four sets, 0.10 gained on each");
+    assert_eq!(
+        events[0].price,
+        Price::new(10_000, 4),
+        "a set is worth 1.00"
+    );
+    assert_eq!(all_time_pnl(buyer), Some((4_000, 1)));
+
+    // The rest of the position redeems as a second event, and the two add up.
+    redeem_complete_set_logic(buyer, &series.series_id, &series, 6).expect("redeem failed");
+    assert_eq!(redemptions_of(buyer).len(), 2);
+    assert_eq!(all_time_pnl(buyer), Some((10_000, 2)));
+    assert!(redemptions_of(seller).is_empty());
+}
+
+/// A set minted at par realises nothing: the event is there, with no cash.
+#[test]
+fn a_redemption_at_par_is_recorded_with_no_cash() {
+    let user = create_test_user(1);
+    let (series, _) = three_outcome_series("redeemed_at_par");
+    setup_test_state(vec![(user, 1_000_000)]);
+    mint_complete_set_logic(user, &series.series_id, &series, 3).expect("mint failed");
+
+    redeem_complete_set_logic(user, &series.series_id, &series, 3).expect("redeem failed");
+
+    let events = redemptions_of(user);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].qty, 0);
+    assert_eq!(all_time_pnl(user), Some((0, 1)));
+}
+
+/// A refused redemption leaves no event behind.
+#[test]
+fn a_refused_redemption_records_nothing() {
+    let user = create_test_user(1);
+    let (series, _) = three_outcome_series("redeemed_refused");
+    setup_test_state(vec![(user, 1_000_000)]);
+
+    let result = redeem_complete_set_logic(user, &series.series_id, &series, 1);
+
+    assert!(result.is_err(), "expected a refusal, got {result:?}");
+    assert!(redemptions_of(user).is_empty());
+    assert_eq!(all_time_pnl(user), None);
 }

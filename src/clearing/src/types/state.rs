@@ -120,4 +120,8 @@ pub struct StableState {
     /// written before, whose option positions and orders are closed once on restore (see
     /// `crate::migrations::options`).
     pub options_on_margin_model: Option<bool>,
+    /// Per ledger, the index after the highest block it returned as a receipt (see
+    /// `crate::memory::LEDGER_TIPS`). Optional so blobs written before it existed still decode
+    /// (see `docs/ai/migrations.md`).
+    pub ledger_tips: Option<BTreeMap<Principal, u64>>,
 }

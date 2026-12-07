@@ -3,7 +3,16 @@ type Config = record {
 	ledger_canister : principal
 };
 type ConfigResult = variant { Ok : Config; Err : text };
-type MintParams = record { to : principal; amount : nat };
+// A request to mint `amount` to `to`.
+type MintParams = record {
+	to : principal;
+	amount : nat;
+	// The caller's name for this mint, unique per mint, between 1 and
+	// [`MAX_MINT_REQUEST_KEY_BYTES`] bytes. A call that repeats a key repeats
+	// the same mint: it returns the block of the first one instead of minting
+	// again, and it must name the same `to` and `amount`.
+	request_key : text
+};
 type MintResult = variant { Ok : nat; Err : text };
 // Argument supplied to the minter canister on install and upgrade.
 //
@@ -19,6 +28,19 @@ type UpgradeArg = record {
 };
 service : (MinterArg) -> {
 	config : () -> (ConfigResult) query;
+	// Mints `params.amount` to `params.to`, once per `params.request_key`.
+	//
+	// The first call with a key sets the `created_at_time` of its ledger
+	// transfer, and the key is the transfer's memo, so a call that repeats the
+	// key sends the same transfer and the ledger answers with the block of the
+	// first one instead of minting again. Once that block is known it is
+	// returned without asking the ledger.
+	//
+	// An error leaves the request recorded: repeat the call with the same key.
+	// When the ledger refuses the transfer as too old before any answer was
+	// recorded, the key mints nothing further and the error says so: whether the
+	// first attempt minted is read from the ledger, where the transfer carries
+	// the key as its memo.
 	mint : (MintParams) -> (MintResult);
 	update_config : (Config) -> ()
 }

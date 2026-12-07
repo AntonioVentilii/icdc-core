@@ -14,10 +14,16 @@ use clearing::{
             results::{DepositCollateralResult, WithdrawCollateralResult},
         },
     },
-    types::user::{DepositId, User, WithdrawalId},
+    types::{
+        payment::PendingReason,
+        user::{DepositId, User, WithdrawalId},
+    },
 };
 use icrc_ledger_types::{
-    icrc1::account::Account,
+    icrc1::{
+        account::Account,
+        transfer::{TransferArg, TransferError},
+    },
     icrc2::approve::{ApproveArgs, ApproveError},
 };
 use shared::types::{
@@ -499,8 +505,8 @@ fn ledger_rejection_refunds_the_withdrawal() {
     assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
     assert_eq!(ledger_balance(&env, "ICP", wallet(user)), wallet_before);
 
-    // The same id restarts from scratch: it is validated and refused again,
-    // and the balance is still whole, not refunded twice.
+    // The same id starts from scratch: it is validated and refused again,
+    // and the balance is still whole, not given back twice.
     let res = withdraw_icp(&env, user, "whole_balance", deposit);
     assert!(
         matches!(res, WithdrawCollateralResult::Err(_)),
@@ -508,9 +514,18 @@ fn ledger_rejection_refunds_the_withdrawal() {
     );
     assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
 
-    // The id stays bound to its asset and amount: a retry cannot reuse it to
-    // reserve something else.
-    let res = withdraw_icp(&env, user, "whole_balance", deposit - ICP_FEE);
+    // The withdrawal ended with nothing sent, so its id is free again: what
+    // the custody subaccount can pay goes through under it.
+    let payable = deposit - ICP_FEE;
+    let res = withdraw_icp(&env, user, "whole_balance", payable);
+    assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + payable
+    );
+
+    // A paid withdrawal keeps its id bound to its asset and amount.
+    let res = withdraw_icp(&env, user, "whole_balance", payable - 1);
     assert!(
         matches!(
             res,
@@ -518,12 +533,6 @@ fn ledger_rejection_refunds_the_withdrawal() {
         ),
         "got {res:?}"
     );
-    assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
-
-    // What the custody subaccount can pay goes through.
-    let payable = deposit - ICP_FEE;
-    let res = withdraw_icp(&env, user, "payable", payable);
-    assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
     assert_eq!(
         ledger_balance(&env, "ICP", wallet(user)),
         wallet_before + payable
@@ -553,8 +562,10 @@ fn unreachable_ledger_keeps_the_reservation_until_the_retry_lands() {
     assert!(
         matches!(
             res,
-            WithdrawCollateralResult::Err(WithdrawCollateralError::Asset(
-                AssetError::CallError { .. }
+            WithdrawCollateralResult::Err(WithdrawCollateralError::TransferUnresolved(
+                PendingReason::OutcomeUnknown {
+                    error: AssetError::CallError { .. }
+                }
             ))
         ),
         "got {res:?}"
@@ -630,8 +641,8 @@ fn heartbeat_resends_a_withdrawal_whose_transfer_failed_in_transit() {
     );
 }
 
-/// A ledger that stays unreachable uses up the automatic attempts; the plan
-/// keeps its reservation and is listed for an operator.
+/// A ledger that stays unreachable leaves the plan unresolved pass after pass;
+/// the plan keeps its reservation and is listed for an operator.
 #[test]
 fn withdrawal_out_of_automatic_attempts_is_listed_as_stalled() {
     let env = TestSetup::with_icp();
@@ -651,8 +662,8 @@ fn withdrawal_out_of_automatic_attempts_is_listed_as_stalled() {
         "got {res:?}"
     );
 
-    // Every backoff is at most four hours, so each sweep below makes one
-    // more attempt; a few spare sweeps show the attempts stop at the cap.
+    // Every backoff is at most four hours, so each sweep below runs one more
+    // pass, more than it takes for the plan to be listed.
     for _ in 0..15 {
         run_withdrawal_sweep(&env, Duration::from_mins(4 * 60 + 1));
     }
@@ -725,5 +736,292 @@ fn heartbeat_pays_out_a_reservation_whose_domain_was_disallowed_since() {
     assert_eq!(
         ledger_balance(&env, "ICP", wallet(user)),
         wallet_before + withdrawal
+    );
+}
+
+/// A withdrawal of `withdrawal` e8s of ICP by `user` whose transfer failed in
+/// transit while the ledger was unreachable: the amount is reserved and the
+/// outcome is unknown. The ledger is reachable again when this returns.
+fn withdrawal_with_unknown_outcome(
+    env: &TestSetup,
+    user: Principal,
+    withdrawal_id: &str,
+    withdrawal: u128,
+) {
+    env.stop_ledger("ICP");
+    let res = withdraw_icp(env, user, withdrawal_id, withdrawal);
+    assert!(
+        matches!(
+            res,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::TransferUnresolved(
+                PendingReason::OutcomeUnknown { .. }
+            ))
+        ),
+        "got {res:?}"
+    );
+    env.start_ledger("ICP");
+}
+
+/// The transfer went through but its answer never reached the clearing. After
+/// `elapsed`, a pass finds it in the ledger's history: the withdrawal is
+/// recorded as paid, nothing is given back and nothing is sent a second time.
+fn lost_answer_is_found_in_the_ledger_history(user_id: u8, elapsed: Duration) {
+    let env = TestSetup::with_icp();
+    let user = test_user(user_id);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    let withdrawal = 100_000_000_u128; // 1 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+    let wallet_before = ledger_balance(&env, "ICP", wallet(user));
+
+    withdrawal_with_unknown_outcome(&env, user, "lost_answer", withdrawal);
+    let before_the_answer = env.remember_clearing();
+
+    // The transfer lands...
+    let res = withdraw_icp(&env, user, "lost_answer", withdrawal);
+    assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + withdrawal
+    );
+    // ...and the clearing never learns it.
+    env.forget_since(&before_the_answer);
+    env.pic.advance_time(elapsed);
+
+    for _ in 0..2 {
+        let res = withdraw_icp(&env, user, "lost_answer", withdrawal);
+        assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
+    }
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + withdrawal,
+        "the transfer must not be sent a second time"
+    );
+    assert_eq!(
+        settlement_balance(&env, user, "ICP"),
+        deposit - withdrawal,
+        "a paid withdrawal must not be given back"
+    );
+}
+
+/// Within the ledger's deduplication window, a retry of a withdrawal whose
+/// answer was lost pays nothing more: the transfer is the same one, and the
+/// ledger already holds it.
+#[test]
+fn a_retry_within_the_window_pays_once() {
+    lost_answer_is_found_in_the_ledger_history(54, Duration::from_mins(10));
+}
+
+/// After the window, the ledger would refuse the same transfer as too old.
+/// That is not taken for a failure: the history shows the transfer, so the
+/// withdrawal is recorded as paid and nothing is given back.
+#[test]
+fn a_lost_answer_is_found_in_the_history_after_the_window() {
+    lost_answer_is_found_in_the_ledger_history(55, Duration::from_hours(25));
+}
+
+/// The transfer never reached the ledger, and by the time the ledger is back
+/// it refuses it as too old. The history, searched to the tip, does not hold
+/// it: that proves it did not happen, so the heartbeat gives the reserved
+/// amount back and ends the plan, with nobody calling.
+#[test]
+fn a_transfer_the_history_does_not_hold_is_given_back_after_the_window() {
+    let env = TestSetup::with_icp();
+    let user = test_user(56);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    let withdrawal = 100_000_000_u128; // 1 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+    let wallet_before = ledger_balance(&env, "ICP", wallet(user));
+
+    env.stop_ledger("ICP");
+    let res = withdraw_icp(&env, user, "never_sent", withdrawal);
+    assert!(
+        matches!(
+            res,
+            WithdrawCollateralResult::Err(WithdrawCollateralError::TransferUnresolved(_))
+        ),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit - withdrawal);
+
+    // The ledger stays away for longer than its deduplication window. Each
+    // pass in between fails to read the history and changes nothing.
+    for _ in 0..7 {
+        run_withdrawal_sweep(&env, Duration::from_mins(4 * 60 + 1));
+        assert_eq!(settlement_balance(&env, user, "ICP"), deposit - withdrawal);
+    }
+    env.start_ledger("ICP");
+
+    run_withdrawal_sweep(&env, Duration::from_mins(4 * 60 + 1));
+
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit);
+    assert_eq!(ledger_balance(&env, "ICP", wallet(user)), wallet_before);
+    let stalled: StalledWithdrawals = env
+        .clearing
+        .query(env.controller, "list_stalled_withdrawals", ())
+        .unwrap();
+    assert!(stalled.collateral.is_empty(), "the plan must be gone");
+
+    // The id is free: the same request is a new withdrawal, paid once.
+    let res = withdraw_icp(&env, user, "never_sent", withdrawal);
+    assert!(matches!(res, WithdrawCollateralResult::Ok), "got {res:?}");
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_before + withdrawal
+    );
+    assert_eq!(settlement_balance(&env, user, "ICP"), deposit - withdrawal);
+}
+
+fn deposit_icp(
+    env: &TestSetup,
+    user: Principal,
+    deposit_id: &str,
+    amount: u128,
+) -> DepositCollateralResult {
+    env.clearing
+        .update(
+            user,
+            "deposit_collateral",
+            (DepositCollateralParams {
+                amount: Nat::from(amount),
+                asset_id: "ICP".to_owned(),
+                deposit_id: DepositId(deposit_id.to_owned()),
+                domain: Some(BalanceDomain::Settlement),
+            },),
+        )
+        .unwrap()
+}
+
+fn approve_icp(env: &TestSetup, user: Principal, amount: u128) {
+    let approved: Result<Nat, ApproveError> = env.ledgers["ICP"]
+        .update(
+            user,
+            "icrc2_approve",
+            (ApproveArgs {
+                from_subaccount: None,
+                spender: wallet(env.clearing.canister_id()),
+                amount: Nat::from(amount),
+                expected_allowance: None,
+                expires_at: None,
+                fee: None,
+                memo: None,
+                created_at_time: None,
+            },),
+        )
+        .unwrap();
+    approved.expect("approve failed");
+}
+
+/// A deposit whose answer was lost is credited once, from the ledger's
+/// history, and a deposit the ledger refused leaves no plan behind: its id is
+/// free for the next request.
+#[test]
+fn a_deposit_is_credited_once_from_the_ledger_history() {
+    let env = TestSetup::with_icp();
+    let user = test_user(57);
+    let earlier = 100_000_000_u128; // 1 ICP
+    let amount = 500_000_000_u128; // 5 ICP
+    env.deposit_collateral(user, "ICP", Nat::from(earlier), None);
+    env.pic.tick();
+    // What is left of the helper's allowance is used up, so the next deposit
+    // finds none.
+    approve_icp(&env, user, 0);
+
+    // No allowance: the ledger refuses, nothing moved, the plan ends.
+    let res = deposit_icp(&env, user, "dep", amount);
+    assert!(
+        matches!(
+            res,
+            DepositCollateralResult::Err(DepositCollateralError::Asset(
+                AssetError::LedgerRejected { .. }
+            ))
+        ),
+        "got {res:?}"
+    );
+    approve_icp(&env, user, 10 * amount);
+
+    env.stop_ledger("ICP");
+    let res = deposit_icp(&env, user, "dep", amount);
+    assert!(
+        matches!(
+            res,
+            DepositCollateralResult::Err(DepositCollateralError::TransferUnresolved(
+                PendingReason::OutcomeUnknown { .. }
+            ))
+        ),
+        "got {res:?}"
+    );
+    env.start_ledger("ICP");
+    let before_the_answer = env.remember_clearing();
+    let wallet_before = ledger_balance(&env, "ICP", wallet(user));
+
+    let res = deposit_icp(&env, user, "dep", amount);
+    assert!(matches!(res, DepositCollateralResult::Ok), "got {res:?}");
+    let wallet_after = ledger_balance(&env, "ICP", wallet(user));
+    assert_eq!(wallet_after, wallet_before - amount - ICP_FEE);
+    env.forget_since(&before_the_answer);
+    assert_eq!(settlement_balance(&env, user, "ICP"), earlier);
+
+    // An id names one deposit: another amount under it is refused.
+    let res = deposit_icp(&env, user, "dep", amount + 1);
+    assert!(
+        matches!(
+            res,
+            DepositCollateralResult::Err(DepositCollateralError::DepositIdInUse { .. })
+        ),
+        "got {res:?}"
+    );
+
+    for _ in 0..2 {
+        let res = deposit_icp(&env, user, "dep", amount);
+        assert!(matches!(res, DepositCollateralResult::Ok), "got {res:?}");
+    }
+    assert_eq!(settlement_balance(&env, user, "ICP"), earlier + amount);
+    assert_eq!(
+        ledger_balance(&env, "ICP", wallet(user)),
+        wallet_after,
+        "the deposit must not be pulled a second time"
+    );
+}
+
+/// What the check that never sends relies on (`probe_expired`): a ledger
+/// calls a transfer created before its deduplication window too old whatever
+/// the account holds, and one inside the window is refused for its balance.
+/// So "too old" from an empty account is the ledger's word on the time alone.
+#[test]
+fn the_ledger_calls_an_old_transfer_too_old_whatever_the_balance() {
+    let env = TestSetup::with_icp();
+    let empty = Principal::from_slice(&[201, 7, 7]);
+    let created_at_time = env.pic.get_time().as_nanos_since_unix_epoch();
+    let send = || -> Result<Nat, TransferError> {
+        env.ledgers["ICP"]
+            .update(
+                empty,
+                "icrc1_transfer",
+                (TransferArg {
+                    from_subaccount: None,
+                    to: wallet(test_user(54)),
+                    amount: Nat::from(1_u8),
+                    fee: None,
+                    memo: None,
+                    created_at_time: Some(created_at_time),
+                },),
+            )
+            .unwrap()
+    };
+
+    let inside = send();
+    assert!(
+        matches!(inside, Err(TransferError::InsufficientFunds { .. })),
+        "got {inside:?}"
+    );
+
+    env.pic.advance_time(Duration::from_hours(25));
+    env.pic.tick();
+    let outside = send();
+    assert!(
+        matches!(outside, Err(TransferError::TooOld)),
+        "got {outside:?}"
     );
 }
