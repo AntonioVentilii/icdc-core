@@ -8,7 +8,7 @@ tags.
 ## Flow at a glance
 
 ```
-feature PR ──merge──▶ main ──▶ deploy.yml ──▶ STAGING auto-deploy (no --yes)
+feature PR ──merge──▶ main ──▶ deploy.yml ──▶ STAGING auto-deploy
                         │
                         └─▶ release-please.yml  keeps a "chore(release): vX.Y.Z" PR
 
@@ -16,7 +16,7 @@ approve + merge the release PR ──▶ main
                         │
                         ├─▶ release-please.yml  creates tag vX.Y.Z + Release + CHANGELOG
                         │        ├─▶ release.yml   attaches WASMs + candid to the Release
-                        │        └─▶ deploy.yml    PRODUCTION deploy (network: ic, no --yes)
+                        │        └─▶ deploy.yml    PRODUCTION deploy (network: ic)
                         └─▶ deploy.yml   STAGING re-deploy of the same commit (no-op upgrade)
 ```
 
@@ -51,7 +51,26 @@ Pre-1.0 bumping (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
 
 - Deploys always pass **`--upgrade-unchanged`** so `post_upgrade` always runs
   and no canister is silently skipped by a hash check.
-- **Automatic** runs (push to `main`, `v*` tag) omit **`--yes`**.
+- **Automatic** runs (push to `main`, `v*` tag) pass **`--yes`** only for a declared
+  breaking change. `dfx deploy` stops to confirm an interface that is not a Candid
+  subtype of the one installed, and an unattended run cannot answer, so before
+  deploying `scripts/check.did.live.sh` makes the decision and writes its report to the
+  job summary:
+  - every `.did` compatible with the interface installed on the network (read from the
+    canister's `candid:service` metadata, compared with `didc check`): deploy without
+    `--yes`, so any prompt still stops the run;
+  - a break, and a commit that changes that `.did` after the one the canister runs is
+    marked breaking (`!` before the colon, or a `BREAKING CHANGE:` footer): deploy with
+    `--yes`. The commit the canister runs is the newest whose `.did` is equivalent to
+    the installed interface (dfx strips comments and init arguments from it). A pull
+    request that breaks an interface cannot merge undeclared
+    ([`check.did.compat.sh`](../ai/pr-and-ci.md)), so this confirms only reviewed breaks;
+  - a break nobody declared, or an installed interface no recent commit matches: the
+    run fails before deploying. Check who calls the canister, then use the force tick.
+- **A failed automatic deploy opens an issue**, `Deploy to <environment> is failing`, or
+  comments on the one already open, with the run link (job `report-failure`). The
+  network keeps the code of its last successful deploy until a deploy succeeds; close
+  the issue then.
 - **Force tick**: run `deploy.yml` manually (Actions → Deploy → Run workflow),
   choose the environment, and tick **force** to add `--yes` and auto-confirm a
   deploy that would otherwise stop at a confirmation prompt (e.g. after an issue).

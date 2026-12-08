@@ -43,6 +43,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The Candid check looks back for the commit each canister runs.
+          fetch-depth: 0
 
       - name: Determine environment
         id: env
@@ -91,13 +93,45 @@ jobs:
           dfx identity use ci-deploy
           echo "Deploying as principal: $(dfx identity get-principal)"
 
+      - name: Install didc
+        run: scripts/setup didc
+
+      # dfx stops to confirm an interface that breaks the installed one, which an
+      # unattended run cannot answer. The script decides from the git history:
+      # exit 3 means every break was declared breaking when it merged.
+      - name: Check Candid against the installed canisters
+        id: candid
+        env:
+          NETWORK: ${{ steps.env.outputs.network }}
+        run: |
+          report="$RUNNER_TEMP/candid.txt"
+          status=0
+          scripts/check.did.live.sh "$NETWORK" >"$report" 2>&1 || status=$?
+          cat "$report"
+          {
+            echo "## Candid against the installed canisters"
+            echo
+            echo '```'
+            cat "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          case "$status" in
+            0) ;;
+            3) echo "confirm=true" >> "$GITHUB_OUTPUT" ;;
+            *) exit 1 ;;
+          esac
+
       - name: Deploy canisters
         env:
           SCRIPT: ${{ steps.env.outputs.script }}
           FORCE: ${{ github.event.inputs.force }}
+          CONFIRM: ${{ steps.candid.outputs.confirm }}
         run: |
           if [ "$FORCE" = "true" ]; then
             echo "Force enabled: appending --yes"
+            npm run "$SCRIPT" -- --yes
+          elif [ "$CONFIRM" = "true" ]; then
+            echo "Declared breaking change: appending --yes"
             npm run "$SCRIPT" -- --yes
           else
             npm run "$SCRIPT"
@@ -161,3 +195,30 @@ jobs:
             fi
           done
           echo "::warning::Release $TAG could not be read, so its notes do not record the installed module hashes. Copy the table from the deploy job summary of this run into the release notes before the run expires."
+
+  # A failed automatic deploy leaves the network on older code with nothing else to
+  # say so, so it opens an issue, or comments on the open one. A separate job, so the
+  # issues token never shares a job with the deploy secret.
+  report-failure:
+    name: Report Failed Deploy
+    needs: deploy
+    if: failure() && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write # Required to open or comment on the deploy failure issue.
+    steps:
+      - name: Open or update the deploy failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ needs.deploy.outputs.environment }}
+          GIT_REF: ${{ github.ref_name }}
+        run: |
+          title="Deploy to ${ENVIRONMENT:-unknown} is failing"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The deploy of \`$GIT_REF\` (${GITHUB_SHA:0:12}) to \`${ENVIRONMENT:-unknown}\` failed: $run_url. The network still runs the code of the last successful deploy. The run summary says what stopped it; close this issue once a deploy succeeds."
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
