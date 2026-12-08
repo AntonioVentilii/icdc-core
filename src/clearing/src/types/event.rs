@@ -18,6 +18,19 @@ pub enum EventType {
     Settled,
     /// A position was liquidated due to insufficient margin.
     Liquidated,
+    /// A complete set of a categorical series was redeemed at its value
+    /// before settlement. Like a `Settled` event, its `qty` is the signed cash
+    /// the redemption realised.
+    Redeemed,
+}
+
+impl EventType {
+    /// Whether the event realises cash and carries it, signed, in its `qty`:
+    /// what the leaderboard sums into realised profit and loss.
+    #[must_use]
+    pub fn realises_cash(&self) -> bool {
+        matches!(self, Self::Settled | Self::Redeemed)
+    }
 }
 
 /// A recorded event in the clearing system.

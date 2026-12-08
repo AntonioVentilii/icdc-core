@@ -1,4 +1,4 @@
-use core::cell::RefCell;
+use core::{cell::RefCell, slice};
 use std::collections::{BTreeMap, HashMap};
 
 use candid::Principal;
@@ -6,7 +6,7 @@ use ic_cdk::api::{canister_self, msg_caller};
 use ic_cdk_macros::{query, update};
 use shared::{
     constants::USD_DECIMALS,
-    types::{BalanceDomain, OutcomeId, PayoffType, Series, SeriesId, TradingAccess},
+    types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SeriesId, TradingAccess},
 };
 
 use super::{
@@ -25,9 +25,9 @@ use crate::{
     account::reassignment::ReassignmentGuard,
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
-        ACCEPTED_TRANSFERS, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS,
-        EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, POSITIONS, REGISTRY_CANISTER, SERIES,
-        SERIES_TRADED_VOLUME, SERIES_TRADE_HISTORY,
+        index_settled_events, ACCEPTED_TRANSFERS, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS,
+        EVENTS, EXECUTED_TRADES, FROZEN_TRANSFERS, LIMIT_ORDERS, NEXT_EVENT_ID, POSITIONS,
+        REGISTRY_CANISTER, SERIES, SERIES_TRADED_VOLUME, SERIES_TRADE_HISTORY,
     },
     payoffs::{get_order_reserve, get_required_margin, scale_price, RoundingMode},
     risk::margin_engine_active,
@@ -49,7 +49,7 @@ use crate::{
     utils::{
         registry::is_trading_authorized,
         series::{ensure_series_registered, SeriesAccess},
-        system::now_ns,
+        system::{canister_id, now_ns},
     },
 };
 
@@ -807,7 +807,8 @@ pub(crate) fn validate_no_arbitrage(
 }
 
 /// Retrieves the trade history for the caller. Returns events that move the
-/// user's economic position: executed trades, settlements, and liquidations.
+/// user's economic position: executed trades, settlements, liquidations and
+/// redemptions of complete sets.
 /// Order-placement events are excluded so the response is bounded to events
 /// that materially settle cashflow.
 ///
@@ -827,7 +828,10 @@ pub fn get_trade_history() -> Vec<Event> {
                 e.user == caller
                     && matches!(
                         e.event_type,
-                        EventType::Executed | EventType::Settled | EventType::Liquidated
+                        EventType::Executed
+                            | EventType::Settled
+                            | EventType::Liquidated
+                            | EventType::Redeemed
                     )
             })
             .cloned()
@@ -1221,6 +1225,10 @@ pub async fn redeem_complete_set(series_id: SeriesId, qty: i128) -> Result<bool,
 /// A `Social` series moves no cash, at settlement or here, so its sets are
 /// worth zero.
 ///
+/// The redemption is recorded as one [`EventType::Redeemed`] event whose
+/// `qty` is the cash realised (zero for a set minted at par) and whose
+/// `price` is the value of one set.
+///
 /// [`apply_settlement_accounting_logic`]: crate::api::settlement::api::apply_settlement_accounting_logic
 pub(crate) fn redeem_complete_set_logic(
     caller: User,
@@ -1336,6 +1344,26 @@ pub(crate) fn redeem_complete_set_logic(
         account.set_reserved_margin_usd(domain, reserved.saturating_sub(released_usd));
         account.set_cash_balance_usd(domain, new_cash_usd);
     });
+
+    // One event per redemption, carrying the cash it realised, so the
+    // history and the leaderboard see it as they see a settlement.
+    let event = Event {
+        event_id: NEXT_EVENT_ID.with(|id| {
+            let mut id = id.borrow_mut();
+            let current = *id;
+            *id += 1;
+            current
+        }),
+        clearing_id: canister_id(),
+        series_id: series_id.clone(),
+        user: caller,
+        qty: cash_delta_usd,
+        price: Price::new(unit_value_usd, USD_DECIMALS),
+        event_type: EventType::Redeemed,
+        timestamp: now_ns(),
+    };
+    index_settled_events(slice::from_ref(&event));
+    EVENTS.with(|events| events.borrow_mut().push(event));
 
     Ok(true)
 }

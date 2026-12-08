@@ -4,7 +4,7 @@ pub mod event;
 pub(crate) mod http;
 pub mod leaderboard;
 pub mod margin;
-pub(crate) mod payment;
+pub mod payment;
 pub mod plans;
 pub mod price_history;
 pub mod state;
