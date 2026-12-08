@@ -38,6 +38,7 @@ use crate::{
         user::User,
     },
     utils::{
+        amounts::{add, add_signed, signed, sub_signed},
         registry,
         system::{canister_id, now_ns, RESUME_STAGGER_STEP},
         vusd::get_internal_asset_id,
@@ -377,25 +378,31 @@ pub(crate) async fn settle_series_inner(params: SettleSeriesParams) -> SettleSer
                 plan.status = PlanStatus::Executing;
             }
 
-            let newly_applied = apply_settlement_accounting_logic(&mut plan);
+            // What the two funds hold once the plan's fees are credited, computed before the
+            // accounting runs so that nothing can fail between the last position and the credit.
+            let internal_asset_id = get_internal_asset_id();
+            let treasury_after = add(
+                TREASURY.with(|t| t.borrow().get(&internal_asset_id).copied().unwrap_or(0)),
+                plan.fee_usd,
+            )?;
+            let insurance_fund_after = add(
+                INSURANCE_FUND.with(|i| i.borrow().get(&internal_asset_id).copied().unwrap_or(0)),
+                plan.insurance_fee_usd,
+            )?;
+
+            // The plan is stored with its cursor whatever the outcome: the positions already
+            // applied are never applied again.
+            let applied = apply_settlement_accounting_logic(&mut plan);
             SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
 
-            if newly_applied {
-                let insurance_fee_total = plan.insurance_fee_usd;
-                let protocol_fee_total = plan.fee_usd;
-
-                let internal_asset_id = get_internal_asset_id();
-
+            if applied? {
                 TREASURY.with(|t| {
-                    let mut t = t.borrow_mut();
-                    let current = t.get(&internal_asset_id).copied().unwrap_or(0);
-                    t.insert(internal_asset_id.clone(), current + protocol_fee_total);
+                    t.borrow_mut()
+                        .insert(internal_asset_id.clone(), treasury_after);
                 });
-
                 INSURANCE_FUND.with(|i| {
-                    let mut i = i.borrow_mut();
-                    let current = i.get(&internal_asset_id).copied().unwrap_or(0);
-                    i.insert(internal_asset_id.clone(), current + insurance_fee_total);
+                    i.borrow_mut()
+                        .insert(internal_asset_id, insurance_fund_after);
                 });
             }
         }
@@ -459,29 +466,25 @@ pub(crate) fn prepare_settlement_impl(
                     continue;
                 }
 
-                let value = get_settlement_value(ser, pos, settlement).map_err(|e| {
-                    SettlementError::Common(CommonError::Internal(format!(
-                        "Payoff calculation failed: {e:?}"
-                    )))
-                })?;
+                let value = get_settlement_value(ser, pos, settlement)?;
 
                 // Fees are a share of what a position receives. A short option receives
                 // nothing (its value is what it pays), so it is charged none.
-                let received = value.max(0).cast_unsigned();
-                let i_fee = calculate_settlement_fee(received, insurance_fund_fee_ratio);
-                let p_fee = calculate_settlement_fee(received, protocol_fee_ratio);
+                let received = value.max(0).unsigned_abs();
+                let i_fee = calculate_settlement_fee(received, insurance_fund_fee_ratio)?;
+                let p_fee = calculate_settlement_fee(received, protocol_fee_ratio)?;
 
-                let cashflow: i128 = value
-                    - (pos.reserved_margin_usd.cast_signed())
-                    - (i_fee.cast_signed())
-                    - (p_fee.cast_signed());
+                let cashflow = sub_signed(
+                    sub_signed(value, signed(pos.reserved_margin_usd)?)?,
+                    signed(add(i_fee, p_fee)?)?,
+                )?;
 
-                total_insurance_fee += i_fee;
-                total_protocol_fee += p_fee;
+                total_insurance_fee = add(total_insurance_fee, i_fee)?;
+                total_protocol_fee = add(total_protocol_fee, p_fee)?;
 
                 // Only positive cashflows represent outflows from the system equity pool.
                 if cashflow > 0 {
-                    total_net_payoff += cashflow.cast_unsigned();
+                    total_net_payoff = add(total_net_payoff, cashflow.unsigned_abs())?;
                 }
 
                 results.push(SettlementPosition {
@@ -547,7 +550,8 @@ fn check_settlement_solvency(
     // Build a map of user -> total cashflow for quick lookup.
     let mut cashflow_by_user = HashMap::<User, i128>::new();
     for pos in positions {
-        *cashflow_by_user.entry(pos.user).or_default() += pos.cashflow_usd;
+        let cashflow = cashflow_by_user.entry(pos.user).or_default();
+        *cashflow = add_signed(*cashflow, pos.cashflow_usd)?;
     }
 
     // Compute expected post-settlement equity per account.
@@ -556,20 +560,15 @@ fn check_settlement_solvency(
         let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
         let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
 
-        accounts
-            .values()
-            .map(|acc| {
-                let current_equity = acc.calculate_raw_equity_i128(domain, &configs, &metrics);
-                let cashflow = cashflow_by_user.get(&acc.user).copied().unwrap_or(0);
-                let post_equity = current_equity + cashflow;
-                if post_equity < 0 {
-                    0_u128
-                } else {
-                    post_equity.cast_unsigned()
-                }
-            })
-            .sum::<u128>()
-    });
+        accounts.values().try_fold(0_u128, |total, acc| {
+            let current_equity = acc.calculate_raw_equity_i128(domain, &configs, &metrics)?;
+            let cashflow = cashflow_by_user.get(&acc.user).copied().unwrap_or(0);
+            // The cash balance the accounting will write must fit too.
+            add_signed(acc.get_cash_balance_usd(domain), cashflow)?;
+            let post_equity = add_signed(current_equity, cashflow)?;
+            add(total, post_equity.max(0).unsigned_abs())
+        })
+    })?;
 
     if total_net_payoff > total_post_settlement_equity {
         return Err(SettlementError::SolvencyViolation {
@@ -581,7 +580,16 @@ fn check_settlement_solvency(
     Ok(())
 }
 
-pub(crate) fn apply_settlement_accounting_logic(plan: &mut SettlementPlan) -> bool {
+/// Applies the plan's cashflows to the accounts from its cursor on, a batch at a time, and
+/// returns whether this call completed the plan.
+///
+/// # Errors
+/// [`SettlementError::MathOverflow`] when a cash balance would not fit. The cursor stops at that
+/// position, with every earlier one applied once: the caller stores the plan before it returns
+/// the error, and a later call resumes from there.
+pub(crate) fn apply_settlement_accounting_logic(
+    plan: &mut SettlementPlan,
+) -> Result<bool, SettlementError> {
     // Settlement events emitted in this invocation; pushed once after the
     // accounting loop so we don't hold both ACCOUNT_STATES and EVENTS
     // borrows simultaneously.
@@ -596,7 +604,7 @@ pub(crate) fn apply_settlement_accounting_logic(plan: &mut SettlementPlan) -> bo
         SettlementInput::Outcome(_) => Price::new(1, 0),
     };
 
-    ACCOUNT_STATES.with(|accounts| {
+    let outcome = ACCOUNT_STATES.with(|accounts| {
         let mut accounts = accounts.borrow_mut();
 
         while plan.accounting_cursor < plan.positions.len() {
@@ -606,8 +614,8 @@ pub(crate) fn apply_settlement_accounting_logic(plan: &mut SettlementPlan) -> bo
             if let Some(account) = accounts.get_mut(&pos.user) {
                 let domain = plan.balance_domain;
                 // 1. Update cash balance (PnL)
-                let current_cash = account.get_cash_balance_usd(domain);
-                account.set_cash_balance_usd(domain, current_cash + pos.cashflow_usd);
+                let new_cash = add_signed(account.get_cash_balance_usd(domain), pos.cashflow_usd)?;
+                account.set_cash_balance_usd(domain, new_cash);
 
                 // 2. Release margin
                 let current_reserved = account.get_reserved_margin_usd(domain);
@@ -646,6 +654,7 @@ pub(crate) fn apply_settlement_accounting_logic(plan: &mut SettlementPlan) -> bo
                 break;
             }
         }
+        Ok::<(), SettlementError>(())
     });
 
     if !emitted.is_empty() {
@@ -655,11 +664,13 @@ pub(crate) fn apply_settlement_accounting_logic(plan: &mut SettlementPlan) -> bo
         });
     }
 
+    outcome?;
+
     let newly_applied = plan.accounting_cursor == plan.positions.len() && !plan.accounting_applied;
     if newly_applied {
         plan.accounting_applied = true;
     }
-    newly_applied
+    Ok(newly_applied)
 }
 
 /// One-shot, idempotent backfill of `Settled` events for plans finalized

@@ -649,7 +649,7 @@ fn settle(series: &Series, fixing: &Price, insurance_bps: u16, protocol_bps: u16
         protocol_bps,
     )
     .expect("the settlement is prepared");
-    apply_settlement_accounting_logic(&mut plan);
+    apply_settlement_accounting_logic(&mut plan).unwrap();
     assert!(plan.accounting_applied);
     (plan.insurance_fee_usd, plan.fee_usd)
 }

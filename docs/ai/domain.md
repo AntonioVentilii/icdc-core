@@ -63,6 +63,8 @@ The mark of a series is its price for margin, profit and loss, and liquidation (
 Assert these in tests (see [`testing.md`](testing.md)) and never break them in code:
 
 - **Solvency:** `equity_usd >= reserved_margin_usd` for every account.
+- **Reserved margin adds up:** what an account reserves in a balance domain equals the sum of what its positions in that domain reserve plus what its resting orders there block. A complete set of a categorical series reserves one unit per set, split across its outcome positions so that they add up to it exactly (`split_exactly`; the first outcome takes what does not divide evenly).
+- **Amounts fit or the action is refused:** every amount and quantity is computed with checked arithmetic ([`patterns.md`](patterns.md#amounts)). An order, a trade, a mint or a redemption carries at most `MAX_ORDER_QTY` contracts (`TradeError::QuantityExceedsMaximum`); a figure that does not fit is refused with the `MathOverflow` of the path, and nothing changes.
 - **Conservation of value:** `total_vault_assets == sum(user_balances)`.
 - **Atomicity:** a failed operation leaves no partial state.
 

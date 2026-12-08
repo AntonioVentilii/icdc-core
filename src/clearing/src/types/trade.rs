@@ -87,6 +87,19 @@ pub struct ShortOptionNeedsMarginEngine {
     pub series_id: SeriesId,
 }
 
+/// Why the quantity of an order, a trade or a complete set was refused
+/// (`check_quantity` in `src/clearing/src/trade/rules.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QuantityOutOfRange {
+    /// Zero or negative.
+    NotPositive,
+    /// Above the largest quantity one request may carry.
+    AboveMaximum {
+        /// The largest quantity accepted, in contracts.
+        max: i128,
+    },
+}
+
 /// Why an order broke the series' trading rules (see
 /// [`TradingRules`](shared::types::TradingRules)).
 #[derive(Clone, Debug, PartialEq, Eq)]

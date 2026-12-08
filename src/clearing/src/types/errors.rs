@@ -15,3 +15,14 @@ pub enum CommonError {
     /// The input provided for the request is invalid.
     InvalidInput(String),
 }
+
+/// An amount or a quantity that does not fit the integer type that holds it. Every error enum of
+/// a money path converts from it, so a checked operation is followed by `?`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AmountOverflow;
+
+impl From<AmountOverflow> for CommonError {
+    fn from(_: AmountOverflow) -> Self {
+        Self::MathOverflow
+    }
+}

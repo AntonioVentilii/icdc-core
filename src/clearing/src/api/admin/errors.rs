@@ -4,7 +4,11 @@ use shared::types::{asset::errors::AssetError, AssetId};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
-    types::{errors::CommonError, payment::PendingReason, user::User},
+    types::{
+        errors::{AmountOverflow, CommonError},
+        payment::PendingReason,
+        user::User,
+    },
     utils::operation_guard::OperationInProgress,
 };
 
@@ -51,6 +55,12 @@ pub enum CancelFundWithdrawalError {
     TransferUnresolved(PendingReason),
     /// The plan's asset is no longer listed, so its ledger cannot be asked.
     AssetNotFound,
+}
+
+impl From<AmountOverflow> for CancelFundWithdrawalError {
+    fn from(overflow: AmountOverflow) -> Self {
+        Self::Common(overflow.into())
+    }
 }
 
 impl From<OperationInProgress> for CancelFundWithdrawalError {

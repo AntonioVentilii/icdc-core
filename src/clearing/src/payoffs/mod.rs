@@ -11,10 +11,12 @@ use shared::{
     types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SettlementInput},
 };
 pub(crate) use types::RoundingMode;
-use utils::checked_scale_price;
 pub(crate) use utils::scale_price;
 
-use crate::types::margin::Position;
+use crate::{
+    types::{errors::AmountOverflow, margin::Position},
+    utils::amounts::{add, notional, signed},
+};
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub enum PayoffError {
@@ -29,6 +31,12 @@ pub enum PayoffError {
     MissingOutcomeId,
     /// Internal math error (overflow/underflow).
     MathError(String),
+}
+
+impl From<AmountOverflow> for PayoffError {
+    fn from(_: AmountOverflow) -> Self {
+        Self::MathError("an amount does not fit".to_owned())
+    }
 }
 
 /// Calculates the absolute payoff of the underlying per unit of quantity.
@@ -74,24 +82,19 @@ pub fn get_unit_payoff(
                         asset_decimals,
                         source_precision,
                         RoundingMode::Floor,
-                    )
+                    )?
                     .min(unit))
                 }
 
                 PayoffType::Call => {
                     // Vanilla Call: max(S - K, 0)
-                    let strike_price_value = series
-                        .strike
-                        .as_ref()
-                        .map(|p| {
-                            scale_price(
-                                p.value(),
-                                source_precision,
-                                u32::from(p.decimals()),
-                                RoundingMode::Floor,
-                            )
-                        })
-                        .ok_or(PayoffError::MissingStrike)?;
+                    let strike = series.strike.as_ref().ok_or(PayoffError::MissingStrike)?;
+                    let strike_price_value = scale_price(
+                        strike.value(),
+                        source_precision,
+                        u32::from(strike.decimals()),
+                        RoundingMode::Floor,
+                    )?;
 
                     let raw_payoff = settlement_price.value().saturating_sub(strike_price_value);
 
@@ -100,23 +103,18 @@ pub fn get_unit_payoff(
                         asset_decimals,
                         source_precision,
                         RoundingMode::Floor,
-                    ))
+                    )?)
                 }
 
                 PayoffType::Put => {
                     // Vanilla Put: max(K - S, 0)
-                    let strike_price_value = series
-                        .strike
-                        .as_ref()
-                        .map(|p| {
-                            scale_price(
-                                p.value(),
-                                source_precision,
-                                u32::from(p.decimals()),
-                                RoundingMode::Floor,
-                            )
-                        })
-                        .ok_or(PayoffError::MissingStrike)?;
+                    let strike = series.strike.as_ref().ok_or(PayoffError::MissingStrike)?;
+                    let strike_price_value = scale_price(
+                        strike.value(),
+                        source_precision,
+                        u32::from(strike.decimals()),
+                        RoundingMode::Floor,
+                    )?;
 
                     let raw_payoff = strike_price_value.saturating_sub(settlement_price.value());
 
@@ -125,7 +123,7 @@ pub fn get_unit_payoff(
                         asset_decimals,
                         source_precision,
                         RoundingMode::Floor,
-                    ))
+                    )?)
                 }
 
                 #[expect(
@@ -168,13 +166,13 @@ pub fn get_unit_payoff(
                 asset_decimals,
                 u32::from(settlement_price.decimals()),
                 RoundingMode::Floor,
-            );
+            )?;
             let cap_scaled = scale_price(
                 cap.value(),
                 asset_decimals,
                 u32::from(cap.decimals()),
                 RoundingMode::Floor,
-            );
+            )?;
 
             Ok(settle_scaled.min(cap_scaled))
         }
@@ -208,7 +206,6 @@ pub fn get_settlement_value(
     }
 
     let qty = position.net_qty;
-    let abs_qty = qty.unsigned_abs();
     let asset_decimals = u32::from(USD_DECIMALS);
     let max_payoff = 10_u128.pow(asset_decimals);
 
@@ -220,11 +217,11 @@ pub fn get_settlement_value(
             // Long + Short = 1.0 unit.
             // This zero-sum relationship is the bedrock of system solvency.
             if qty >= 0 {
-                abs_qty * unit_payoff
+                notional(qty, unit_payoff)?
             } else {
                 // Short on losing outcome: receives their 1 unit collateral back (1 - 0 = 1).
                 // Short on winning outcome: pays out their 1 unit (1 - 1 = 0).
-                abs_qty * max_payoff.saturating_sub(unit_payoff)
+                notional(qty, max_payoff.saturating_sub(unit_payoff))?
             }
         }
         PayoffType::Linear => {
@@ -244,24 +241,21 @@ pub fn get_settlement_value(
                 asset_decimals,
                 u32::from(cap.decimals()),
                 RoundingMode::Floor,
-            );
+            )?;
 
             if qty >= 0 {
-                abs_qty * unit_payoff
+                notional(qty, unit_payoff)?
             } else {
-                abs_qty * cap_scaled.saturating_sub(unit_payoff)
+                notional(qty, cap_scaled.saturating_sub(unit_payoff))?
             }
         }
         PayoffType::Call | PayoffType::Put => {
-            let amount = abs_qty
-                .checked_mul(unit_payoff)
-                .and_then(|amount| i128::try_from(amount).ok())
-                .ok_or_else(|| PayoffError::MathError("option settlement value".to_owned()))?;
+            let amount = signed(notional(qty, unit_payoff)?)?;
             return Ok(if qty >= 0 { amount } else { -amount });
         }
     };
 
-    i128::try_from(payout).map_err(|_| PayoffError::MathError("settlement value".to_owned()))
+    Ok(signed(payout)?)
 }
 
 /// The premium of a trade of `qty` contracts at `price`, in USD base units: what the buyer of a
@@ -277,15 +271,13 @@ pub fn get_trade_premium(series: &Series, price: &Price, qty: i128) -> Result<u1
         return Ok(0);
     }
 
-    checked_scale_price(
+    let price_usd = scale_price(
         price.value(),
         u32::from(USD_DECIMALS),
         u32::from(price.decimals()),
         RoundingMode::Ceil,
-    )
-    .and_then(|price_usd| qty.unsigned_abs().checked_mul(price_usd))
-    .filter(|premium| i128::try_from(*premium).is_ok())
-    .ok_or_else(|| PayoffError::MathError("option premium".to_owned()))
+    )?;
+    Ok(notional(qty, price_usd)?)
 }
 
 /// What a resting order of `qty` contracts at `price` blocks until it fills or is cancelled
@@ -301,9 +293,7 @@ pub fn get_order_reserve(
     if qty <= 0 {
         return Ok(margin);
     }
-    margin
-        .checked_add(get_trade_premium(series, price, qty)?)
-        .ok_or_else(|| PayoffError::MathError("order reserve".to_owned()))
+    Ok(add(margin, get_trade_premium(series, price, qty)?)?)
 }
 
 /// Calculates the required collateral (margin) to hold a position.
@@ -326,7 +316,6 @@ pub fn get_required_margin(
         return Ok(0);
     }
 
-    let abs_qty = qty.unsigned_abs();
     let asset_decimals = u32::from(USD_DECIMALS);
 
     match series.payoff_type {
@@ -341,12 +330,12 @@ pub fn get_required_margin(
                 asset_decimals,
                 source_precision,
                 RoundingMode::Ceil,
-            );
+            )?;
             let max_payoff = 10_u128.pow(asset_decimals);
 
             match qty.cmp(&0) {
-                Ordering::Greater => Ok(abs_qty * scaled_price),
-                Ordering::Less => Ok(abs_qty * (max_payoff.saturating_sub(scaled_price))),
+                Ordering::Greater => Ok(notional(qty, scaled_price)?),
+                Ordering::Less => Ok(notional(qty, max_payoff.saturating_sub(scaled_price))?),
                 Ordering::Equal => Ok(0),
             }
         }
@@ -366,11 +355,11 @@ pub fn get_required_margin(
                 asset_decimals,
                 source_precision,
                 RoundingMode::Ceil,
-            );
+            )?;
 
             match qty.cmp(&0) {
-                Ordering::Greater => Ok(abs_qty * scaled_price),
-                Ordering::Less => Ok(abs_qty * unit_payoff.saturating_sub(scaled_price)),
+                Ordering::Greater => Ok(notional(qty, scaled_price)?),
+                Ordering::Less => Ok(notional(qty, unit_payoff.saturating_sub(scaled_price))?),
                 Ordering::Equal => Ok(0),
             }
         }
@@ -391,10 +380,10 @@ pub fn get_required_margin(
                 asset_decimals,
                 source_precision,
                 RoundingMode::Ceil,
-            );
+            )?;
 
             match qty.cmp(&0) {
-                Ordering::Greater => Ok(abs_qty * entry_scaled),
+                Ordering::Greater => Ok(notional(qty, entry_scaled)?),
                 Ordering::Less => {
                     let cap = series
                         .settlement_cap
@@ -405,8 +394,8 @@ pub fn get_required_margin(
                         asset_decimals,
                         u32::from(cap.decimals()),
                         RoundingMode::Floor,
-                    );
-                    Ok(abs_qty * cap_scaled.saturating_sub(entry_scaled))
+                    )?;
+                    Ok(notional(qty, cap_scaled.saturating_sub(entry_scaled))?)
                 }
                 Ordering::Equal => Ok(0),
             }

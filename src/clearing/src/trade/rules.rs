@@ -11,10 +11,39 @@ use shared::types::{
 use crate::{
     memory::{POSITIONS, RISK_STATE},
     types::{
-        trade::{DeleveragingOnly, ShortOptionNeedsMarginEngine, Side, TradingRuleViolation},
+        trade::{
+            DeleveragingOnly, QuantityOutOfRange, ShortOptionNeedsMarginEngine, Side,
+            TradingRuleViolation,
+        },
         user::User,
     },
 };
+
+/// The largest quantity, in contracts, that one order, one trade or one mint or redemption of
+/// complete sets may carry.
+///
+/// Amounts are signed 128-bit integers of USD base units, a range of a little over `10^38`. This
+/// bound gives the quantity 18 of those digits and leaves 20 for the price of one contract in
+/// base units (up to `10^16` USD at `USD_DECIMALS`), so the notional of any admitted request at
+/// such a price fits. A price above that, or a sum that outgrows the range, is refused by the
+/// checked arithmetic of the path that computes it (`utils/amounts.rs`). A position may grow past
+/// this bound through several trades: it limits a request, not a holding.
+pub(crate) const MAX_ORDER_QTY: i128 = 10_i128.pow(18);
+
+/// Checks the quantity of an order, a trade or a mint or redemption of complete sets: positive
+/// and at most [`MAX_ORDER_QTY`]. Every path that takes a quantity from a caller starts here.
+///
+/// # Errors
+/// The [`QuantityOutOfRange`] that says which bound it broke.
+pub(crate) fn check_quantity(qty: i128) -> Result<(), QuantityOutOfRange> {
+    if qty <= 0 {
+        return Err(QuantityOutOfRange::NotPositive);
+    }
+    if qty > MAX_ORDER_QTY {
+        return Err(QuantityOutOfRange::AboveMaximum { max: MAX_ORDER_QTY });
+    }
+    Ok(())
+}
 
 /// Rejects changes of position that increase exposure on a series in deleveraging-only mode.
 /// Each change is a position `(before, after)`; one that does not grow in absolute size is always

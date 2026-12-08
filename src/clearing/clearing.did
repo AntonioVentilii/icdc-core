@@ -1001,6 +1001,9 @@ type MigrateDomainParams = record {
 type MigrateDomainResult = variant { Ok; Err : MigrationError };
 type MigrationError = variant {
 	NoStateTOMigrate;
+	// The source domain no longer holds what the plan recorded for the move (an asset balance
+	// or the reserved margin is below the planned amount). Nothing is moved.
+	SourceStateChanged;
 	SameDomain;
 	InFlightPlansExist;
 	Common : CommonError
@@ -1971,6 +1974,13 @@ type SubmitMatchedTradeResult = variant {
 type TradeError = variant {
 	// A user tried to trade with themselves.
 	SelfTradingNotAllowed;
+	// The quantity of an order, a trade or a complete set is above the largest the clearing
+	// accepts in one request (`MAX_ORDER_QTY` in `src/clearing/src/trade/rules.rs`). Split it
+	// into several requests.
+	QuantityExceedsMaximum : record {
+		// The largest quantity accepted, in contracts.
+		max : int
+	};
 	// The specified order was not found.
 	OrderNotFound : text;
 	// The trade or order would open or grow a short `Call` or `Put` position. A seller of
@@ -2498,7 +2508,7 @@ service : (Config) -> {
 	//
 	// Answers in the order the principals were supplied, once per distinct
 	// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
-	// reads `0`.
+	// reads `0`, and one whose equity does not fit `u128` is left out.
 	aggregate_total_equity : (AggregateTotalEquityParams) -> (
 		vec PrincipalEquity
 	) query;

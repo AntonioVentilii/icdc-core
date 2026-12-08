@@ -8,6 +8,7 @@
 mod account;
 mod admin;
 mod atomicity;
+mod checked_amounts;
 mod collateral;
 mod engine;
 mod fork;

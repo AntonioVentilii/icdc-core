@@ -1,5 +1,6 @@
 pub mod binary;
 pub mod categorical;
+pub mod checked_amounts;
 pub mod margin_checks;
 pub mod options;
 pub mod partial_fill;

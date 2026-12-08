@@ -50,15 +50,15 @@ pub fn get_account_state_query() -> GetAccountStateResult {
                 .cloned()
                 .ok_or(AccountStateError::NoAccountStateFound)
         })
-        .map(|state| {
+        .and_then(|state| {
             COLLATERAL_ASSETS.with(|configs| {
                 ASSET_METRICS.with(|metrics| {
-                    AccountService::build_account_state_response(
+                    Ok(AccountService::build_account_state_response(
                         state,
                         BalanceDomain::Settlement,
                         &configs.borrow(),
                         &metrics.borrow(),
-                    )
+                    )?)
                 })
             })
         })
@@ -129,22 +129,20 @@ pub async fn get_account_state(params: GetAccountStateParams) -> GetAccountState
     })
     .await;
 
-    match result {
-        Ok((state, domain)) => {
-            let response = COLLATERAL_ASSETS.with(|configs| {
+    result
+        .and_then(|(state, domain)| {
+            COLLATERAL_ASSETS.with(|configs| {
                 ASSET_METRICS.with(|metrics| {
-                    AccountService::build_account_state_response(
+                    Ok(AccountService::build_account_state_response(
                         state,
                         domain,
                         &configs.borrow(),
                         &metrics.borrow(),
-                    )
+                    )?)
                 })
-            });
-            Ok(response).into()
-        }
-        Err(e) => Err(e).into(),
-    }
+            })
+        })
+        .into()
 }
 
 /// Retrieves a specific position for the caller.
@@ -275,7 +273,7 @@ fn aggregate_lean_impl(positions: &PositionsMap, params: AggregateLeanParams) ->
 ///
 /// Answers in the order the principals were supplied, once per distinct
 /// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
-/// reads `0`.
+/// reads `0`, and one whose equity does not fit `u128` is left out.
 #[query(guard = "caller_is_equity_reader")]
 #[must_use]
 pub fn aggregate_total_equity(params: AggregateTotalEquityParams) -> Vec<PrincipalEquity> {
@@ -315,13 +313,16 @@ fn aggregate_total_equity_impl(
         if !seen.insert(principal) {
             continue;
         }
-        let total_equity_usd = accounts.get(&User(principal)).map_or(0, |account| {
+        let equity = accounts.get(&User(principal)).map_or(Ok(0), |account| {
             account.calculate_equity_usd(balance_domain, configs, metrics)
         });
-        equities.push(PrincipalEquity {
-            principal,
-            total_equity_usd,
-        });
+        // An equity that does not fit is left out: no figure stands in for it.
+        if let Ok(total_equity_usd) = equity {
+            equities.push(PrincipalEquity {
+                principal,
+                total_equity_usd,
+            });
+        }
     }
     equities
 }
