@@ -9,7 +9,12 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
-use crate::risk::{fixed::Fixed, index::IndexParams, marks::MarkParams};
+use crate::risk::{
+    fixed::Fixed,
+    index::IndexParams,
+    marks::MarkParams,
+    stress::{StressScenario, StressedPeriod},
+};
 
 /// Maximum number of actions proposed by risk administrators waiting at the same time.
 pub const MAX_PENDING_ACTIONS: usize = 256;
@@ -67,6 +72,17 @@ pub enum TimelockedAction {
         from: MarkParams,
         to: MarkParams,
     },
+    /// Take a stress scenario out of the list of an underlying. The scenario is recorded whole,
+    /// so the pending action shows what leaves.
+    RemoveStressScenario {
+        underlying: String,
+        scenario: StressScenario,
+    },
+    /// Take a stressed period out of the list of an underlying.
+    RemoveStressedPeriod {
+        underlying: String,
+        period: StressedPeriod,
+    },
 }
 
 /// What a pending action applies to. At most one action per key waits at a time: a new proposal
@@ -83,6 +99,8 @@ pub enum ActionKey {
     XrcIndexInterval,
     MoneyMarketRate(String),
     MarkParams(String),
+    StressScenario(u64),
+    StressedPeriod(u64),
 }
 
 impl TimelockedAction {
@@ -108,6 +126,8 @@ impl TimelockedAction {
                 ActionKey::MoneyMarketRate(currency.clone())
             }
             Self::ChangeMarkParams { underlying, .. } => ActionKey::MarkParams(underlying.clone()),
+            Self::RemoveStressScenario { scenario, .. } => ActionKey::StressScenario(scenario.id),
+            Self::RemoveStressedPeriod { period, .. } => ActionKey::StressedPeriod(period.id),
         }
     }
 
@@ -134,7 +154,11 @@ mod tests {
     use candid::Principal;
 
     use super::{ActionKey, TimelockedAction};
-    use crate::risk::{fixed::Fixed, marks::MarkParams};
+    use crate::risk::{
+        fixed::Fixed,
+        marks::MarkParams,
+        stress::{StressScenario, StressedPeriod},
+    };
 
     #[test]
     fn keys_separate_parameters_and_underlyings() {
@@ -177,6 +201,29 @@ mod tests {
         };
         assert_eq!(mark_params.key(), ActionKey::MarkParams("BTC".to_owned()));
         assert_ne!(mark_params.key(), lower("BTC").key());
+        let scenario = |id: u64| TimelockedAction::RemoveStressScenario {
+            underlying: "BTC".to_owned(),
+            scenario: StressScenario {
+                id,
+                label: "BTC, 12 March 2020".to_owned(),
+                date: 18_333,
+                price_move: Fixed::from_raw(400_000_000_000),
+                volatility_shock: Fixed::ZERO,
+            },
+        };
+        let period = TimelockedAction::RemoveStressedPeriod {
+            underlying: "BTC".to_owned(),
+            period: StressedPeriod {
+                id: 1,
+                label: "March 2020".to_owned(),
+                from_date: 18_322,
+                to_date: 18_352,
+            },
+        };
+        assert_eq!(scenario(1).key(), ActionKey::StressScenario(1));
+        assert_ne!(scenario(1).key(), scenario(2).key());
+        assert_eq!(period.key(), ActionKey::StressedPeriod(1));
+        assert_ne!(period.key(), scenario(1).key());
         let admin = TimelockedAction::AddRiskAdmin {
             principal: Principal::from_slice(&[1]),
         };

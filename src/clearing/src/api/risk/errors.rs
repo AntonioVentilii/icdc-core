@@ -1,6 +1,6 @@
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-use shared::types::DecimalValue;
+use shared::types::{DecimalValue, SeriesId};
 
 /// Errors of the risk endpoints.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -47,6 +47,25 @@ pub enum RiskError {
     /// The caller's role does not allow this change (for example, a controller may raise a
     /// multiplier but only a risk administrator may propose lowering it).
     Unauthorized(String),
+    /// No stress scenario or stressed period with this id for the underlying.
+    StressEntryNotFound(u64),
+}
+
+/// Why a portfolio, or its positions on one underlying, has no stressed loss
+/// (`docs/risk/margin-model.md`, section 8.2). It answers with one of these, never with a figure.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum StressError {
+    /// The clearing does not know the series of a position.
+    UnknownSeries(SeriesId),
+    /// The underlying has no stress scenario: its list has to be loaded first.
+    NoScenarios(String),
+    /// A series with an open position has no mark to revalue it from.
+    NoMark {
+        series_id: SeriesId,
+        reason: MarkError,
+    },
+    /// A fixed-point computation failed.
+    ArithmeticError(String),
 }
 
 /// Why a series has no mark (`docs/risk/margin-model.md`, section 5.2). A series without a mark

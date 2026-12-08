@@ -39,7 +39,7 @@ payoffs/        payoff, settlement value and required margin per PayoffType; fee
 risk/           margin-model risk engine: fixed point, price history, volatility, calendar,
                 parameters with bounds, roles and the timelock, price indices fed by the
                 Exchange Rate Canister, the normal distribution and Black-76 option pricing,
-                marks
+                marks, the stress library
                 (docs/risk/margin-model.md)
 assets/         AssetHandler and the ICRC / EVM handlers that talk to ledgers
 types/          clearing-only domain types: margin, plans, events, leaderboard, user, state

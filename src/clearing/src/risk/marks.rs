@@ -755,7 +755,7 @@ impl<'a> Marker<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use candid::{decode_one, encode_one, CandidType, Principal};
@@ -786,15 +786,15 @@ mod tests {
 
     const HOUR: u64 = 3_600 * 1_000_000_000;
     /// Monday 2026-11-09 at noon.
-    const NOW: u64 = 20_766 * NS_PER_DAY + 12 * HOUR;
+    pub(crate) const NOW: u64 = 20_766 * NS_PER_DAY + 12 * HOUR;
     const AFTER: u64 = NOW + DEFAULT_TIMELOCK_DURATION_NS;
     const SPOT: i64 = 100_000;
 
-    fn admin() -> Principal {
+    pub(crate) fn admin() -> Principal {
         Principal::from_slice(&[1])
     }
 
-    fn not_controller(_: &Principal) -> bool {
+    pub(crate) fn not_controller(_: &Principal) -> bool {
         false
     }
 
@@ -802,7 +802,7 @@ mod tests {
         Fixed::from_raw(raw)
     }
 
-    fn percent(n: i128) -> Fixed {
+    pub(crate) fn percent(n: i128) -> Fixed {
         Fixed::from_raw(n * SCALE / 100)
     }
 
@@ -840,7 +840,7 @@ mod tests {
     }
 
     /// BTC at 100,000 now, USD at 4% and BTC at 0%: a one-year forward is 104,000.
-    fn state() -> RiskState {
+    pub(crate) fn state() -> RiskState {
         let mut state = configured();
         let value = IndexValue {
             price: Fixed::from_int(SPOT),
@@ -861,7 +861,7 @@ mod tests {
 
     /// 300 days of alternating +1% and -1% moves ending yesterday: a daily volatility of about
     /// 1%, and enough returns for the floor.
-    fn with_history(mut state: RiskState) -> RiskState {
+    pub(crate) fn with_history(mut state: RiskState) -> RiskState {
         let mut price = Fixed::from_int(100);
         let points: Vec<PricePoint> = (0..300_u32)
             .map(|i| {
@@ -879,7 +879,12 @@ mod tests {
         state
     }
 
-    fn series(id: &str, payoff_type: PayoffType, strike: Option<u128>, expiry_ns: u64) -> Series {
+    pub(crate) fn series(
+        id: &str,
+        payoff_type: PayoffType,
+        strike: Option<u128>,
+        expiry_ns: u64,
+    ) -> Series {
         Series {
             resolution: Resolution::new("Resolved per oracle at expiry"),
             series_id: SeriesId::from(id.to_owned()),
