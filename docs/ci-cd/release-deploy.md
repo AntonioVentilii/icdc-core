@@ -59,14 +59,19 @@ Pre-1.0 bumping (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
   - every `.did` compatible with the interface installed on the network (read from the
     canister's `candid:service` metadata, compared with `didc check`): deploy without
     `--yes`, so any prompt still stops the run;
-  - a break, and a commit that changes that `.did` after the one the canister runs is
-    marked breaking (`!` before the colon, or a `BREAKING CHANGE:` footer): deploy with
-    `--yes`. The commit the canister runs is the newest whose `.did` is equivalent to
-    the installed interface (dfx strips comments and init arguments from it). A pull
-    request that breaks an interface cannot merge undeclared
-    ([`check.did.compat.sh`](../ai/pr-and-ci.md)), so this confirms only reviewed breaks;
-  - a break nobody declared, or an installed interface no recent commit matches: the
-    run fails before deploying. Check who calls the canister, then use the force tick.
+  - a break where, from the commit the canister runs to the one being deployed, every
+    change to that `.did` that is not a subtype of the one before it is marked breaking
+    by its own commit (`!` before the colon, or a `BREAKING CHANGE:` footer): deploy with
+    `--yes`. The commit the canister runs is the newest whose `.did` is equivalent to the
+    installed interface (dfx strips comments and init arguments from it). A pull request
+    that breaks an interface cannot merge undeclared
+    ([`check.did.compat.sh`](../ai/pr-and-ci.md)), so this confirms only reviewed breaks,
+    and a marker on another commit never covers one;
+  - a break nobody declared, an installed interface no recent commit matches, or a
+    `.did` that does not parse: the run fails before deploying. Check who calls the
+    canister, then use the force tick. Interfaces broken before the pull request check
+    existed (2026-12-06) carry no marker, so a network still running older code needs
+    one forced deploy.
 - **A failed automatic deploy opens an issue**, `Deploy to <environment> is failing`, or
   comments on the one already open, with the run link (job `report-failure`). The
   network keeps the code of its last successful deploy until a deploy succeeds; close
