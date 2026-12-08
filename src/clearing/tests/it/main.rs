@@ -24,6 +24,7 @@ mod risk;
 mod settlement;
 mod settlement_exhaustive;
 mod setup;
+mod stress;
 mod trade;
 mod trading_rules;
 mod utils;

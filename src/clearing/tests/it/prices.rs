@@ -447,7 +447,7 @@ fn the_index_survives_an_upgrade() {
 }
 
 /// A trade between `long` (buyer) and `short` (seller) at $5.00.
-fn trade(
+pub(crate) fn trade(
     env: &TestSetup,
     id: &str,
     series: &SeriesId,
@@ -505,7 +505,7 @@ fn deleveraging_only(result: &SubmitMatchedTradeResult) -> bool {
     )
 }
 
-fn accepted(result: &SubmitMatchedTradeResult) -> bool {
+pub(crate) fn accepted(result: &SubmitMatchedTradeResult) -> bool {
     matches!(result, SubmitMatchedTradeResult::Ok(_))
 }
 

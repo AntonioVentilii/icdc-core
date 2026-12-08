@@ -122,6 +122,17 @@ pub const DEFAULT_IMPACT_NOTIONAL: Fixed = Fixed::from_int(10_000);
 pub const BASIS_TIME_CONSTANT_MIN_NS: u64 = 5 * MINUTE_NS;
 pub const BASIS_TIME_CONSTANT_MAX_NS: u64 = 24 * HOUR_NS;
 pub const DEFAULT_BASIS_TIME_CONSTANT_NS: u64 = HOUR_NS;
+/// The price move of a stress scenario, as a fraction of the price: 1% to 95%. Applied in both
+/// directions, so it stays below 100%, where the down move would leave no price.
+pub const STRESS_PRICE_MOVE_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(10_000_000_000),
+    max: Fixed::from_raw(950_000_000_000),
+};
+/// The relative rise of volatility a stress scenario carries: none to 300%.
+pub const STRESS_VOLATILITY_SHOCK_BOUNDS: Bounds = Bounds {
+    min: Fixed::ZERO,
+    max: Fixed::from_int(3),
+};
 
 /// Parameters of one underlying.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
