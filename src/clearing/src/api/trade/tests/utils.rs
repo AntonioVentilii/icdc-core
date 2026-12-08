@@ -29,7 +29,7 @@ pub(crate) fn settle_series_checked(series: &Series, input: &SettlementInput) {
     let mut plan = prepare_settlement_impl(series, &series.series_id, input, 0, 0)
         .expect("Settlement preparation failed");
 
-    apply_settlement_accounting_logic(&mut plan);
+    apply_settlement_accounting_logic(&mut plan).unwrap();
 }
 
 pub(crate) fn verify_cash_balance(user: User, expected_usd: u128) {

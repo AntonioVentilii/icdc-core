@@ -50,8 +50,25 @@ Build to the final design, with no stopgap. When an action depends on something 
 
 - Errors are typed enums with a doc comment per variant. Cross-cutting cases are `CommonError` (`src/clearing/src/types/errors.rs:6`); a domain error wraps it as a variant (`TradeError::Common`, `src/clearing/src/api/trade/errors.rs:14`) rather than repeating `Unauthorized` or `MathOverflow`.
 - Variants carry the data the caller needs (`TradeError::SeriesNotStarted { series_id, start_ns }`), never a formatted string when a field would do. `Internal(String)` is for transport and decode failures only.
-- No `unwrap()`, `expect()`, `panic!` or `unreachable!` outside tests: return the error. Arithmetic on amounts uses checked operations and maps overflow to `CommonError::MathOverflow`.
+- No `unwrap()`, `expect()`, `panic!` or `unreachable!` outside tests: return the error.
+- Arithmetic on amounts and quantities is checked: see [Amounts](#amounts).
 - Prefer an enum to a boolean flag that switches behaviour: `SeriesAccess::{OpenExposure, ReduceExposure}` (`src/clearing/src/utils/series.rs:20`) makes every call site state its intent.
+
+## Amounts
+
+Every amount (USD base units, asset base units) and every quantity (contracts) is computed with checked arithmetic, and a value that does not fit is refused with a typed error. Nothing wraps, nothing saturates upwards and no figure stands in for one that does not fit.
+
+- **Use the helpers in `src/clearing/src/utils/amounts.rs`** (`add`, `mul`, `sum`, `add_signed`, `sub_signed`, `signed`, `pow10`, `notional`, `apply_reserved_delta`, `split_exactly`, `collateral_value`), never `+`, `-`, `*`, `pow`, `as` or `cast_signed` on a figure that comes from state or from a caller. They return `AmountOverflow` (`src/clearing/src/types/errors.rs`), and every error enum of a money path converts from it (`TradeError` and `MigrationError` to `Common(CommonError::MathOverflow)`, `SettlementError`, the collateral errors and `AccountStateError` to their own `MathOverflow`), so a call site is `add(a, b)?`. A new error enum on a money path gets the same `From`.
+- **A payoff error converts once.** `PayoffError` converts into `TradeError` and `SettlementError` (`From` in their `errors.rs`): a figure that does not fit becomes the `MathOverflow` of that enum, anything else an `Internal`. Call sites write `get_required_margin(...)?`, never a `map_err` of their own.
+- **One scaling function.** `scale_price` (`src/clearing/src/payoffs/utils.rs`) is the only way to move a price between precisions, and it is checked.
+- **One valuation of collateral.** `collateral_value` values a balance of an asset at its price, before and after its haircut. Equity (`AccountState::calculate_raw_equity_i128`), the account view (`AccountService`) and the value of a withdrawal all read it.
+- **Compute everything, then write.** A checked operation can fail, so it belongs to the validation phase: compute every figure the mutation writes (new balances, new reservations, new positions) into locals, then write them. `leg_outcome` in `src/clearing/src/trade/service.rs` returns what a trade leaves each party with before `apply_trade` writes anything; `mint_complete_set_logic` does the same, and so do both ends of a position transfer (`accounts_after`, then `write_leg_changes`, in `src/clearing/src/trade/novation.rs`).
+- **A mutation that runs over several messages stops where a figure does not fit.** `apply_settlement_accounting_logic` returns the error with its cursor on that position; the caller stores the plan before it propagates the error, so nothing already applied is applied twice.
+- **A quantity from a caller starts at `check_quantity`** (`src/clearing/src/trade/rules.rs`): positive and at most `MAX_ORDER_QTY`, on every order, trade, mint and redemption, and on the size of every leg of a position transfer (`validate_legs`).
+- **A release of reserved margin stops at zero** (`apply_reserved_delta`, `cancel_resting_orders`): only a reservation that grows can fail to fit.
+- **A split adds up.** An amount shared between several owners is split with `split_exactly`, never by a bare division that leaves the remainder with nobody.
+- **The release profile has `overflow-checks = true`** (`Cargo.toml`). Arithmetic the helpers do not cover (counters, indexes, reporting aggregates) panics instead of wrapping, and on the Internet Computer a panic traps the message and rolls back its state. That is the backstop, not the interface: a money path returns its typed error first.
+- **Reporting aggregates are not amounts.** The traded-volume and leaderboard totals (`SeriesVolumeAggregate::record`, `PnlAggregate::record`) are derived indexes rebuilt from the event log; they saturate so that a statistic can never stop a trade or a settlement.
 
 ## State
 

@@ -50,6 +50,14 @@ States on the source: `Prepared`, then `Committed` or `Aborted(reason)`. On the 
 - **Each end checks in the message that changes its state.** The series is read before the calls to the registry; that it has no settlement on this clearing is checked again, with no call in between, when the source prepares and when the destination accepts (`ensure_offer_admissible`).
 - **Idempotent at both ends.** Starting a transfer twice with the same parameters returns where it stands; the same id with different parameters is refused. Committing or aborting twice changes nothing. An offer is answered once.
 
+### Amounts
+
+Every quantity and amount of a transfer follows the checked-amounts pattern ([`docs/ai/patterns.md`](../ai/patterns.md#amounts), [`checked-amounts-implementation.md`](checked-amounts-implementation.md)):
+
+- The size of a leg is a quantity from a caller and starts at `check_quantity`: larger than `MAX_ORDER_QTY` is refused with `QuantityExceedsMaximum`. The net of the legs, each position after its leg, the cash a leg realises and the change of each reservation are computed with the helpers of `utils/amounts.rs`; a release of reserved margin stops at zero (`apply_reserved_delta`).
+- Each end computes everything, then writes: `accounts_after` returns the cash balance and the reservation every leg leaves its account with, and `write_leg_changes` writes them. A figure that does not fit refuses the transfer with `TransferRejection::MathOverflow`: on the source before anything is held (what the commit would write is computed when the transfer is prepared), on the destination as its kept answer.
+- The commit computes its balances again on the accounts as they are by then. If one does not fit, nothing is written, the transfer stays prepared with the reason recorded, and the commit runs again when the source next reads the destination's answer.
+
 ## 4. Decisions
 
 **Decision 1 (to confirm): the clearings call each other; no signed proof.** The source calls the destination, and the Internet Computer gives the destination the principal of the calling canister, which it checks against the registry's list of clearings. Against a threshold signature over a proof carried by the controller: a signature costs cycles on every transfer and needs key derivation and a verification path that nothing else here uses; a carried proof can be withheld or presented late, so the source cannot know the outcome without a second channel anyway; and the direct call already brings back the answer the source needs to commit or abort. A listed clearing is trusted as the controller was by the flow this replaces: the destination checks margin, the shape of the legs and the series, but takes the source's word that the legs left its book. Runner-up: a threshold-signed `PositionProof`, the right tool only if the two clearings could not call each other.

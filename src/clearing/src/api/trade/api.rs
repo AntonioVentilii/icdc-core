@@ -1,12 +1,14 @@
 use core::{cell::RefCell, slice};
 use std::collections::{BTreeMap, HashMap};
 
-use candid::Principal;
+use candid::{Nat, Principal};
 use ic_cdk::api::msg_caller;
 use ic_cdk_macros::{query, update};
 use shared::{
     constants::USD_DECIMALS,
-    types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SeriesId, TradingAccess},
+    types::{
+        BalanceDomain, Outcome, OutcomeId, PayoffType, Price, Series, SeriesId, TradingAccess,
+    },
 };
 
 use super::{
@@ -34,19 +36,20 @@ use crate::{
     trade::{
         novation::ensure_position_free,
         orders::cancel_resting_orders,
-        rules::{check_deleveraging_only, check_short_option, check_trading_rules},
+        rules::{check_deleveraging_only, check_quantity, check_short_option, check_trading_rules},
         service::{execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
     },
     types::{
-        errors::CommonError,
+        errors::{AmountOverflow, CommonError},
         event::{Event, EventType, SeriesTradePoint},
-        margin::{AccountState, Position, PositionsMap},
+        margin::{AccountState, Position, PositionKey, PositionsMap},
         price_history::PriceHistoryInterval,
         trade::{LimitOrder, OrderId, Side, TradeId},
         user::User,
     },
     utils::{
+        amounts::{add, add_signed, mul, notional, pow10, signed, split_exactly, sub_signed, sum},
         registry::is_trading_authorized,
         series::{ensure_series_registered, SeriesAccess},
         system::{canister_id, now_ns},
@@ -61,11 +64,7 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
     let result: Result<bool, TradeError> = (async {
         let caller: User = msg_caller().into();
 
-        if params.qty <= 0 {
-            return Err(TradeError::Common(CommonError::InvalidInput(
-                "Quantity must be positive".to_owned(),
-            )));
-        }
+        check_quantity(params.qty)?;
 
         if params.price.value() == 0 {
             return Err(TradeError::Common(CommonError::InvalidInput(
@@ -107,9 +106,9 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
                 .map_or(0, |p| p.net_qty)
         });
         let position_after = if params.side == Side::Buy {
-            position_before.saturating_add(params.qty)
+            add_signed(position_before, params.qty)?
         } else {
-            position_before.saturating_sub(params.qty)
+            sub_signed(position_before, params.qty)?
         };
         check_short_option(
             &series,
@@ -133,12 +132,7 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
         // What the order blocks, in USD: the margin of the position it would open and, for
         // the buyer of an option, the premium. A Sell passes -qty, for the Short margin.
         let margin_qty = if side == Side::Sell { -qty } else { qty };
-        let required_margin_usd = get_order_reserve(&series, &price, margin_qty, &outcome_id)
-            .map_err(|e| {
-                TradeError::Common(CommonError::Internal(format!(
-                    "Payoff calculation failed: {e:?}"
-                )))
-            })?;
+        let required_margin_usd = get_order_reserve(&series, &price, margin_qty, &outcome_id)?;
 
         ACCOUNT_STATES.with(|accounts| {
             let mut accounts = accounts.borrow_mut();
@@ -148,10 +142,10 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
 
             let domain = series.balance_domain;
 
-            let equity = acc.calculate_equity_usd(domain, &configs, &metrics);
-            let target_reserved = acc.get_reserved_margin_usd(domain) + required_margin_usd;
+            let equity = acc.calculate_equity_usd(domain, &configs, &metrics)?;
+            let target_reserved = add(acc.get_reserved_margin_usd(domain), required_margin_usd)?;
 
-            if (equity.cast_signed()) < (target_reserved.cast_signed()) {
+            if equity < target_reserved {
                 return Err(TradeError::InsufficientMargin {
                     user: caller,
                     balance: equity,
@@ -235,10 +229,8 @@ pub(crate) fn submit_market_order_impl(
     series: &Series,
     requested_qty: Option<i128>,
 ) -> Result<bool, TradeError> {
-    if requested_qty.is_some_and(|q| q <= 0) {
-        return Err(TradeError::Common(CommonError::InvalidInput(
-            "Quantity must be positive".to_owned(),
-        )));
+    if let Some(qty) = requested_qty {
+        check_quantity(qty)?;
     }
 
     // Idempotency: if this trade already executed, return success without touching the
@@ -276,7 +268,10 @@ pub(crate) fn submit_market_order_impl(
     let order = current;
 
     let fill_qty = requested_qty.map_or(order.qty, |q| q.min(order.qty));
-    let remaining_qty = order.qty - fill_qty;
+    // The quantity that trades is checked whichever way it was derived: a resting order may
+    // carry more than one request may.
+    check_quantity(fill_qty)?;
+    let remaining_qty = sub_signed(order.qty, fill_qty)?;
 
     // The maker passed the rules when the order was placed; the taker opens on
     // the opposite side at the maker's price.
@@ -318,11 +313,7 @@ pub(crate) fn submit_market_order_impl(
         } else {
             remaining_qty
         };
-        get_order_reserve(series, &order.price, margin_qty, &order.outcome_id).map_err(|e| {
-            TradeError::Common(CommonError::Internal(format!(
-                "Payoff calculation failed: {e:?}"
-            )))
-        })?
+        get_order_reserve(series, &order.price, margin_qty, &order.outcome_id)?
     };
     // `get_order_reserve` is linear in `abs(qty)`, so the margin for the remaining
     // quantity can never exceed what the full order blocked; a violation means the
@@ -412,32 +403,34 @@ pub async fn cancel_limit_order(params: CancelLimitOrderParams) -> SubmitMatched
 /// (represented by canister controllers in this version).
 #[update(guard = "caller_is_controller")]
 pub async fn submit_matched_trade(params: SubmitMatchedTradeParams) -> SubmitMatchedTradeResult {
-    if params.qty <= 0 {
-        return SubmitMatchedTradeResult::Err(TradeError::Common(CommonError::InvalidInput(
-            "Quantity must be positive".to_owned(),
-        )));
-    }
+    let result: Result<bool, TradeError> = (async {
+        check_quantity(params.qty)?;
 
-    if params.price.value() == 0 {
-        return SubmitMatchedTradeResult::Err(TradeError::Common(CommonError::InvalidInput(
-            "Price must be positive".to_owned(),
-        )));
-    }
+        if params.price.value() == 0 {
+            return Err(TradeError::Common(CommonError::InvalidInput(
+                "Price must be positive".to_owned(),
+            )));
+        }
 
-    let result = internal_execute_trade(ExecuteTradeParams {
-        trade_id: params.trade_id,
-        series_id: params.series_id,
-        outcome_id: params.outcome_id,
-        buyer: params.buyer,
-        seller: params.seller,
-        qty: params.qty,
-        price: params.price,
-        buyer_unblock_amount: params
-            .buyer_unblock_amount
-            .map(|n| n.0.try_into().unwrap_or(0)),
-        seller_unblock_amount: params
-            .seller_unblock_amount
-            .map(|n| n.0.try_into().unwrap_or(0)),
+        // An amount to unblock that does not fit is refused, never read as nothing to unblock.
+        let unblock = |amount: Option<Nat>| {
+            amount
+                .map(|amount| u128::try_from(amount.0).map_err(|_| AmountOverflow))
+                .transpose()
+        };
+
+        internal_execute_trade(ExecuteTradeParams {
+            trade_id: params.trade_id,
+            series_id: params.series_id,
+            outcome_id: params.outcome_id,
+            buyer: params.buyer,
+            seller: params.seller,
+            qty: params.qty,
+            price: params.price,
+            buyer_unblock_amount: unblock(params.buyer_unblock_amount)?,
+            seller_unblock_amount: unblock(params.seller_unblock_amount)?,
+        })
+        .await
     })
     .await;
 
@@ -519,7 +512,7 @@ pub(crate) fn validate_no_arbitrage(
             asset_decimals,
             u32::from(new_order.price.decimals()),
             RoundingMode::Ceil,
-        );
+        )?;
         let cap = series.settlement_cap.as_ref().ok_or_else(|| {
             TradeError::Common(CommonError::Internal(
                 "Linear series missing settlement_cap".to_owned(),
@@ -530,7 +523,7 @@ pub(crate) fn validate_no_arbitrage(
             asset_decimals,
             u32::from(cap.decimals()),
             RoundingMode::Floor,
-        );
+        )?;
         if price_usd > cap_usd {
             return Err(TradeError::PriceExceedsSettlementCap { price_usd, cap_usd });
         }
@@ -544,7 +537,7 @@ pub(crate) fn validate_no_arbitrage(
         asset_decimals,
         u32::from(new_order.price.decimals()),
         RoundingMode::Ceil,
-    );
+    )?;
 
     if new_order.side != Side::Buy {
         // A contract never pays more than one unit, so no sell may be priced
@@ -593,7 +586,7 @@ pub(crate) fn validate_no_arbitrage(
                                 asset_decimals,
                                 u32::from(order.price.decimals()),
                                 RoundingMode::Ceil,
-                            );
+                            )?;
                             if let Some(val) = best_bids.get_mut(outcome_id) {
                                 if p_usd > *val {
                                     *val = p_usd;
@@ -602,7 +595,8 @@ pub(crate) fn validate_no_arbitrage(
                         }
                     }
                 }
-            });
+                Ok::<(), TradeError>(())
+            })?;
 
             if let Some(outcome_id) = &new_order.outcome_id {
                 if let Some(val) = best_bids.get_mut(outcome_id) {
@@ -612,7 +606,7 @@ pub(crate) fn validate_no_arbitrage(
                 }
             }
 
-            let sum_usd: u128 = best_bids.values().sum();
+            let sum_usd = sum(best_bids.values().copied())?;
             if sum_usd > limit_usd {
                 return Err(TradeError::ArbitrageLimitExceeded { sum_usd, limit_usd });
             }
@@ -919,6 +913,20 @@ pub async fn mint_complete_set(series_id: SeriesId, qty: i128) -> Result<bool, T
     mint_complete_set_logic(caller, &series_id, &series, qty)
 }
 
+/// The outcomes a complete set of `series` is made of: at least one. Minting and redeeming both
+/// start here, so neither reserves nor pays for a set that has no position.
+fn complete_set_outcomes(series: &Series) -> Result<&[Outcome], TradeError> {
+    series
+        .outcomes
+        .as_deref()
+        .filter(|outcomes| !outcomes.is_empty())
+        .ok_or_else(|| {
+            TradeError::Common(CommonError::Internal(
+                "Categorical series has no outcomes defined".to_owned(),
+            ))
+        })
+}
+
 /// Internal logic for minting a complete set.
 ///
 /// In a categorical market with N outcomes, exactly one outcome will eventually pay out 1.0 unit
@@ -936,11 +944,7 @@ pub(crate) fn mint_complete_set_logic(
     series: &Series,
     qty: i128,
 ) -> Result<bool, TradeError> {
-    if qty <= 0 {
-        return Err(TradeError::Common(CommonError::InvalidInput(
-            "Quantity must be positive".to_owned(),
-        )));
-    }
+    check_quantity(qty)?;
 
     if series.payoff_type != PayoffType::Categorical {
         return Err(TradeError::Common(CommonError::InvalidInput(
@@ -948,69 +952,66 @@ pub(crate) fn mint_complete_set_logic(
         )));
     }
 
-    let outcomes = series.outcomes.as_ref().ok_or_else(|| {
-        TradeError::Common(CommonError::Internal(
-            "Categorical series has no outcomes defined".to_owned(),
-        ))
-    })?;
+    let outcomes = complete_set_outcomes(series)?;
 
     for outcome in outcomes {
         ensure_position_free(caller, series_id, Some(&outcome.id))?;
     }
 
-    let asset_decimals = u32::from(USD_DECIMALS);
-    let unit_cost_usd = 10_u128.pow(asset_decimals);
-    let total_cost_usd = (qty.unsigned_abs() * unit_cost_usd).cast_signed();
+    // ---------- Validation: nothing is mutated here ----------
+    let total_cost_usd = notional(qty, pow10(u32::from(USD_DECIMALS))?)?;
+    let domain = series.balance_domain;
 
-    ACCOUNT_STATES.with(|accounts| {
-        let mut accounts = accounts.borrow_mut();
-        let acc = accounts
-            .entry(caller)
-            .or_insert_with(|| AccountState::new(caller));
+    let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
+    let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
+    let account = ACCOUNT_STATES
+        .with(|accounts| accounts.borrow().get(&caller).cloned())
+        .unwrap_or_else(|| AccountState::new(caller));
 
-        let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-        let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
+    let new_reserved_usd = add(account.get_reserved_margin_usd(domain), total_cost_usd)?;
+    if account.calculate_raw_equity_i128(domain, &configs, &metrics)? < signed(new_reserved_usd)? {
+        return Err(TradeError::InsufficientMargin {
+            user: caller,
+            balance: account.calculate_equity_usd(domain, &configs, &metrics)?,
+            required: new_reserved_usd,
+        });
+    }
 
-        let domain = series.balance_domain;
-
-        let equity = acc.calculate_raw_equity_i128(domain, &configs, &metrics);
-        let current_reserved = acc.get_reserved_margin_usd(domain);
-        if equity < (current_reserved.cast_signed() + total_cost_usd) {
-            return Err(TradeError::InsufficientMargin {
-                user: caller,
-                balance: acc.calculate_equity_usd(domain, &configs, &metrics),
-                required: current_reserved + total_cost_usd.unsigned_abs(),
-            });
-        }
-        acc.set_reserved_margin_usd(domain, current_reserved + total_cost_usd.unsigned_abs());
-        Ok(())
-    })?;
-
-    // 2. Grant Positions
-    // We assign the full collateral value proportionately to the positions.
-    // In our model, a Long Categorical requires 'price' as margin.
-    // Since the sum of prices in a categorical market is 1, holding the full set
-    // requires a total margin of exactly 1.0 unit. We distribute this 1.0 unit
-    // across the N outcome positions (1/N each) to maintain consistent account equity.
-    POSITIONS.with(|positions: &RefCell<PositionsMap>| {
-        let mut positions = positions.borrow_mut();
-        let share_of_margin = total_cost_usd.unsigned_abs() / outcomes.len() as u128;
-
-        for outcome in outcomes {
-            let outcome_id = &outcome.id;
-            let pos = positions
-                .entry((caller, series_id.clone(), Some(outcome_id.clone())))
-                .or_insert(Position {
+    // The set is fully collateralized: a Long Categorical reserves its price, the prices of the
+    // outcomes sum to one unit, so the whole set reserves one unit per set. That unit is split
+    // across the outcome positions so that their margins add up to exactly what the account
+    // reserves (`split_exactly`: the first outcome takes what does not divide evenly).
+    let granted: Vec<(PositionKey, Position)> = POSITIONS.with(|positions| {
+        let positions = positions.borrow();
+        outcomes
+            .iter()
+            .zip(split_exactly(total_cost_usd, outcomes.len()))
+            .map(|(outcome, margin_share_usd)| {
+                let key = (caller, series_id.clone(), Some(outcome.id.clone()));
+                let (held_qty, held_margin_usd) = positions
+                    .get(&key)
+                    .map_or((0, 0), |p| (p.net_qty, p.reserved_margin_usd));
+                let position = Position {
                     user: caller,
                     series_id: series_id.clone(),
-                    outcome_id: Some(outcome_id.clone()),
-                    net_qty: 0,
-                    reserved_margin_usd: 0,
-                });
-            pos.net_qty += qty;
-            pos.reserved_margin_usd += share_of_margin;
-        }
+                    outcome_id: Some(outcome.id.clone()),
+                    net_qty: add_signed(held_qty, qty)?,
+                    reserved_margin_usd: add(held_margin_usd, margin_share_usd)?,
+                };
+                Ok((key, position))
+            })
+            .collect::<Result<_, TradeError>>()
+    })?;
+
+    // ---------- Mutation ----------
+    ACCOUNT_STATES.with(|accounts| {
+        accounts
+            .borrow_mut()
+            .entry(caller)
+            .or_insert_with(|| AccountState::new(caller))
+            .set_reserved_margin_usd(domain, new_reserved_usd);
     });
+    POSITIONS.with(|positions: &RefCell<PositionsMap>| positions.borrow_mut().extend(granted));
 
     Ok(true)
 }
@@ -1058,11 +1059,7 @@ pub(crate) fn redeem_complete_set_logic(
     series: &Series,
     qty: i128,
 ) -> Result<bool, TradeError> {
-    if qty <= 0 {
-        return Err(TradeError::Common(CommonError::InvalidInput(
-            "Quantity must be positive".to_owned(),
-        )));
-    }
+    check_quantity(qty)?;
 
     if series.payoff_type != PayoffType::Categorical {
         return Err(TradeError::Common(CommonError::InvalidInput(
@@ -1070,17 +1067,12 @@ pub(crate) fn redeem_complete_set_logic(
         )));
     }
 
-    let outcomes = series.outcomes.as_ref().ok_or_else(|| {
-        TradeError::Common(CommonError::Internal(
-            "Categorical series has no outcomes defined".to_owned(),
-        ))
-    })?;
+    let outcomes = complete_set_outcomes(series)?;
 
     for outcome in outcomes {
         ensure_position_free(caller, series_id, Some(&outcome.id))?;
     }
 
-    let overflow = || TradeError::Common(CommonError::MathOverflow);
     let qty_units = qty.unsigned_abs();
 
     // ---------- Validation: nothing is mutated here ----------
@@ -1106,10 +1098,7 @@ pub(crate) fn redeem_complete_set_logic(
                     // dividing keeps the precision; flooring leaves any dust
                     // on the remaining position, and redeeming the whole
                     // position releases its margin exactly.
-                    let release = position
-                        .reserved_margin_usd
-                        .checked_mul(qty_units)
-                        .ok_or_else(overflow)?
+                    let release = mul(position.reserved_margin_usd, qty_units)?
                         / position.net_qty.unsigned_abs();
 
                     Ok((outcome.id.clone(), release))
@@ -1117,34 +1106,28 @@ pub(crate) fn redeem_complete_set_logic(
                 .collect::<Result<_, TradeError>>()
         })?;
 
-    let released_usd = releases
-        .iter()
-        .try_fold(0_u128, |total, (_, release)| total.checked_add(*release))
-        .ok_or_else(overflow)?;
+    let released_usd = sum(releases.iter().map(|(_, release)| *release))?;
 
     let unit_value_usd = if series.balance_domain == BalanceDomain::Social {
         0
     } else {
-        10_u128.pow(u32::from(USD_DECIMALS))
+        pow10(u32::from(USD_DECIMALS))?
     };
-    let redeemed_value_usd = qty_units.checked_mul(unit_value_usd).ok_or_else(overflow)?;
-
-    let cash_delta_usd = i128::try_from(redeemed_value_usd)
-        .ok()
-        .zip(i128::try_from(released_usd).ok())
-        .and_then(|(value, cost)| value.checked_sub(cost))
-        .ok_or_else(overflow)?;
+    let cash_delta_usd = sub_signed(
+        signed(notional(qty, unit_value_usd)?)?,
+        signed(released_usd)?,
+    )?;
 
     let domain = series.balance_domain;
-    let new_cash_usd = ACCOUNT_STATES
-        .with(|accounts| {
+    let new_cash_usd = add_signed(
+        ACCOUNT_STATES.with(|accounts| {
             accounts
                 .borrow()
                 .get(&caller)
                 .map_or(0, |account| account.get_cash_balance_usd(domain))
-                .checked_add(cash_delta_usd)
-        })
-        .ok_or_else(overflow)?;
+        }),
+        cash_delta_usd,
+    )?;
 
     // ---------- Mutation ----------
     POSITIONS.with(|positions: &RefCell<PositionsMap>| {

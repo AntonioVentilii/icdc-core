@@ -21,6 +21,7 @@ use crate::{
     },
     trade::{novation::*, service::execute_trade_impl, types::ExecuteTradeParams},
     types::{
+        errors::AmountOverflow,
         event::EventType,
         margin::Position,
         novation::{
@@ -432,7 +433,7 @@ fn committing_realises_the_legs_at_the_valuation_price_and_releases_their_margin
     verify_reserved_margin(short, 7 * UNIT);
     prepare("t", &series, cents(50), &[(long, 10), (short, -10)]).expect("prepared");
 
-    commit_transfer(&id("t"), NOW + 1);
+    commit_transfer(&id("t"), NOW + 1).expect("committed");
 
     assert_eq!(status("t"), OutgoingTransferStatus::Committed);
     // Bought at 0.30 and valued at 0.50: the long gains 10 x 0.20, the short loses it.
@@ -455,7 +456,7 @@ fn committing_realises_the_legs_at_the_valuation_price_and_releases_their_margin
 
     // Committing again, or aborting afterwards, changes nothing.
     let after = snapshot();
-    commit_transfer(&id("t"), NOW + 2);
+    commit_transfer(&id("t"), NOW + 2).expect("committed");
     abort_transfer(&id("t"), TransferRejection::Cancelled, NOW + 3);
     assert_eq!(snapshot(), after);
     assert_eq!(status("t"), OutgoingTransferStatus::Committed);
@@ -469,7 +470,7 @@ fn a_leg_may_move_part_of_a_position() {
     trade("open", &series, long, short, 10, cents(30));
     prepare("t", &series, cents(50), &[(long, 4), (short, -4)]).expect("prepared");
 
-    commit_transfer(&id("t"), NOW);
+    commit_transfer(&id("t"), NOW).expect("committed");
 
     // The whole position is valued at 0.50, as a trade at that price would do; what stays
     // reserves its margin at that price.
@@ -512,7 +513,7 @@ fn aborting_frees_the_legs_as_they_were() {
 
     // Aborting again, or committing afterwards, changes nothing.
     abort_transfer(&id("t"), TransferRejection::Cancelled, NOW + 2);
-    commit_transfer(&id("t"), NOW + 3);
+    commit_transfer(&id("t"), NOW + 3).expect("committed");
     assert_eq!(status("t"), OutgoingTransferStatus::Aborted(reason));
     assert_eq!(snapshot(), before);
 
@@ -726,7 +727,7 @@ fn the_held_positions_are_rebuilt_from_the_transfers_still_prepared() {
     trade("open", &series, long, short, 10, cents(30));
     trade("open-2", &series, third, short, 5, cents(30));
     prepare("done", &series, cents(50), &[(long, 10), (short, -10)]).expect("prepared");
-    commit_transfer(&id("done"), NOW);
+    commit_transfer(&id("done"), NOW).expect("committed");
     prepare("waiting", &series, cents(50), &[(third, 5), (short, -5)]).expect("prepared");
     let held = TRANSFER_LOCKS.with(|locks| locks.borrow().clone());
     assert_eq!(held.len(), 2);
@@ -761,7 +762,7 @@ fn both_books_settle_to_zero_at_any_valuation_price() {
             trade("cd", &series, c, d, 10, cents(80));
             let moved = [(a, 10), (d, -10)];
             prepare("t", &series, cents(valuation), &moved).expect("prepared");
-            commit_transfer(&id("t"), NOW);
+            commit_transfer(&id("t"), NOW).expect("committed");
             settle_series_checked(&series, &SettlementInput::Price(cents(resolved)));
             assert_eq!(
                 total_cash(&users),
@@ -896,4 +897,90 @@ fn the_answer_given_is_kept_for_its_source() {
     );
     assert_eq!(kept_answer(destination(), &id("t")), None);
     assert_eq!(kept_answer(source(), &id("other")), None);
+}
+
+fn set_cash(user: User, cash_usd: i128) {
+    ACCOUNT_STATES.with(|accounts| {
+        if let Some(account) = accounts.borrow_mut().get_mut(&user) {
+            account.set_cash_balance_usd(DOMAIN, cash_usd);
+        }
+    });
+}
+
+/// The size of a leg is a quantity from a caller: it is bounded as the quantity of an order is.
+#[test]
+fn a_leg_larger_than_one_request_may_carry_is_refused() {
+    let (long, short) = (create_test_user(1), create_test_user(2));
+    let max = 10_i128.pow(18);
+
+    assert_eq!(validate_legs(&legs(&[(long, max), (short, -max)])), Ok(()));
+    assert_eq!(
+        validate_legs(&legs(&[(long, max + 1), (short, -max - 1)])),
+        Err(TransferRejection::QuantityExceedsMaximum { user: long, max })
+    );
+    assert_eq!(
+        validate_legs(&legs(&[(long, 5), (short, i128::MIN)])),
+        Err(TransferRejection::QuantityExceedsMaximum { user: short, max })
+    );
+}
+
+/// A transfer whose commit would write a balance that does not fit is not prepared, and one
+/// whose acceptance would is refused whole: no figure stands in for one that does not fit.
+#[test]
+fn a_balance_that_would_not_fit_refuses_the_transfer_at_both_ends() {
+    let (long, short) = (create_test_user(1), create_test_user(2));
+    let series = series(PayoffType::Binary);
+    reset(&[long, short]);
+    trade("open", &series, long, short, 10, cents(30));
+    // Valued at 0.50 the long realises a profit and the short a loss.
+    let moved = [(long, 10), (short, -10)];
+
+    set_cash(short, i128::MIN);
+    let before = snapshot();
+    assert_eq!(
+        refusal(prepare("t", &series, cents(50), &moved)),
+        TransferRejection::MathOverflow
+    );
+    assert!(pending_transfers().is_empty());
+    assert_eq!(snapshot(), before);
+
+    // On the clearing the legs join, `short` holds a long that loses when valued at 0.30.
+    reset(&[long, short]);
+    trade("held", &series, short, long, 2, cents(50));
+    set_cash(short, i128::MIN);
+    let before = snapshot();
+    assert_eq!(
+        accept(
+            &offer("in", &series, cents(30), &[(long, 10), (short, -10)]),
+            &series
+        ),
+        TransferAnswer::Rejected(TransferRejection::MathOverflow)
+    );
+    assert_eq!(snapshot(), before);
+}
+
+/// The commit computes every balance before it writes any. When one does not fit on the accounts
+/// as they are by then, nothing is written and the transfer stays prepared, so it commits once
+/// the figure fits.
+#[test]
+fn a_commit_whose_balances_do_not_fit_writes_nothing_and_stays_prepared() {
+    let (long, short) = (create_test_user(1), create_test_user(2));
+    let series = series(PayoffType::Binary);
+    reset(&[long, short]);
+    trade("open", &series, long, short, 10, cents(30));
+    prepare("t", &series, cents(50), &[(long, 10), (short, -10)]).expect("prepared");
+    set_cash(short, i128::MIN);
+    let before = snapshot();
+
+    assert_eq!(commit_transfer(&id("t"), NOW + 1), Err(AmountOverflow));
+
+    assert_eq!(snapshot(), before);
+    assert_eq!(status("t"), OutgoingTransferStatus::Prepared);
+    assert_eq!(position_lock(long, &series.series_id, None), Some(id("t")));
+
+    set_cash(short, FUNDS.cast_signed());
+    commit_transfer(&id("t"), NOW + 2).expect("committed");
+    assert_eq!(status("t"), OutgoingTransferStatus::Committed);
+    verify_cash_balance(long, FUNDS + 2 * UNIT);
+    verify_cash_balance(short, FUNDS - 2 * UNIT);
 }

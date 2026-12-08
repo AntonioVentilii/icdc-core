@@ -105,7 +105,7 @@ pub struct PnlAggregate {
 impl PnlAggregate {
     /// Folds one settlement's signed cashflow into the aggregate.
     pub fn record(&mut self, cashflow_usd: i128) {
-        self.realized_pnl += cashflow_usd;
+        self.realized_pnl = self.realized_pnl.saturating_add(cashflow_usd);
         self.settled_count += 1;
         if cashflow_usd > 0 {
             self.win_count += 1;

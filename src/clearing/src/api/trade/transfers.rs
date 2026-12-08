@@ -302,7 +302,15 @@ async fn drive(
             ask_destination(destination, "accept_position_transfer", (offer,)).await
         };
         match answer {
-            Ok(TransferAnswer::Accepted) => commit_transfer(transfer_id, now_ns()),
+            Ok(TransferAnswer::Accepted) => {
+                if commit_transfer(transfer_id, now_ns()).is_err() {
+                    record_unanswered(
+                        transfer_id,
+                        "The destination accepted; a balance of the commit does not fit yet"
+                            .to_owned(),
+                    );
+                }
+            }
             Ok(TransferAnswer::Rejected(reason)) => abort_transfer(transfer_id, reason, now_ns()),
             Err(unanswered) => record_unanswered(transfer_id, unanswered),
         }

@@ -23,12 +23,13 @@ use crate::{
         ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS, INCOMING_TRANSFERS, LIMIT_ORDERS,
         NEXT_EVENT_ID, OUTGOING_TRANSFERS, POSITIONS, TRANSFER_LOCKS,
     },
-    payoffs::get_required_margin,
+    payoffs::{get_required_margin, PayoffError},
     trade::{
-        rules::{check_deleveraging_only, check_short_option},
+        rules::{check_deleveraging_only, check_quantity, check_short_option},
         service::{ensure_post_trade_margin, ensure_price_within_payoff_bound},
     },
     types::{
+        errors::AmountOverflow,
         event::{Event, EventType},
         margin::{AccountState, Position, PositionKey},
         novation::{
@@ -36,10 +37,14 @@ use crate::{
             PositionInTransfer, PositionTransferError, PositionTransferOffer, TransferAnswer,
             TransferLeg, TransferRejection, MAX_TRANSFER_LEGS, TRANSFER_ACCEPT_WINDOW_NS,
         },
-        trade::{PostTradeMarginError, TransferId},
+        trade::{QuantityOutOfRange, TransferId},
         user::User,
     },
-    utils::{series::assert_series_not_settled, system::canister_id},
+    utils::{
+        amounts::{add_signed, apply_reserved_delta, signed, sub_signed},
+        series::assert_series_not_settled,
+        system::canister_id,
+    },
 };
 
 /// What a controller asks the source clearing to move, before it becomes an offer.
@@ -156,15 +161,24 @@ pub(crate) fn validate_legs(legs: &[TransferLeg]) -> Result<(), TransferRejectio
     let mut accounts = BTreeSet::new();
     let mut net_qty: i128 = 0;
     for leg in legs {
-        if leg.qty == 0 {
-            return Err(TransferRejection::ZeroQuantity { user: leg.user });
-        }
+        // The size of a leg is a quantity from a caller, bounded as an order's is.
+        check_quantity(leg.qty.checked_abs().unwrap_or(i128::MAX)).map_err(|out_of_range| {
+            match out_of_range {
+                QuantityOutOfRange::NotPositive => {
+                    TransferRejection::ZeroQuantity { user: leg.user }
+                }
+                QuantityOutOfRange::AboveMaximum { max } => {
+                    TransferRejection::QuantityExceedsMaximum {
+                        user: leg.user,
+                        max,
+                    }
+                }
+            }
+        })?;
         if !accounts.insert(leg.user) {
             return Err(TransferRejection::DuplicateAccount { user: leg.user });
         }
-        net_qty = net_qty
-            .checked_add(leg.qty)
-            .ok_or_else(|| TransferRejection::Calculation("net quantity".to_owned()))?;
+        net_qty = add_signed(net_qty, leg.qty)?;
     }
     if net_qty != 0 {
         return Err(TransferRejection::NotFlat { net_qty });
@@ -198,44 +212,91 @@ fn has_resting_order(offer: &PositionTransferOffer, user: User) -> bool {
     })
 }
 
-/// What moving a position from `held` to `qty_after` at the valuation price does to its account,
-/// by the rule of a trade at that price ([`apply_trade`](crate::trade::service)): the position
-/// held before is valued at the price and the difference from what it reserved leaves the cash
+impl From<PayoffError> for TransferRejection {
+    /// A figure that does not fit is [`TransferRejection::MathOverflow`]; anything else says the
+    /// series and the transfer do not go together.
+    fn from(error: PayoffError) -> Self {
+        match error {
+            PayoffError::MathError(_) => Self::MathOverflow,
+            other => Self::Calculation(format!("{other:?}")),
+        }
+    }
+}
+
+/// What moving a position by `qty_delta` at the valuation price does to its account, by the
+/// rule of a trade at that price (`leg_outcome` in `crate::trade::service`): the position held
+/// before is valued at the price and the difference from what it reserved leaves the cash
 /// balance, and the position held after reserves its margin at the price.
 fn leg_change(
     series: &Series,
     offer: &PositionTransferOffer,
     user: User,
     held: Option<&Position>,
-    qty_after: i128,
+    qty_delta: i128,
 ) -> Result<LegChange, TransferRejection> {
-    let margin_at_price = |qty| {
-        get_required_margin(series, &offer.valuation_price, qty, &offer.outcome_id)
-            .map_err(|e| TransferRejection::Calculation(format!("{e:?}")))
-    };
+    let margin_at_price =
+        |qty| get_required_margin(series, &offer.valuation_price, qty, &offer.outcome_id);
     let (qty_before, margin_before) = held.map_or((0, 0), |p| (p.net_qty, p.reserved_margin_usd));
-    let overflow = || TransferRejection::Calculation("margin".to_owned());
-    let cash_delta = i128::try_from(margin_before)
-        .ok()
-        .zip(i128::try_from(margin_at_price(qty_before)?).ok())
-        .and_then(|(reserved, valued)| reserved.checked_sub(valued))
-        .ok_or_else(overflow)?;
+    let qty_after = add_signed(qty_before, qty_delta)?;
     Ok(LegChange {
         user,
-        qty_before,
+        qty_delta,
         qty_after,
         margin_before,
         margin_after: margin_at_price(qty_after)?,
-        cash_delta,
+        cash_delta: sub_signed(
+            signed(margin_before)?,
+            signed(margin_at_price(qty_before)?)?,
+        )?,
     })
 }
 
-/// Applies computed leg changes to the positions and accounts, and records one event per leg,
-/// carrying the signed change of its position.
-fn apply_leg_changes(
+/// What a leg change leaves its account with: the two figures the mutation writes, computed
+/// and checked before anything is written.
+struct AccountAfter {
+    cash_usd: i128,
+    reserved_usd: u128,
+}
+
+/// Computes what each change leaves its account with, on the accounts as they are now. Nothing
+/// is mutated.
+///
+/// # Errors
+/// [`AmountOverflow`] when a balance or a reservation does not fit.
+fn accounts_after(
+    domain: BalanceDomain,
+    changes: &[LegChange],
+) -> Result<Vec<AccountAfter>, AmountOverflow> {
+    ACCOUNT_STATES.with(|accounts| {
+        let accounts = accounts.borrow();
+        changes
+            .iter()
+            .map(|change| {
+                let (cash, reserved) = accounts.get(&change.user).map_or((0, 0), |account| {
+                    (
+                        account.get_cash_balance_usd(domain),
+                        account.get_reserved_margin_usd(domain),
+                    )
+                });
+                let reserved_delta =
+                    sub_signed(signed(change.margin_after)?, signed(change.margin_before)?)?;
+                Ok(AccountAfter {
+                    cash_usd: sub_signed(cash, change.cash_delta)?,
+                    reserved_usd: apply_reserved_delta(reserved, reserved_delta)?,
+                })
+            })
+            .collect()
+    })
+}
+
+/// Writes computed leg changes, with the figures [`accounts_after`] computed for them, to the
+/// positions and accounts, and records one event per leg, carrying the signed change of its
+/// position. Every figure was checked before: nothing here can fail.
+fn write_leg_changes(
     offer: &PositionTransferOffer,
     domain: BalanceDomain,
     changes: &[LegChange],
+    afters: &[AccountAfter],
     event_type: &EventType,
     now: u64,
 ) {
@@ -247,33 +308,27 @@ fn apply_leg_changes(
                 positions.remove(&key);
                 continue;
             }
-            let position = positions.entry(key).or_insert_with(|| Position {
-                user: change.user,
-                series_id: offer.series_id.clone(),
-                outcome_id: offer.outcome_id.clone(),
-                net_qty: 0,
-                reserved_margin_usd: 0,
-            });
-            position.net_qty = change.qty_after;
-            position.reserved_margin_usd = change.margin_after;
+            positions.insert(
+                key,
+                Position {
+                    user: change.user,
+                    series_id: offer.series_id.clone(),
+                    outcome_id: offer.outcome_id.clone(),
+                    net_qty: change.qty_after,
+                    reserved_margin_usd: change.margin_after,
+                },
+            );
         }
     });
 
     ACCOUNT_STATES.with(|accounts| {
         let mut accounts = accounts.borrow_mut();
-        for change in changes {
+        for (change, after) in changes.iter().zip(afters) {
             let account = accounts
                 .entry(change.user)
                 .or_insert_with(|| AccountState::new(change.user));
-            let cash = account.get_cash_balance_usd(domain);
-            account.set_cash_balance_usd(domain, cash.saturating_sub(change.cash_delta));
-            let reserved = account.get_reserved_margin_usd(domain);
-            account.set_reserved_margin_usd(
-                domain,
-                reserved
-                    .saturating_sub(change.margin_before)
-                    .saturating_add(change.margin_after),
-            );
+            account.set_cash_balance_usd(domain, after.cash_usd);
+            account.set_reserved_margin_usd(domain, after.reserved_usd);
         }
     });
 
@@ -291,7 +346,7 @@ fn apply_leg_changes(
                 clearing_id: canister_id(),
                 series_id: offer.series_id.clone(),
                 user: change.user,
-                qty: change.qty_after.saturating_sub(change.qty_before),
+                qty: change.qty_delta,
                 price: offer.valuation_price.clone(),
                 event_type: event_type.clone(),
                 timestamp: now,
@@ -363,6 +418,10 @@ pub(crate) fn prepare_transfer(
     };
     let changes = outgoing_changes(&offer, series, margin_engine_active)
         .map_err(PositionTransferError::Refused)?;
+    // What the commit will write must fit now, so a transfer is not offered that could not be
+    // committed.
+    accounts_after(series.balance_domain, &changes)
+        .map_err(|overflow| PositionTransferError::Refused(overflow.into()))?;
 
     TRANSFER_LOCKS.with(|locks| {
         let mut locks = locks.borrow_mut();
@@ -422,7 +481,7 @@ fn outgoing_changes(
                 // The leg arrives on the other clearing as a position opened or grown there.
                 check_short_option(series, &[(0, leg.qty)], margin_engine_active)
                     .map_err(|_| TransferRejection::ShortOptionRequiresMarginEngine)?;
-                leg_change(series, offer, leg.user, held, held_qty - leg.qty)
+                leg_change(series, offer, leg.user, held, sub_signed(0, leg.qty)?)
             })
             .collect()
     })
@@ -432,17 +491,33 @@ fn outgoing_changes(
 /// position shrinks by its leg, its profit or loss up to the valuation price is realised into
 /// cash and its margin is released. A transfer that is not waiting for its answer is left as it
 /// is, so committing twice changes nothing the second time.
-pub(crate) fn commit_transfer(transfer_id: &TransferId, now: u64) {
-    let Some(transfer) = resolve(transfer_id, OutgoingTransferStatus::Committed, now) else {
-        return;
+///
+/// # Errors
+/// [`AmountOverflow`] when a balance the commit writes does not fit on the accounts as they are
+/// now. Nothing is written and the transfer stays prepared, its legs held, so the commit runs
+/// again once the figure fits.
+pub(crate) fn commit_transfer(transfer_id: &TransferId, now: u64) -> Result<(), AmountOverflow> {
+    let prepared = OUTGOING_TRANSFERS.with(|transfers| {
+        transfers
+            .borrow()
+            .get(transfer_id)
+            .filter(|transfer| transfer.status == OutgoingTransferStatus::Prepared)
+            .cloned()
+    });
+    let Some(transfer) = prepared else {
+        return Ok(());
     };
-    apply_leg_changes(
+    let afters = accounts_after(transfer.balance_domain, &transfer.changes)?;
+    resolve(transfer_id, OutgoingTransferStatus::Committed, now);
+    write_leg_changes(
         &transfer.offer,
         transfer.balance_domain,
         &transfer.changes,
+        &afters,
         &EventType::TransferredOut,
         now,
     );
+    Ok(())
 }
 
 /// Frees the legs of a prepared transfer the destination turned down: the positions were never
@@ -452,14 +527,10 @@ pub(crate) fn abort_transfer(transfer_id: &TransferId, reason: TransferRejection
     resolve(transfer_id, OutgoingTransferStatus::Aborted(reason), now);
 }
 
-/// Moves a prepared transfer to its final status and releases the positions it held. Returns
-/// the transfer, or `None` when it is unknown or already resolved.
-fn resolve(
-    transfer_id: &TransferId,
-    status: OutgoingTransferStatus,
-    now: u64,
-) -> Option<OutgoingTransfer> {
-    let transfer = OUTGOING_TRANSFERS.with(|transfers| {
+/// Moves a prepared transfer to its final status and releases the positions it held. A transfer
+/// that is unknown or already resolved is left as it is.
+fn resolve(transfer_id: &TransferId, status: OutgoingTransferStatus, now: u64) {
+    let held = OUTGOING_TRANSFERS.with(|transfers| {
         let mut transfers = transfers.borrow_mut();
         let transfer = transfers
             .get_mut(transfer_id)
@@ -467,15 +538,21 @@ fn resolve(
         transfer.status = status;
         transfer.resolved_at_ns = Some(now);
         transfer.last_error = None;
-        Some(transfer.clone())
-    })?;
+        Some(
+            transfer
+                .offer
+                .legs
+                .iter()
+                .map(|leg| leg_key(&transfer.offer, leg.user))
+                .collect::<Vec<_>>(),
+        )
+    });
     TRANSFER_LOCKS.with(|locks| {
         let mut locks = locks.borrow_mut();
-        for leg in &transfer.offer.legs {
-            locks.remove(&leg_key(&transfer.offer, leg.user));
+        for key in held.into_iter().flatten() {
+            locks.remove(&key);
         }
     });
-    Some(transfer)
 }
 
 /// Records why a call to the destination brought no answer; the transfer stays prepared.
@@ -511,11 +588,17 @@ pub(crate) fn accept_transfer(
 ) -> TransferAnswer {
     answer_once(source, &offer.transfer_id, now, || {
         let series = series?;
+        let domain = series.balance_domain;
         let changes = incoming_changes(offer, &series, now, margin_engine_active)?;
-        apply_leg_changes(
+        let afters = accounts_after(domain, &changes)?;
+        if domain != BalanceDomain::Social {
+            ensure_margin_covered(domain, &changes, &afters)?;
+        }
+        write_leg_changes(
             offer,
-            series.balance_domain,
+            domain,
             &changes,
+            &afters,
             &EventType::TransferredIn,
             now,
         );
@@ -585,7 +668,7 @@ fn incoming_changes(
     }
     ensure_offer_admissible(offer, series)?;
 
-    let changes: Vec<LegChange> = POSITIONS.with(|positions| {
+    POSITIONS.with(|positions| {
         let positions = positions.borrow();
         offer
             .legs
@@ -595,10 +678,7 @@ fn incoming_changes(
                     .map_err(TransferRejection::PositionInTransfer)?;
                 let held = positions.get(&leg_key(offer, leg.user));
                 let held_qty = held.map_or(0, |p| p.net_qty);
-                let qty_after = held_qty
-                    .checked_add(leg.qty)
-                    .ok_or_else(|| TransferRejection::Calculation("quantity".to_owned()))?;
-                let grown = [(held_qty, qty_after)];
+                let grown = [(held_qty, add_signed(held_qty, leg.qty)?)];
                 check_short_option(series, &grown, margin_engine_active)
                     .map_err(|_| TransferRejection::ShortOptionRequiresMarginEngine)?;
                 check_deleveraging_only(series, &grown, now).map_err(|stale| {
@@ -606,57 +686,34 @@ fn incoming_changes(
                         underlying: stale.underlying,
                     }
                 })?;
-                leg_change(series, offer, leg.user, held, qty_after)
+                leg_change(series, offer, leg.user, held, leg.qty)
             })
-            .collect::<Result<_, TransferRejection>>()
-    })?;
-
-    if series.balance_domain != BalanceDomain::Social {
-        ensure_margin_covered(series.balance_domain, &changes)?;
-    }
-    Ok(changes)
+            .collect()
+    })
 }
 
 /// Checks that every account covers the margin it reserves after the transfer with the equity
-/// it has after it: [`ensure_post_trade_margin`], the rule of a trade.
+/// it has after it: [`ensure_post_trade_margin`], the rule of a trade. `afters` is what
+/// [`accounts_after`] computed for `changes`.
 fn ensure_margin_covered(
     domain: BalanceDomain,
     changes: &[LegChange],
+    afters: &[AccountAfter],
 ) -> Result<(), TransferRejection> {
     let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
     let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-    let overflow = || TransferRejection::Calculation("margin".to_owned());
     ACCOUNT_STATES.with(|accounts| {
         let accounts = accounts.borrow();
-        for change in changes {
-            let account = accounts
-                .get(&change.user)
-                .cloned()
-                .unwrap_or_else(|| AccountState::new(change.user));
-            let reserved_delta = i128::try_from(change.margin_after)
-                .ok()
-                .zip(i128::try_from(change.margin_before).ok())
-                .and_then(|(after, before)| after.checked_sub(before))
-                .ok_or_else(overflow)?;
+        for (change, after) in changes.iter().zip(afters) {
+            let equity = match accounts.get(&change.user) {
+                Some(account) => account.calculate_raw_equity_i128(domain, &configs, &metrics)?,
+                None => 0,
+            };
             ensure_post_trade_margin(
                 change.user,
-                account.get_reserved_margin_usd(domain),
-                reserved_delta,
-                account.calculate_raw_equity_i128(domain, &configs, &metrics),
-                change.cash_delta,
-            )
-            .map_err(|e| match e {
-                PostTradeMarginError::InsufficientMargin {
-                    user,
-                    balance,
-                    required,
-                } => TransferRejection::InsufficientMargin {
-                    user,
-                    balance,
-                    required,
-                },
-                PostTradeMarginError::MathOverflow => overflow(),
-            })?;
+                after.reserved_usd,
+                sub_signed(equity, change.cash_delta)?,
+            )?;
         }
         Ok(())
     })

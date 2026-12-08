@@ -8,7 +8,11 @@ use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 use shared::types::{BalanceDomain, OutcomeId, Price, SeriesId};
 
-use crate::types::{errors::CommonError, trade::TransferId, user::User};
+use crate::types::{
+    errors::{AmountOverflow, CommonError},
+    trade::{PostTradeMarginError, TransferId},
+    user::User,
+};
 
 /// The most legs one transfer carries, so an offer and the message that applies it stay bounded.
 /// A larger book moves as several transfers, each netting to zero.
@@ -83,6 +87,14 @@ pub enum TransferRejection {
         /// The account of that leg.
         user: User,
     },
+    /// A leg is larger than one request may carry (`MAX_ORDER_QTY` in
+    /// `src/clearing/src/trade/rules.rs`). A larger position moves as several transfers.
+    QuantityExceedsMaximum {
+        /// The account of that leg.
+        user: User,
+        /// The largest quantity accepted, in contracts.
+        max: i128,
+    },
     /// Two legs name the same account.
     DuplicateAccount {
         /// The account named twice.
@@ -151,8 +163,33 @@ pub enum TransferRejection {
         /// The account.
         user: User,
     },
-    /// The margin of a leg could not be computed.
+    /// A quantity, a margin or a balance of the transfer does not fit.
+    MathOverflow,
+    /// The series and the transfer do not go together: the margin of a leg has no figure.
     Calculation(String),
+}
+
+impl From<AmountOverflow> for TransferRejection {
+    fn from(_: AmountOverflow) -> Self {
+        Self::MathOverflow
+    }
+}
+
+impl From<PostTradeMarginError> for TransferRejection {
+    fn from(error: PostTradeMarginError) -> Self {
+        match error {
+            PostTradeMarginError::InsufficientMargin {
+                user,
+                balance,
+                required,
+            } => Self::InsufficientMargin {
+                user,
+                balance,
+                required,
+            },
+            PostTradeMarginError::MathOverflow => Self::MathOverflow,
+        }
+    }
 }
 
 /// The destination's answer to an offer. It is given once and kept: asking again returns it.
@@ -170,8 +207,8 @@ pub enum TransferAnswer {
 pub struct LegChange {
     /// The account.
     pub user: User,
-    /// The position's quantity before the leg is applied.
-    pub qty_before: i128,
+    /// The signed change the leg makes to the position.
+    pub qty_delta: i128,
     /// The position's quantity once the leg is applied.
     pub qty_after: i128,
     /// The margin the position reserves before.

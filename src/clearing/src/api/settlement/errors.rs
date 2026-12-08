@@ -2,7 +2,13 @@ use candid::CandidType;
 use serde::{Deserialize, Serialize};
 use shared::types::{asset::errors::AssetError, SettlementInput};
 
-use crate::types::{errors::CommonError, trade::TransferId};
+use crate::{
+    payoffs::PayoffError,
+    types::{
+        errors::{AmountOverflow, CommonError},
+        trade::TransferId,
+    },
+};
 
 /// Errors occurring during derivative series settlement.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -33,4 +39,23 @@ pub enum SettlementError {
     /// for its answer. Settling now would settle a position that may already live on the other
     /// clearing; the series can settle as soon as the transfer commits or aborts.
     PositionTransferPending(TransferId),
+}
+
+impl From<AmountOverflow> for SettlementError {
+    fn from(_: AmountOverflow) -> Self {
+        Self::MathOverflow
+    }
+}
+
+impl From<PayoffError> for SettlementError {
+    /// A figure that does not fit is [`SettlementError::MathOverflow`]; anything else says the
+    /// series and the settlement input do not go together.
+    fn from(error: PayoffError) -> Self {
+        match error {
+            PayoffError::MathError(_) => Self::MathOverflow,
+            other => Self::Common(CommonError::Internal(format!(
+                "Payoff calculation failed: {other:?}"
+            ))),
+        }
+    }
 }

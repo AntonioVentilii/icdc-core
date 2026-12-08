@@ -19,6 +19,7 @@ use crate::{
         trade::{LimitOrder, OrderId},
         user::User,
     },
+    utils::amounts::{add, add_signed, sub_signed},
 };
 
 /// Migrates a user's entire domain state (balances, cash, margin, positions, orders)
@@ -170,41 +171,47 @@ pub(crate) fn migrate_domain_impl(
     }
 
     // ---------- Phase B: Atomic mutation ----------
-    // Move balances
-    ACCOUNT_STATES.with(|accounts| {
-        let mut accounts = accounts.borrow_mut();
-        let state = accounts
-            .entry(user)
-            .or_insert_with(|| AccountState::new(user));
+    // The account after the move is computed on a copy and written only when every figure
+    // fits and the source domain still holds what the plan recorded, so a refusal leaves the
+    // account as it was.
+    let mut state = ACCOUNT_STATES
+        .with(|accounts| accounts.borrow().get(&user).cloned())
+        .unwrap_or_else(|| AccountState::new(user));
 
-        // Move asset balances
-        for (asset_id, amount) in &plan.balances {
-            let current_from = state.get_balance(from_domain, asset_id);
-            state.set_balance(
-                from_domain,
-                asset_id.clone(),
-                current_from.saturating_sub(*amount),
-            );
+    // Move asset balances
+    for (asset_id, amount) in &plan.balances {
+        let left = state
+            .get_balance(from_domain, asset_id)
+            .checked_sub(*amount)
+            .ok_or(MigrationError::SourceStateChanged)?;
+        state.set_balance(from_domain, asset_id.clone(), left);
 
-            let current_to = state.get_balance(to_domain, asset_id);
-            state.set_balance(to_domain, asset_id.clone(), current_to + amount);
-        }
+        let moved = add(state.get_balance(to_domain, asset_id), *amount)?;
+        state.set_balance(to_domain, asset_id.clone(), moved);
+    }
 
-        // Move cash balance
-        let current_cash_from = state.get_cash_balance_usd(from_domain);
-        state.set_cash_balance_usd(from_domain, current_cash_from - plan.cash_balance_usd);
-        let current_cash_to = state.get_cash_balance_usd(to_domain);
-        state.set_cash_balance_usd(to_domain, current_cash_to + plan.cash_balance_usd);
+    // Move cash balance
+    let cash_from = sub_signed(
+        state.get_cash_balance_usd(from_domain),
+        plan.cash_balance_usd,
+    )?;
+    state.set_cash_balance_usd(from_domain, cash_from);
+    let cash_to = add_signed(state.get_cash_balance_usd(to_domain), plan.cash_balance_usd)?;
+    state.set_cash_balance_usd(to_domain, cash_to);
 
-        // Move reserved margin
-        let current_margin_from = state.get_reserved_margin_usd(from_domain);
-        state.set_reserved_margin_usd(
-            from_domain,
-            current_margin_from.saturating_sub(plan.reserved_margin_usd),
-        );
-        let current_margin_to = state.get_reserved_margin_usd(to_domain);
-        state.set_reserved_margin_usd(to_domain, current_margin_to + plan.reserved_margin_usd);
-    });
+    // Move reserved margin
+    let margin_from = state
+        .get_reserved_margin_usd(from_domain)
+        .checked_sub(plan.reserved_margin_usd)
+        .ok_or(MigrationError::SourceStateChanged)?;
+    state.set_reserved_margin_usd(from_domain, margin_from);
+    let margin_to = add(
+        state.get_reserved_margin_usd(to_domain),
+        plan.reserved_margin_usd,
+    )?;
+    state.set_reserved_margin_usd(to_domain, margin_to);
+
+    ACCOUNT_STATES.with(|accounts| accounts.borrow_mut().insert(user, state));
 
     // Move orders: update balance_domain tag
     LIMIT_ORDERS.with(|orders: &RefCell<BTreeMap<OrderId, LimitOrder>>| {
@@ -283,6 +290,7 @@ mod tests {
         api::migration::{api::migrate_domain_impl, errors::MigrationError},
         memory::{ACCOUNT_STATES, LIMIT_ORDERS, MIGRATION_PLANS, SERIES},
         types::{
+            errors::CommonError,
             margin::AccountState,
             trade::{OrderId, Side},
             user::User,
@@ -366,6 +374,80 @@ mod tests {
         });
 
         // Cleanup
+        MIGRATION_PLANS.with(|m| m.borrow_mut().clear());
+        ACCOUNT_STATES.with(|a| a.borrow_mut().clear());
+    }
+
+    /// A migration whose move did not fit stays planned with the amounts it recorded. When the
+    /// source then holds less than that, a retry is refused and moves nothing; with the source
+    /// back to what the plan recorded, it completes.
+    #[test]
+    fn a_retry_is_refused_when_the_source_holds_less_than_the_plan() {
+        let user = User(Principal::from_slice(&[103]));
+        let asset_id = "ICP".to_owned();
+        let (from, to) = (BalanceDomain::Settlement, BalanceDomain::Playground);
+        let set = |change: &dyn Fn(&mut AccountState)| {
+            ACCOUNT_STATES.with(|acc| change(acc.borrow_mut().get_mut(&user).unwrap()));
+        };
+        let figures = || {
+            ACCOUNT_STATES.with(|acc| {
+                let acc = acc.borrow();
+                let state = acc.get(&user).unwrap();
+                (
+                    state.get_balance(from, &asset_id),
+                    state.get_balance(to, &asset_id),
+                    state.get_reserved_margin_usd(from),
+                    state.get_reserved_margin_usd(to),
+                    state.get_cash_balance_usd(from),
+                    state.get_cash_balance_usd(to),
+                )
+            })
+        };
+        let migrate = || {
+            migrate_domain_impl(
+                user,
+                MigrateDomainParams {
+                    migration_id: "mig_retry".to_owned(),
+                    from_domain: from,
+                    to_domain: to,
+                },
+            )
+        };
+
+        ACCOUNT_STATES.with(|acc| {
+            let mut state = AccountState::new(user);
+            state.set_balance(from, asset_id.clone(), 1_000_000);
+            state.set_cash_balance_usd(from, 500_000);
+            state.set_reserved_margin_usd(from, 100_000);
+            // The destination cannot take the balance: the first attempt plans and stops.
+            state.set_balance(to, asset_id.clone(), u128::MAX);
+            acc.borrow_mut().insert(user, state);
+        });
+        assert!(matches!(
+            migrate(),
+            Err(MigrationError::Common(CommonError::MathOverflow))
+        ));
+        set(&|state| state.set_balance(to, asset_id.clone(), 0));
+
+        // The source balance is below the planned amount.
+        set(&|state| state.set_balance(from, asset_id.clone(), 400_000));
+        let before = figures();
+        assert!(matches!(migrate(), Err(MigrationError::SourceStateChanged)));
+        assert_eq!(figures(), before);
+
+        // The reserved margin is below the planned amount.
+        set(&|state| {
+            state.set_balance(from, asset_id.clone(), 1_000_000);
+            state.set_reserved_margin_usd(from, 99_999);
+        });
+        let before = figures();
+        assert!(matches!(migrate(), Err(MigrationError::SourceStateChanged)));
+        assert_eq!(figures(), before);
+
+        set(&|state| state.set_reserved_margin_usd(from, 100_000));
+        assert!(migrate().is_ok());
+        assert_eq!(figures(), (0, 1_000_000, 0, 100_000, 0, 500_000));
+
         MIGRATION_PLANS.with(|m| m.borrow_mut().clear());
         ACCOUNT_STATES.with(|a| a.borrow_mut().clear());
     }

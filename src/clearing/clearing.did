@@ -988,6 +988,9 @@ type MigrateDomainParams = record {
 type MigrateDomainResult = variant { Ok; Err : MigrationError };
 type MigrationError = variant {
 	NoStateTOMigrate;
+	// The source domain no longer holds what the plan recorded for the move (an asset balance
+	// or the reserved margin is below the planned amount). Nothing is moved.
+	SourceStateChanged;
 	SameDomain;
 	InFlightPlansExist;
 	Common : CommonError
@@ -2041,6 +2044,13 @@ type SubmitMatchedTradeResult = variant {
 type TradeError = variant {
 	// A user tried to trade with themselves.
 	SelfTradingNotAllowed;
+	// The quantity of an order, a trade or a complete set is above the largest the clearing
+	// accepts in one request (`MAX_ORDER_QTY` in `src/clearing/src/trade/rules.rs`). Split it
+	// into several requests.
+	QuantityExceedsMaximum : record {
+		// The largest quantity accepted, in contracts.
+		max : int
+	};
 	// The specified order was not found.
 	OrderNotFound : text;
 	// The trade or order would open or grow a short `Call` or `Put` position. A seller of
@@ -2232,8 +2242,16 @@ type TransferRejection = variant {
 		// The sum of the legs' quantities.
 		net_qty : int
 	};
-	// The margin of a leg could not be computed.
+	// The series and the transfer do not go together: the margin of a leg has no figure.
 	Calculation : text;
+	// A leg is larger than one request may carry (`MAX_ORDER_QTY` in
+	// `src/clearing/src/trade/rules.rs`). A larger position moves as several transfers.
+	QuantityExceedsMaximum : record {
+		// The largest quantity accepted, in contracts.
+		max : int;
+		// The account of that leg.
+		user : principal
+	};
 	// The transfer names no leg.
 	NoLegs;
 	// A leg would open or grow a short `Call` or `Put` while the margin engine is not running
@@ -2244,6 +2262,8 @@ type TransferRejection = variant {
 		// When it opens.
 		start_ns : nat64
 	};
+	// A quantity, a margin or a balance of the transfer does not fit.
+	MathOverflow;
 	// The valuation price is above the most one contract of the series can pay.
 	ValuationPriceOutOfBounds;
 	// A leg moves nothing.
@@ -2698,7 +2718,7 @@ service : (Config) -> {
 	//
 	// Answers in the order the principals were supplied, once per distinct
 	// principal, capped at `MAX_AGGREGATE_PRINCIPALS`; a principal with no account
-	// reads `0`.
+	// reads `0`, and one whose equity does not fit `u128` is left out.
 	aggregate_total_equity : (AggregateTotalEquityParams) -> (
 		vec PrincipalEquity
 	) query;

@@ -44,7 +44,7 @@ use crate::{
     trade::orders::cancel_resting_orders,
     types::{
         account::AssetAccount,
-        errors::CommonError,
+        errors::{AmountOverflow, CommonError},
         payment::PaymentReceipt,
         plans::{
             is_stalled, retry_decision, FundWithdrawalPlan, FundWithdrawalPlanParams, PlanStatus,
@@ -54,6 +54,7 @@ use crate::{
         user::User,
     },
     utils::{
+        amounts::add,
         operation_guard::{OperationGuard, OperationKey},
         registry,
         system::{now_ns, RESUME_STAGGER_STEP},
@@ -216,7 +217,12 @@ async fn withdraw_fund_inner(params: WithdrawFundParams) -> Result<Nat, Withdraw
                 plan.status = PlanStatus::Finalised;
             }
             TransferOutcome::NotExecuted(e) => {
-                refund_fund(&plan);
+                // A fund balance that does not fit the refund keeps the plan and its
+                // deduction: a later call sends the transfer again.
+                if refund_fund(&plan).is_err() {
+                    plan.store();
+                    return Err(WithdrawFundError::Common(CommonError::MathOverflow));
+                }
                 FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&request_id));
                 return Err(WithdrawFundError::TransferFailed(format!("{e:?}")));
             }
@@ -366,7 +372,10 @@ pub fn list_stalled_withdrawals() -> StalledWithdrawals {
 }
 
 /// Credits a deducted fund withdrawal back to the fund it came from.
-fn refund_fund(plan: &FundWithdrawalPlan) {
+///
+/// # Errors
+/// [`AmountOverflow`] when the fund's balance with the refund does not fit; nothing is credited.
+fn refund_fund(plan: &FundWithdrawalPlan) -> Result<(), AmountOverflow> {
     let store = match plan.fund_type {
         FundType::Insurance => &INSURANCE_FUND,
         FundType::Treasury => &TREASURY,
@@ -374,9 +383,10 @@ fn refund_fund(plan: &FundWithdrawalPlan) {
 
     store.with(|f| {
         let mut f = f.borrow_mut();
-        let current = f.get(&plan.asset_id).copied().unwrap_or(0);
-        f.insert(plan.asset_id.clone(), current.saturating_add(plan.amount));
-    });
+        let refunded = add(f.get(&plan.asset_id).copied().unwrap_or(0), plan.amount)?;
+        f.insert(plan.asset_id.clone(), refunded);
+        Ok(())
+    })
 }
 
 /// Cancels a fund withdrawal that was not paid and gives its amount back to
@@ -430,7 +440,11 @@ async fn cancel_fund_withdrawal_inner(request_id: String) -> Result<(), CancelFu
             Err(CancelFundWithdrawalError::AlreadyPaid { block_index })
         }
         TransferOutcome::NotExecuted(_) => {
-            refund_fund(&plan);
+            // A refund that does not fit is refused, and the plan stays with its deduction.
+            if let Err(overflow) = refund_fund(&plan) {
+                plan.store();
+                return Err(overflow.into());
+            }
             FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&request_id));
             Ok(())
         }
@@ -462,7 +476,8 @@ fn cancel_without_ledger(
         if plan.transfer_state().is_unresolved() {
             return Ok(Some(plan));
         }
-        refund_fund(&plan);
+        // A refund that does not fit is refused, and the plan stays with its deduction.
+        refund_fund(&plan)?;
     }
     FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(request_id));
     Ok(None)

@@ -2,7 +2,7 @@ use core::cell::RefCell;
 
 use shared::{
     constants::USD_DECIMALS,
-    types::{BalanceDomain, PayoffType, Price, Series},
+    types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SeriesId},
 };
 
 use crate::{
@@ -26,6 +26,7 @@ use crate::{
         user::User,
     },
     utils::{
+        amounts::{add_signed, apply_reserved_delta, signed, sub_signed},
         series::{ensure_series_registered, SeriesAccess},
         system::{canister_id, now_ns},
     },
@@ -82,8 +83,8 @@ pub(crate) fn execute_trade_impl(
             (net_qty(params.buyer), net_qty(params.seller))
         });
         let changes = [
-            (buyer_before, buyer_before.saturating_add(params.qty)),
-            (seller_before, seller_before.saturating_sub(params.qty)),
+            (buyer_before, add_signed(buyer_before, params.qty)?),
+            (seller_before, sub_signed(seller_before, params.qty)?),
         ];
         check_short_option(series, &changes, margin_engine_active())?;
         check_deleveraging_only(series, &changes, now_ns())?;
@@ -93,32 +94,19 @@ pub(crate) fn execute_trade_impl(
 
 /// Checks that an account can carry the reserved margin a trade leaves it with.
 ///
-/// The equity that counts is the one the account has **after** the trade:
-/// the mutation subtracts `cash_delta` (the mark to market of the existing
-/// position) from the cash balance. Checking the equity from before the trade
-/// would let an account with a losing position add exposure against money it
-/// is about to lose.
+/// The equity that counts is the one the account has **after** the trade: the
+/// mutation takes the mark to market of the existing position out of the cash
+/// balance. Checking the equity from before the trade would let an account
+/// with a losing position add exposure against money it is about to lose.
 pub(crate) fn ensure_post_trade_margin(
     user: User,
-    reserved_usd: u128,
-    reserved_delta: i128,
-    pre_trade_equity: i128,
-    cash_delta: i128,
+    required: u128,
+    post_trade_equity: i128,
 ) -> Result<(), PostTradeMarginError> {
-    let required = if reserved_delta > 0 {
-        reserved_usd + reserved_delta.cast_unsigned()
-    } else {
-        reserved_usd.saturating_sub(reserved_delta.unsigned_abs())
-    };
-
-    let post_trade_equity = pre_trade_equity
-        .checked_sub(cash_delta)
-        .ok_or(PostTradeMarginError::MathOverflow)?;
-
-    if post_trade_equity < required.cast_signed() {
+    if post_trade_equity < signed(required)? {
         return Err(PostTradeMarginError::InsufficientMargin {
             user,
-            balance: post_trade_equity.max(0).cast_unsigned(),
+            balance: post_trade_equity.max(0).unsigned_abs(),
             required,
         });
     }
@@ -152,7 +140,7 @@ pub(crate) fn ensure_price_within_payoff_bound(
         asset_decimals,
         u32::from(price.decimals()),
         RoundingMode::Ceil,
-    );
+    )?;
 
     match series.payoff_type {
         PayoffType::Binary | PayoffType::Categorical => {
@@ -176,7 +164,7 @@ pub(crate) fn ensure_price_within_payoff_bound(
                 asset_decimals,
                 u32::from(cap.decimals()),
                 RoundingMode::Floor,
-            );
+            )?;
             if price_usd > cap_usd {
                 return Err(TradeError::PriceExceedsSettlementCap { price_usd, cap_usd });
             }
@@ -195,6 +183,99 @@ pub(crate) fn apply_trade_ungated(
     params: ExecuteTradeParams,
 ) -> Result<bool, TradeError> {
     apply_trade(series, params)
+}
+
+/// One party's side of a trade.
+struct Leg {
+    user: User,
+    /// What the trade adds to the party's position: positive for the buyer, negative for the
+    /// seller.
+    qty_delta: i128,
+    /// The option premium that leaves the party's cash: positive for the buyer, negative for the
+    /// seller, zero for every other payoff.
+    premium_paid_usd: i128,
+    /// The reservation of the order this trade fills, released with it.
+    unblock_usd: u128,
+}
+
+/// What a trade leaves one party with: every figure the mutation writes, computed and checked
+/// before anything is written.
+struct LegOutcome {
+    user: User,
+    net_qty: i128,
+    position_margin_usd: u128,
+    cash_usd: i128,
+    reserved_usd: u128,
+}
+
+/// Computes what `leg` leaves its party with and checks that the party can carry it. Nothing is
+/// mutated.
+///
+/// # Errors
+/// [`TradeError::InsufficientMargin`] when the party's equity after the trade does not cover its
+/// reserved margin after the trade;
+/// [`CommonError::MathOverflow`](crate::types::errors::CommonError) when a quantity or an amount
+/// does not fit.
+fn leg_outcome(
+    series: &Series,
+    series_id: &SeriesId,
+    outcome_id: Option<&OutcomeId>,
+    price: &Price,
+    leg: &Leg,
+) -> Result<LegOutcome, TradeError> {
+    let outcome_id = outcome_id.cloned();
+    let (old_qty, old_margin_usd) = POSITIONS.with(|positions| {
+        positions
+            .borrow()
+            .get(&(leg.user, series_id.clone(), outcome_id.clone()))
+            .map_or((0, 0), |p| (p.net_qty, p.reserved_margin_usd))
+    });
+
+    let net_qty = add_signed(old_qty, leg.qty_delta)?;
+    let position_margin_usd = get_required_margin(series, price, net_qty, &outcome_id)?;
+    let old_margin_at_price_usd = get_required_margin(series, price, old_qty, &outcome_id)?;
+
+    // Mark-to-Market Cashflow Model:
+    // We calculate the realized PnL of the existing position by comparing its
+    // cost-basis (old_margin) to its value at the CURRENT trade price
+    // (old_margin_at_price). An option reserves nothing at any price, so this
+    // term is zero for it: its profit and loss is the premiums it paid and
+    // received. `cash_delta` is what leaves the cash balance, so the premium is
+    // added for the buyer and subtracted for the seller.
+    let cash_delta = add_signed(
+        sub_signed(signed(old_margin_usd)?, signed(old_margin_at_price_usd)?)?,
+        leg.premium_paid_usd,
+    )?;
+
+    // Margin Delta: how much the TOTAL reserved margin of the account changes.
+    // 1. The change in the position's margin requirement (new_margin - old_pos_margin)
+    // 2. The release of the specific order's collateral (unblock_amount)
+    let reserved_delta = sub_signed(
+        sub_signed(signed(position_margin_usd)?, signed(old_margin_usd)?)?,
+        signed(leg.unblock_usd)?,
+    )?;
+
+    let domain = series.balance_domain;
+    let account = ACCOUNT_STATES
+        .with(|accounts| accounts.borrow().get(&leg.user).cloned())
+        .unwrap_or_else(|| AccountState::new(leg.user));
+    let reserved_usd =
+        apply_reserved_delta(account.get_reserved_margin_usd(domain), reserved_delta)?;
+
+    if domain != BalanceDomain::Social {
+        let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
+        let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
+        let equity = account.calculate_raw_equity_i128(domain, &configs, &metrics)?;
+        ensure_post_trade_margin(leg.user, reserved_usd, sub_signed(equity, cash_delta)?)?;
+    }
+
+    Ok(LegOutcome {
+        user: leg.user,
+        net_qty,
+        position_margin_usd,
+        cash_usd: sub_signed(account.get_cash_balance_usd(domain), cash_delta)?,
+        reserved_usd,
+    })
 }
 
 /// Internal implementation of trade execution.
@@ -224,220 +305,61 @@ fn apply_trade(series: &Series, params: ExecuteTradeParams) -> Result<bool, Trad
         outcome_id,
     } = params;
 
-    let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-    let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-
     // The premium of an option, paid by the buyer to the seller in this same
     // message: one figure, so the two cash balances move by the same amount.
     // Zero for every other payoff.
-    let premium = get_trade_premium(series, &price, qty)
-        .map_err(|e| {
-            TradeError::Common(CommonError::Internal(format!(
-                "Payoff calculation failed: {e:?}"
-            )))
-        })?
-        .cast_signed();
-
-    let (
-        buyer_cash_delta,
-        seller_cash_delta,
-        buyer_reserved_delta,
-        seller_reserved_delta,
-        new_buyer_margin_usd,
-        new_seller_margin_usd,
-    ): (i128, i128, i128, i128, u128, u128) =
-        POSITIONS.with(|positions: &RefCell<PositionsMap>| {
-            let positions = positions.borrow();
-
-            let old_buyer_margin = positions
-                .get(&(buyer, series_id.clone(), outcome_id.clone()))
-                .map_or(0, |p| p.reserved_margin_usd);
-            let old_seller_margin = positions
-                .get(&(seller, series_id.clone(), outcome_id.clone()))
-                .map_or(0, |p| p.reserved_margin_usd);
-
-            let old_buyer_qty = positions
-                .get(&(buyer, series_id.clone(), outcome_id.clone()))
-                .map_or(0, |p| p.net_qty);
-            let old_seller_qty = positions
-                .get(&(seller, series_id.clone(), outcome_id.clone()))
-                .map_or(0, |p| p.net_qty);
-
-            let new_buyer_qty = old_buyer_qty + qty;
-            let new_seller_qty = old_seller_qty - qty;
-
-            let new_buyer_margin_usd =
-                get_required_margin(series, &price, new_buyer_qty, &outcome_id).map_err(|e| {
-                    TradeError::Common(CommonError::Internal(format!(
-                        "Payoff calculation failed: {e:?}"
-                    )))
-                })?;
-            let new_seller_margin_usd =
-                get_required_margin(series, &price, new_seller_qty, &outcome_id).map_err(|e| {
-                    TradeError::Common(CommonError::Internal(format!(
-                        "Payoff calculation failed: {e:?}"
-                    )))
-                })?;
-
-            let old_buyer_margin_at_price =
-                get_required_margin(series, &price, old_buyer_qty, &outcome_id).map_err(|e| {
-                    TradeError::Common(CommonError::Internal(format!(
-                        "Payoff calculation failed: {e:?}"
-                    )))
-                })?;
-            let old_seller_margin_at_price =
-                get_required_margin(series, &price, old_seller_qty, &outcome_id).map_err(|e| {
-                    TradeError::Common(CommonError::Internal(format!(
-                        "Payoff calculation failed: {e:?}"
-                    )))
-                })?;
-
-            // Mark-to-Market Cashflow Model:
-            // We calculate the realized PnL of the existing position
-            // by comparing its cost-basis (old_margin) to its value at
-            // the CURRENT trade price (old_margin_at_price). An option
-            // reserves nothing at any price, so this term is zero for it:
-            // its profit and loss is the premiums it paid and received.
-            // `cash_delta` is what leaves the cash balance, so the premium
-            // is added for the buyer and subtracted for the seller.
-            let buyer_cash_delta = (old_buyer_margin.cast_signed())
-                - (old_buyer_margin_at_price.cast_signed())
-                + premium;
-            let seller_cash_delta = (old_seller_margin.cast_signed())
-                - (old_seller_margin_at_price.cast_signed())
-                - premium;
-
-            // Margin Delta:
-            // We calculate how much the TOTAL reserved margin in the account should change.
-            // This must account for:
-            // 1. The change in the position's margin requirement (new_margin - old_pos_margin)
-            // 2. The release of the specific order's collateral (unblock_amount)
-            let b_reserved_delta = (new_buyer_margin_usd.cast_signed())
-                - (old_buyer_margin.cast_signed())
-                - (buyer_unblock_amount.unwrap_or(0).cast_signed());
-            let s_reserved_delta = (new_seller_margin_usd.cast_signed())
-                - (old_seller_margin.cast_signed())
-                - (seller_unblock_amount.unwrap_or(0).cast_signed());
-
-            Ok::<_, TradeError>((
-                buyer_cash_delta,
-                seller_cash_delta,
-                b_reserved_delta,
-                s_reserved_delta,
-                new_buyer_margin_usd,
-                new_seller_margin_usd,
-            ))
-        })?;
+    let premium = signed(get_trade_premium(series, &price, qty)?)?;
 
     // Atomicity: Validation and Calculation Phase
-    // No state and no memory is mutated during this phase.
-    // If ANY check fails (InsufficientMargin, etc.), we return early with an Err,
-    // leaving the system state exactly as it was.
-    ACCOUNT_STATES.with(|accounts| {
-        let accounts = accounts.borrow();
-        let domain = series.balance_domain;
-
-        if domain == BalanceDomain::Social {
-            return Ok(());
-        }
-
-        // Both sides must be able to carry their post-trade reserved margin;
-        // a failure on either rejects the whole trade.
-        for (user, reserved_delta, cash_delta) in [
-            (buyer, buyer_reserved_delta, buyer_cash_delta),
-            (seller, seller_reserved_delta, seller_cash_delta),
-        ] {
-            let account = accounts
-                .get(&user)
-                .cloned()
-                .unwrap_or_else(|| AccountState::new(user));
-            let equity = account.calculate_raw_equity_i128(domain, &configs, &metrics);
-            ensure_post_trade_margin(
-                user,
-                account.get_reserved_margin_usd(domain),
-                reserved_delta,
-                equity,
-                cash_delta,
-            )?;
-        }
-
-        Ok::<(), TradeError>(())
-    })?;
+    // No state and no memory is mutated during this phase. Both sides must be
+    // able to carry their post-trade reserved margin, and every figure must
+    // fit; a failure on either side rejects the whole trade and leaves the
+    // system state exactly as it was.
+    let outcomes = [
+        Leg {
+            user: buyer,
+            qty_delta: qty,
+            premium_paid_usd: premium,
+            unblock_usd: buyer_unblock_amount.unwrap_or(0),
+        },
+        Leg {
+            user: seller,
+            qty_delta: sub_signed(0, qty)?,
+            premium_paid_usd: sub_signed(0, premium)?,
+            unblock_usd: seller_unblock_amount.unwrap_or(0),
+        },
+    ]
+    .iter()
+    .map(|leg| leg_outcome(series, &series_id, outcome_id.as_ref(), &price, leg))
+    .collect::<Result<Vec<_>, TradeError>>()?;
 
     // Mutation Phase: Apply all changes only after all validations pass.
+    let domain = series.balance_domain;
     ACCOUNT_STATES.with(|accounts| {
         let mut accounts = accounts.borrow_mut();
-        let domain = series.balance_domain;
-
-        // Update Buyer
-        let buyer_acc = accounts
-            .entry(buyer)
-            .or_insert_with(|| AccountState::new(buyer));
-        let buyer_cash = buyer_acc.get_cash_balance_usd(domain);
-        buyer_acc.set_cash_balance_usd(domain, buyer_cash - buyer_cash_delta);
-
-        // If buyer == seller, this is the same object. We must fetch again if we want to be safe,
-        // but here we can just update it.
-        let current_reserved = buyer_acc.get_reserved_margin_usd(domain);
-        if buyer_reserved_delta > 0 {
-            buyer_acc.set_reserved_margin_usd(
-                domain,
-                current_reserved + (buyer_reserved_delta.cast_unsigned()),
-            );
-        } else {
-            buyer_acc.set_reserved_margin_usd(
-                domain,
-                current_reserved.saturating_sub(buyer_reserved_delta.unsigned_abs()),
-            );
-        }
-
-        // Update Seller
-        let seller_acc = accounts
-            .entry(seller)
-            .or_insert_with(|| AccountState::new(seller));
-        let seller_cash = seller_acc.get_cash_balance_usd(domain);
-        seller_acc.set_cash_balance_usd(domain, seller_cash - seller_cash_delta);
-
-        let current_reserved = seller_acc.get_reserved_margin_usd(domain);
-        if seller_reserved_delta > 0 {
-            seller_acc.set_reserved_margin_usd(
-                domain,
-                current_reserved + (seller_reserved_delta.cast_unsigned()),
-            );
-        } else {
-            seller_acc.set_reserved_margin_usd(
-                domain,
-                current_reserved.saturating_sub(seller_reserved_delta.unsigned_abs()),
-            );
+        for outcome in &outcomes {
+            let account = accounts
+                .entry(outcome.user)
+                .or_insert_with(|| AccountState::new(outcome.user));
+            account.set_cash_balance_usd(domain, outcome.cash_usd);
+            account.set_reserved_margin_usd(domain, outcome.reserved_usd);
         }
     });
 
     POSITIONS.with(|positions: &RefCell<PositionsMap>| {
         let mut positions = positions.borrow_mut();
-
-        let b_pos = positions
-            .entry((buyer, series_id.clone(), outcome_id.clone()))
-            .or_insert(Position {
-                user: buyer,
-                series_id: series_id.clone(),
-                outcome_id: outcome_id.clone(),
-                net_qty: 0,
-                reserved_margin_usd: 0,
-            });
-        b_pos.net_qty += qty;
-        b_pos.reserved_margin_usd = new_buyer_margin_usd;
-
-        let s_pos = positions
-            .entry((seller, series_id.clone(), outcome_id.clone()))
-            .or_insert(Position {
-                user: seller,
-                series_id: series_id.clone(),
-                outcome_id,
-                net_qty: 0,
-                reserved_margin_usd: 0,
-            });
-        s_pos.net_qty -= qty;
-        s_pos.reserved_margin_usd = new_seller_margin_usd;
+        for outcome in &outcomes {
+            positions.insert(
+                (outcome.user, series_id.clone(), outcome_id.clone()),
+                Position {
+                    user: outcome.user,
+                    series_id: series_id.clone(),
+                    outcome_id: outcome_id.clone(),
+                    net_qty: outcome.net_qty,
+                    reserved_margin_usd: outcome.position_margin_usd,
+                },
+            );
+        }
     });
 
     let event_id = NEXT_EVENT_ID.with(|id| {

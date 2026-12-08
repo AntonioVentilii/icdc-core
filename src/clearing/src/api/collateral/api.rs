@@ -2,12 +2,9 @@ use candid::Nat;
 use ic_cdk::api::msg_caller;
 use ic_cdk_macros::{query, update};
 use ic_cdk_timers::set_timer;
-use shared::{
-    constants::{BPS_BASE, USD_DECIMALS},
-    types::{
-        asset::errors::AssetError, Asset, AssetId, AssetMetrics, BalanceDomain,
-        CollateralAssetConfig, CollateralAssetInfo, SeriesId,
-    },
+use shared::types::{
+    asset::errors::AssetError, Asset, AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig,
+    CollateralAssetInfo, SeriesId,
 };
 
 use super::{
@@ -25,6 +22,7 @@ use crate::{
     },
     types::{
         account::AssetAccount,
+        errors::AmountOverflow,
         margin::AccountState,
         plans::{
             is_stalled, retry_decision, DepositPlan, DepositPlanParams, PlanStatus, RetryDecision,
@@ -33,6 +31,7 @@ use crate::{
         user::{User, WithdrawalKey},
     },
     utils::{
+        amounts::{add, collateral_value},
         operation_guard::{OperationGuard, OperationKey},
         system::{now_ns, RESUME_STAGGER_STEP},
         vusd::is_internal_asset,
@@ -159,9 +158,10 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
                     .entry(user)
                     .or_insert_with(|| AccountState::new(user));
 
-                let current = state.get_balance(balance_domain, &asset_id);
-                state.set_balance(balance_domain, asset_id.clone(), current + amount_u128);
-            });
+                let credited = add(state.get_balance(balance_domain, &asset_id), amount_u128)?;
+                state.set_balance(balance_domain, asset_id.clone(), credited);
+                Ok::<(), DepositCollateralError>(())
+            })?;
 
             plan.status = PlanStatus::Finalised;
             DEPOSIT_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan));
@@ -289,7 +289,14 @@ async fn withdraw_collateral_for(
                 plan.receipt = Some(Nat::from(block_index).into());
             }
             TransferOutcome::NotExecuted(e) => {
-                release_reservation(&plan, domain.unwrap_or(BalanceDomain::Settlement));
+                // A balance that does not fit the amount back keeps the plan and its
+                // reservation: a later call sends the transfer again.
+                if let Err(overflow) =
+                    release_reservation(&plan, domain.unwrap_or(BalanceDomain::Settlement))
+                {
+                    plan.store();
+                    return Err(overflow.into());
+                }
                 WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&key));
                 return Err(WithdrawCollateralError::Asset(e));
             }
@@ -338,31 +345,7 @@ fn reserve_withdrawal(
         .try_into()
         .map_err(|_| WithdrawCollateralError::MathOverflow)?;
 
-    let price_value = metric.price_usd.value;
-    let price_decimals = u32::from(metric.price_usd.decimals);
-    let asset_decimals = u32::from(config.decimals);
-    let target_decimals = u32::from(USD_DECIMALS);
-
-    let withdrawal_value_usd_nat = {
-        let haircut_multiplier =
-            u128::from(BPS_BASE).saturating_sub(u128::from(metric.haircut_bps));
-
-        let numerator =
-            Nat::from(amount_u128) * Nat::from(price_value) * Nat::from(haircut_multiplier);
-
-        let total_source_decimals = asset_decimals + price_decimals;
-
-        if total_source_decimals >= target_decimals {
-            let divisor = Nat::from(BPS_BASE)
-                * Nat::from(10_u128.pow(total_source_decimals - target_decimals));
-            numerator / divisor
-        } else {
-            let multiplier = Nat::from(10_u128.pow(target_decimals - total_source_decimals));
-            (numerator * multiplier) / Nat::from(BPS_BASE)
-        }
-    };
-
-    let withdrawal_value_usd: u128 = withdrawal_value_usd_nat.0.try_into().unwrap_or(u128::MAX);
+    let withdrawal_value_usd = collateral_value(amount_u128, &config, &metric)?.usd;
 
     let balance = ACCOUNT_STATES.with(|accounts| {
         accounts
@@ -393,7 +376,7 @@ fn reserve_withdrawal(
             let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
             let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
 
-            let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics);
+            let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
 
             let mut temp_state = state.clone();
             let current = temp_state.get_balance(balance_domain, &asset_id);
@@ -403,7 +386,8 @@ fn reserve_withdrawal(
                 current.saturating_sub(amount_u128),
             );
 
-            let post_equity = temp_state.calculate_equity_usd(balance_domain, &configs, &metrics);
+            let post_equity =
+                temp_state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
             Ok::<(u128, u128, u128), WithdrawCollateralError>((
                 post_equity,
                 temp_state.get_reserved_margin_usd(balance_domain),
@@ -655,9 +639,16 @@ fn ensure_withdrawal_retry_matches(
 /// Call only when the plan's transfer is proven not to have happened
 /// ([`TransferOutcome::NotExecuted`]), and remove the plan with it, so the
 /// amount is given back once.
-fn release_reservation(plan: &WithdrawalPlan, fallback_domain: BalanceDomain) {
+///
+/// # Errors
+/// [`AmountOverflow`] when the balance with the amount back does not fit: nothing is given back,
+/// and the caller keeps the plan with its reservation.
+fn release_reservation(
+    plan: &WithdrawalPlan,
+    fallback_domain: BalanceDomain,
+) -> Result<(), AmountOverflow> {
     let Some(tokens) = plan.reserved_amount else {
-        return;
+        return Ok(());
     };
     let balance_domain = plan.reserved_domain.unwrap_or(fallback_domain);
     ACCOUNT_STATES.with(|accounts| {
@@ -665,13 +656,10 @@ fn release_reservation(plan: &WithdrawalPlan, fallback_domain: BalanceDomain) {
         let state = accounts
             .entry(plan.user)
             .or_insert_with(|| AccountState::new(plan.user));
-        let current = state.get_balance(balance_domain, &plan.asset_id);
-        state.set_balance(
-            balance_domain,
-            plan.asset_id.clone(),
-            current.saturating_add(tokens),
-        );
-    });
+        let released = add(state.get_balance(balance_domain, &plan.asset_id), tokens)?;
+        state.set_balance(balance_domain, plan.asset_id.clone(), released);
+        Ok(())
+    })
 }
 
 /// Returns a list of all supported collateral assets with their metrics.
@@ -706,6 +694,7 @@ mod tests {
     use crate::{
         memory::{ACCOUNT_STATES, COLLATERAL_ASSETS, WITHDRAWAL_PLANS},
         types::{
+            errors::AmountOverflow,
             margin::AccountState,
             plans::{
                 PlanStatus, TransferPlan as _, TransferRetry, WithdrawalPlan, WithdrawalPlanParams,
@@ -754,7 +743,7 @@ mod tests {
 
         // The retry names another domain: the amount still goes back where
         // the reservation came from.
-        release_reservation(&plan, BalanceDomain::Playground);
+        release_reservation(&plan, BalanceDomain::Playground).unwrap();
 
         assert_eq!(
             balance(plan.user, BalanceDomain::Settlement),
@@ -768,10 +757,31 @@ mod tests {
         let mut plan = in_flight_withdrawal(71);
         plan.reserved_domain = None;
 
-        release_reservation(&plan, BalanceDomain::Playground);
+        release_reservation(&plan, BalanceDomain::Playground).unwrap();
 
         assert_eq!(balance(plan.user, BalanceDomain::Settlement), 1000);
         assert_eq!(balance(plan.user, BalanceDomain::Playground), RESERVED);
+    }
+
+    /// A balance that cannot take the amount back is left as it is, and the caller is told, so
+    /// it keeps the plan and its reservation.
+    #[test]
+    fn a_release_that_does_not_fit_gives_nothing_back() {
+        let plan = in_flight_withdrawal(72);
+        ACCOUNT_STATES.with(|accounts| {
+            accounts
+                .borrow_mut()
+                .get_mut(&plan.user)
+                .unwrap()
+                .set_balance(BalanceDomain::Settlement, plan.asset_id.clone(), u128::MAX);
+        });
+
+        assert_eq!(
+            release_reservation(&plan, BalanceDomain::Settlement),
+            Err(AmountOverflow)
+        );
+
+        assert_eq!(balance(plan.user, BalanceDomain::Settlement), u128::MAX);
     }
 
     #[test]

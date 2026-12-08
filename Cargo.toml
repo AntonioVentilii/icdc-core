@@ -58,3 +58,10 @@ similar_names = { level = "allow", priority = 1 }
 # dominates integration-test execution runs at -O2. One-time recompile cost.
 [profile.dev.package."*"]
 opt-level = 2
+
+# The canister wasms are built with this profile. With overflow checks on, integer arithmetic that
+# does not fit panics instead of wrapping: on the Internet Computer a panic traps the message and
+# rolls back everything it changed, so no state is ever written from a wrapped figure. Money paths
+# use checked arithmetic and return a typed error before this is reached (docs/ai/patterns.md).
+[profile.release]
+overflow-checks = true
