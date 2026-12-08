@@ -90,9 +90,11 @@ impl LeaderboardWindow {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PnlAggregate {
     /// Net realized `PnL` over the period, in internal USD (`vUSD`) base units:
-    /// the signed sum of each settlement's `cashflow_usd`.
+    /// the signed sum of each settlement's `cashflow_usd` and of the cash each
+    /// redemption of a complete set realised.
     pub realized_pnl: i128,
-    /// Number of settled positions contributing to this aggregate.
+    /// Number of settled positions and redemptions contributing to this
+    /// aggregate.
     pub settled_count: u64,
     /// Number of those settlements that were net positive (`cashflow_usd > 0`).
     /// Lets a front end derive an accuracy / win-rate without exposing the

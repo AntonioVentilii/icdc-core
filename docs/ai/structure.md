@@ -74,6 +74,6 @@ No new top-level folder, crate or `api/` domain without asking.
 
 ## Dependency direction
 
-Inside a canister crate: `lib.rs` → `api/` → domain modules (`trade/`, `account/`, `payoffs/`, `assets/`) → `types/`, `utils/`, `memory.rs` → `shared`. Lower layers must not import from `api/`. Today some do, and new code must not add to it: `utils/series.rs` and `trade/service.rs` return `api::trade::errors::TradeError`, and `types/plans.rs` imports `api::admin::params::FundType`. An error or type a lower layer needs belongs in `types/`.
+Inside a canister crate: `lib.rs` → `api/` → domain modules (`trade/`, `account/`, `payoffs/`, `assets/`) → `types/`, `utils/`, `memory.rs` → `shared`. Lower layers must not import from `api/`. Today some do, and new code must not add to it: `utils/series.rs` and `trade/service.rs` return `api::trade::errors::TradeError`. An error or type a lower layer needs belongs in `types/`.
 
 Migration code is quarantined: only `restore_state` calls it, and nothing in `api/` imports it. The runtime domain migration (moving a user between balance domains) is a product feature in `api/migration/`, not upgrade plumbing.

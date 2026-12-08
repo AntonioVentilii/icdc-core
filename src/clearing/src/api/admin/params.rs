@@ -4,11 +4,7 @@ use shared::types::{
     AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig, DomainPolicy, Price, SeriesId,
 };
 
-#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FundType {
-    Insurance,
-    Treasury,
-}
+pub use crate::types::plans::FundType;
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct WithdrawFundParams {

@@ -1290,6 +1290,7 @@ dependencies = [
  "ic-cdk-macros",
  "icrc-ledger-types",
  "serde",
+ "serde_bytes",
  "shared",
 ]
 

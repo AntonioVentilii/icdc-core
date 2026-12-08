@@ -4,7 +4,10 @@ use shared::types::{asset::errors::AssetError, AssetId, BalanceDomain};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
-    types::user::{User, WithdrawalId},
+    types::{
+        payment::PendingReason,
+        user::{DepositId, User, WithdrawalId},
+    },
     utils::operation_guard::OperationInProgress,
 };
 
@@ -29,6 +32,16 @@ pub enum DepositCollateralError {
     /// Another deposit or withdrawal of the same asset by the caller is still
     /// in flight; retry once it has returned.
     OperationInProgress,
+    /// The deposit id already names a deposit of another asset or amount; a
+    /// retry must repeat the original request.
+    DepositIdInUse {
+        /// The reused deposit id.
+        deposit_id: DepositId,
+    },
+    /// The transfer of this deposit was sent and its outcome is not known
+    /// yet. Nothing is credited before the ledger's history shows it; repeat
+    /// the same request to run another pass.
+    TransferUnresolved(PendingReason),
 }
 
 impl From<ReassignmentConflict> for DepositCollateralError {
@@ -86,6 +99,11 @@ pub enum WithdrawCollateralError {
         /// The underlying whose index is stale.
         underlying: String,
     },
+    /// The transfer of this withdrawal was sent and its outcome is not known
+    /// yet. The amount stays reserved until the ledger pays it or its history
+    /// proves that it did not; the automatic resume, or the same request
+    /// again, runs another pass.
+    TransferUnresolved(PendingReason),
 }
 
 impl From<ReassignmentConflict> for WithdrawCollateralError {

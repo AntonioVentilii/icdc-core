@@ -2,6 +2,7 @@ use candid::Nat;
 use clearing::{
     api::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
+        leaderboard::{params::ListLeaderboardParams, results::LeaderboardPage},
         trade::{
             errors::TradeError,
             params::{
@@ -13,12 +14,14 @@ use clearing::{
     },
     types::{
         errors::CommonError,
+        event::{Event, EventType},
+        leaderboard::LeaderboardWindow,
         margin::Position,
         trade::{LimitOrder, OrderId, Side, TradeId},
         user::User,
     },
 };
-use shared::types::{BalanceDomain, Price};
+use shared::types::{BalanceDomain, OutcomeId, Price};
 
 use crate::utils::{
     assertions::{assert_ok_value, assert_unauthorized},
@@ -876,4 +879,82 @@ fn expired_series_still_allows_complete_set_redemption() {
         matches!(res, Err(TradeError::Common(CommonError::InvalidInput(_)))),
         "redemption must reach the redemption logic rather than the expiry gate, got: {res:?}"
     );
+}
+
+/// A complete set bought on the book below its value and redeemed: the cash
+/// the redemption realises shows in the caller's history as one `Redeemed`
+/// event and counts in the leaderboard, as a settlement's would.
+#[test]
+fn a_redemption_shows_in_the_history_and_the_leaderboard() {
+    let env = TestSetup::with_icp();
+    let (buyer, seller) = (test_user(54), test_user(55));
+    for user in [buyer, seller] {
+        env.deposit_collateral(user, "ICP", Nat::from(10_000_000_000_u128), None);
+    }
+    env.pic.tick();
+    let outcomes = ["A", "B", "C"];
+    let series_id = env.add_categorical_series("REDEEM-EVENT", &outcomes);
+
+    // Ten of every outcome at 0.30: a set costs 0.90 and is worth 1.00.
+    for outcome in outcomes {
+        let res: SubmitMatchedTradeResult = env
+            .clearing
+            .update(
+                env.controller,
+                "submit_matched_trade",
+                (SubmitMatchedTradeParams {
+                    trade_id: TradeId::from(format!("set-{outcome}")),
+                    series_id: series_id.clone(),
+                    outcome_id: Some(OutcomeId::from(outcome.to_owned())),
+                    buyer: buyer.into(),
+                    seller: seller.into(),
+                    qty: 10,
+                    price: Price::new(300_000, 6),
+                    buyer_unblock_amount: None,
+                    seller_unblock_amount: None,
+                },),
+            )
+            .unwrap();
+        assert!(matches!(res, SubmitMatchedTradeResult::Ok(_)), "{res:?}");
+    }
+
+    let redeemed: Result<bool, TradeError> = env
+        .clearing
+        .update(buyer, "redeem_complete_set", (series_id.clone(), 10_i128))
+        .unwrap();
+    assert!(matches!(redeemed, Ok(true)), "got {redeemed:?}");
+
+    let history: Vec<Event> = env.clearing.query(buyer, "get_trade_history", ()).unwrap();
+    let redemptions: Vec<&Event> = history
+        .iter()
+        .filter(|event| matches!(event.event_type, EventType::Redeemed))
+        .collect();
+    assert_eq!(redemptions.len(), 1, "history: {history:?}");
+    assert_eq!(redemptions[0].series_id, series_id);
+    assert_eq!(redemptions[0].qty, 10_000, "ten sets, 0.10 gained on each");
+    // The seller redeemed nothing.
+    let history: Vec<Event> = env.clearing.query(seller, "get_trade_history", ()).unwrap();
+    assert!(history
+        .iter()
+        .all(|event| !matches!(event.event_type, EventType::Redeemed)));
+
+    let standings: LeaderboardPage = env
+        .clearing
+        .query(
+            buyer,
+            "list_leaderboard",
+            (ListLeaderboardParams {
+                window: LeaderboardWindow::AllTime,
+                members: None,
+                start_after: None,
+                limit: None,
+            },),
+        )
+        .unwrap();
+    let entry = standings
+        .items
+        .iter()
+        .find(|entry| entry.principal == buyer)
+        .expect("the redemption must rank the buyer");
+    assert_eq!(entry.realized_pnl, 10_000);
 }

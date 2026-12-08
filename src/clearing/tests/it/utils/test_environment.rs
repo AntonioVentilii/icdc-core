@@ -78,6 +78,9 @@ pub struct ArchiveOptions {
     pub cycles_for_archive_creation: Option<u64>,
 }
 
+/// What the clearing knew at one moment (see [`TestSetup::remember_clearing`]).
+pub struct ClearingMemory(Vec<u8>);
+
 pub struct TestSetup {
     pub pic: Arc<PocketIc>,
     pub clearing: PicCanister,
@@ -239,6 +242,47 @@ impl TestSetup {
 
     fn build(ledgers: LedgerSet) -> Self {
         ledgers.snapshot().restore()
+    }
+
+    /// Makes the ledger of `asset_id` unreachable: a call to it fails in
+    /// transit, so its caller cannot tell what happened.
+    pub fn stop_ledger(&self, asset_id: &str) {
+        self.pic
+            .stop_canister(self.ledgers[asset_id].canister_id(), Some(self.controller))
+            .expect("stopping the ledger failed");
+    }
+
+    /// Makes the ledger of `asset_id` reachable again.
+    pub fn start_ledger(&self, asset_id: &str) {
+        self.pic
+            .start_canister(self.ledgers[asset_id].canister_id(), Some(self.controller))
+            .expect("starting the ledger failed");
+    }
+
+    /// Records what the clearing knows now, to go back to with
+    /// [`Self::forget_since`].
+    pub fn remember_clearing(&self) -> ClearingMemory {
+        let snapshot = self
+            .pic
+            .take_canister_snapshot(self.clearing.canister_id(), Some(self.controller), None)
+            .expect("taking a snapshot of the clearing failed");
+        ClearingMemory(snapshot.id)
+    }
+
+    /// Puts the clearing back to what it knew at `memory`, while the ledgers
+    /// keep everything that happened since: the clearing as it would be had
+    /// the answers to the calls it made in between never reached it.
+    pub fn forget_since(&self, memory: &ClearingMemory) {
+        let clearing = self.clearing.canister_id();
+        self.pic
+            .stop_canister(clearing, Some(self.controller))
+            .expect("stopping the clearing failed");
+        self.pic
+            .load_canister_snapshot(clearing, Some(self.controller), memory.0.clone())
+            .expect("loading the snapshot of the clearing failed");
+        self.pic
+            .start_canister(clearing, Some(self.controller))
+            .expect("starting the clearing failed");
     }
 
     fn deploy(ledgers: LedgerSet) -> Self {
@@ -461,6 +505,34 @@ fn deploy_ckusdc_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanist
     builder.arg = encode_one(ckusdc_ledger_arg).unwrap();
     builder.controllers = Some(vec![controller]);
     builder.deploy_to(&pic.clone())
+}
+
+/// Deploys a ledger whose minting account is `minting_account`, so a transfer
+/// that principal sends mints.
+pub fn deploy_ledger_minted_by(env: &TestSetup, minting_account: Principal) -> PicCanister {
+    let ledger_arg = LedgerArg::Init(LedgerInitArg {
+        token_symbol: "MINT".to_owned(),
+        token_name: "Minted".to_owned(),
+        transfer_fee: Nat::from(10_u64),
+        decimals: Some(8),
+        metadata: vec![],
+        feature_flags: Some(FeatureFlags { icrc2: true }),
+        minting_account: ICRC1Account {
+            owner: minting_account,
+            subaccount: None,
+        },
+        initial_balances: vec![],
+        archive_options: standard_archive_options(env.controller),
+    });
+
+    let mut builder = PicCanisterBuilder::new("minted_ledger");
+    builder.wasm_path = PicCanister::workspace_dir()
+        .join("target/ic/ledger.wasm")
+        .to_string_lossy()
+        .to_string();
+    builder.arg = encode_one(ledger_arg).unwrap();
+    builder.controllers = Some(vec![env.controller]);
+    builder.deploy_to(&env.pic.clone())
 }
 
 pub fn test_user(id: u8) -> Principal {

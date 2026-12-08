@@ -23,8 +23,8 @@ use shared::types::{
     },
     evm::NativeEvmAsset,
     series::{AddSeriesParams, AddSeriesResult, ForkSeriesParams},
-    Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig, DecimalValue, Description,
-    PayoffType, PayoutUnit, Price, Resolution, SeriesId, TradingAccess,
+    Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig, DecimalValue, Description, Outcome,
+    OutcomeId, PayoffType, PayoutUnit, Price, Resolution, SeriesId, TradingAccess,
 };
 
 use super::{
@@ -89,6 +89,8 @@ pub trait TradeHelperTrait {
         underlying: &str,
         strike_value: u128,
     ) -> SeriesId;
+    /// Registers a categorical series with one outcome per name.
+    fn add_categorical_series(&self, underlying: &str, outcomes: &[&str]) -> SeriesId;
     fn add_scheduled_binary_series(
         &self,
         underlying: &str,
@@ -393,6 +395,43 @@ impl TradeHelperTrait for TestSetup {
         };
 
         register_series(self, series_params)
+    }
+
+    fn add_categorical_series(&self, underlying: &str, outcomes: &[&str]) -> SeriesId {
+        register_series(
+            self,
+            AddSeriesParams {
+                resolution: Resolution::new("Resolved per oracle at expiry"),
+                underlying: underlying.to_owned(),
+                balance_domain: BalanceDomain::Settlement,
+                expiry_ns: DEFAULT_TEST_EXPIRY_NS,
+                start_ns: None,
+                payoff_type: PayoffType::Categorical,
+                strike: None,
+                settlement_cap: None,
+                price_precision: 6,
+                payout_unit: PayoutUnit::usd(),
+                oracle_source: "Chainlink".to_owned(),
+                title: format!("{underlying} Categorical"),
+                description: Description::plain("Test"),
+                outcomes: Some(
+                    outcomes
+                        .iter()
+                        .map(|name| Outcome {
+                            id: OutcomeId::from((*name).to_owned()),
+                            title: (*name).to_owned(),
+                            description: None,
+                            icon_url: None,
+                        })
+                        .collect(),
+                ),
+                icon_url: None,
+                banner_url: None,
+                trading_access: vec![],
+                engine_id: None,
+                locale: None,
+            },
+        )
     }
 
     fn add_option_series(

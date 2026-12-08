@@ -17,8 +17,8 @@ pub struct GetFundsResult {
     pub treasury: BTreeMap<AssetId, u128>,
 }
 
-/// Withdrawal plans whose transfer has not landed after every automatic
-/// attempt (see `list_stalled_withdrawals`).
+/// Withdrawal plans whose transfer is still unresolved after many passes
+/// (see `list_stalled_withdrawals`). Each is still retried.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct StalledWithdrawals {
     /// Collateral withdrawals, still holding their reservation.
