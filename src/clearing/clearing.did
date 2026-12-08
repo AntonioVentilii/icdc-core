@@ -164,6 +164,13 @@ type AssetError = variant {
 		// The amount required for the operation.
 		required : nat
 	};
+	// The ledger refused the transfer because its `created_at_time` lies
+	// before the ledger's deduplication window. This call moved nothing, and
+	// the ledger will refuse every later copy of the same transfer too.
+	TransferExpired : record {
+		// The ledger method that refused the request.
+		method : text
+	};
 	// Overflow during internal balance calculations.
 	MathOverflow;
 	// The asset identifier is invalid or incorrectly formatted.
@@ -179,6 +186,14 @@ type AssetError = variant {
 	};
 	// The asset variant is incompatible with the current handler.
 	InvalidAssetForHandler;
+	// The ledger offers no history this canister can read: neither the
+	// ICRC-3 block log (`icrc3_get_blocks`) nor the ICP ledger's
+	// `query_blocks`. A transfer on it could not be resolved if its answer
+	// were lost, so none is sent until the ledger offers one of the two.
+	LedgerHistoryUnsupported : record {
+		// What the ledger was asked and what it answered.
+		reason : text
+	};
 	// The specified asset is not supported.
 	UnsupportedAsset
 };
@@ -263,8 +278,17 @@ type CalendarEventsResult = variant {
 	Err : RiskError
 };
 type CancelFundWithdrawalError = variant {
+	// The plan's asset is no longer listed, so its ledger cannot be asked.
+	AssetNotFound;
 	PlanNotFound;
+	// The transfer was sent and the ledger's history does not settle yet
+	// whether it happened, so nothing is given back to the fund. Cancel
+	// again later; the reason says what is missing.
+	TransferUnresolved : PendingReason;
 	InvalidPlanStatus;
+	// The ledger's history holds the transfer: the withdrawal was paid, in
+	// this block, and is now recorded as such.
+	AlreadyPaid : record { block_index : nat };
 	// The withdrawal is being executed right now; cancelling it could refund
 	// a transfer that is about to land.
 	OperationInProgress;
@@ -352,6 +376,16 @@ type DepositCollateralError = variant {
 		// The principal whose account is being reassigned.
 		user : principal
 	};
+	// The deposit id already names a deposit of another asset or amount; a
+	// retry must repeat the original request.
+	DepositIdInUse : record {
+		// The reused deposit id.
+		deposit_id : text
+	};
+	// The transfer of this deposit was sent and its outcome is not known
+	// yet. Nothing is credited before the ledger's history shows it; repeat
+	// the same request to run another pass.
+	TransferUnresolved : PendingReason;
 	// Another deposit or withdrawal of the same asset by the caller is still
 	// in flight; retry once it has returned.
 	OperationInProgress
@@ -432,6 +466,10 @@ type Event = record {
 };
 // Categories of significant events in the clearing system.
 type EventType = variant {
+	// A complete set of a categorical series was redeemed at its value
+	// before settlement. Like a `Settled` event, its `qty` is the signed cash
+	// the redemption realised.
+	Redeemed;
 	// A new order was recorded.
 	OrderPlaced;
 	// A trade was matched and executed.
@@ -462,6 +500,7 @@ type FreezePositionForTransferResult = variant {
 	// The position may not be frozen; it is left as it was.
 	Err : TradeError
 };
+// The fund an administrative withdrawal draws on.
 type FundType = variant { Insurance; Treasury };
 // A plan for processing an admin fund withdrawal in the background.
 type FundWithdrawalPlan = record {
@@ -469,6 +508,8 @@ type FundWithdrawalPlan = record {
 	request_id : text;
 	status : PlanStatus;
 	fund_type : FundType;
+	// See [`WithdrawalPlan::trace`].
+	trace : opt TransferTrace;
 	idempotency_ns : PaymentIdempotency;
 	// The asset (network and ledger) the transfer is paid in, pinned when
 	// the amount is reserved or deducted, so a resend reaches the ledger that
@@ -1082,6 +1123,26 @@ type PendingActionView = record {
 type PendingActionsResult = variant {
 	Ok : vec PendingActionView;
 	Err : RiskError
+};
+// Why a plan's transfer is still unresolved.
+type PendingReason = variant {
+	// The ledger's history does not hold the transfer, and the ledger can
+	// still execute it. It is resolved once the ledger pays it or refuses it
+	// as too old.
+	NotInHistoryYet;
+	// The transfer was sent and its outcome is unknown: the call failed in
+	// transit or its answer could not be read.
+	OutcomeUnknown : record { error : AssetError };
+	// The ledger's history could not be read. A ledger that offers no
+	// ICRC-3 block log keeps answering this until a reader for its history
+	// exists.
+	HistoryUnavailable : record { error : AssetError };
+	// The search of the ledger's history has not reached the tip yet; the
+	// next pass continues from `next_block`.
+	Reconciling : record { next_block : nat64; log_length : nat64 };
+	// The ledger refused this attempt, but an earlier one is unresolved, so
+	// nothing is undone before the ledger's history settles it.
+	RefusedWhileUnresolved : record { error : AssetError }
 };
 // The execution status of a background operation plan.
 type PlanStatus = variant {
@@ -1723,8 +1784,8 @@ type SocialReward = record {
 	// An optional icon URL for the reward.
 	icon_url : opt text
 };
-// Withdrawal plans whose transfer has not landed after every automatic
-// attempt (see `list_stalled_withdrawals`).
+// Withdrawal plans whose transfer is still unresolved after many passes
+// (see `list_stalled_withdrawals`). Each is still retried.
 type StalledWithdrawals = record {
 	// Treasury withdrawals, still deducted from the fund.
 	funds : vec FundWithdrawalPlan;
@@ -1985,6 +2046,22 @@ type TransferRetry = record {
 	// Start of the last attempt, in nanoseconds since the epoch.
 	last_attempt_ns : nat64
 };
+// What a plan records about its ledger transfer, so that an attempt whose
+// outcome is unknown is resolved against the ledger's history.
+type TransferTrace = record {
+	// The ledger has refused the transfer as too old, so it can no longer
+	// execute: once the history up to the tip has been searched without
+	// finding it, it is proven not to have happened.
+	expired : bool;
+	// Why the transfer is still unresolved after the last pass, if it is.
+	pending : opt PendingReason;
+	// The transfer is in no block below this index: the blocks below it
+	// either existed before the first attempt or have been searched.
+	next_block : nat64;
+	// The memo every attempt carries. `None` on a plan whose first attempts
+	// were sent before memos existed: a resend must repeat them exactly.
+	memo : opt blob
+};
 // The mark parameters in force for an underlying: its own, or the defaults.
 type UnderlyingMarkParamsView = record {
 	underlying : text;
@@ -2088,6 +2165,11 @@ type WithdrawCollateralError = variant {
 		// The principal whose account is being reassigned.
 		user : principal
 	};
+	// The transfer of this withdrawal was sent and its outcome is not known
+	// yet. The amount stays reserved until the ledger pays it or its history
+	// proves that it did not; the automatic resume, or the same request
+	// again, runs another pass.
+	TransferUnresolved : PendingReason;
 	// Another deposit or withdrawal of the same asset by the caller is still
 	// in flight; retry once it has returned.
 	OperationInProgress
@@ -2115,6 +2197,11 @@ type WithdrawFundError = variant {
 	// The insurance fund backs the default waterfall and is never withdrawn
 	// through an administrative path; only the waterfall draws on it.
 	InsuranceFundLocked;
+	// The transfer was sent and its outcome is not known yet. The fund stays
+	// deducted until the ledger pays it or its history proves that it did
+	// not; the automatic resume, or the same request again, runs another
+	// pass.
+	TransferUnresolved : PendingReason;
 	// Another call on the same withdrawal request is still in flight; retry
 	// once it has returned.
 	OperationInProgress;
@@ -2133,6 +2220,9 @@ type WithdrawFundResult = variant { Ok : nat; Err : WithdrawFundError };
 type WithdrawalPlan = record {
 	// Current execution status of the plan.
 	status : PlanStatus;
+	// The memo of the transfer and how far the ledger's history has been
+	// searched for it. `None` until the first pass after this field existed.
+	trace : opt TransferTrace;
 	// Idempotency key in nanoseconds for ledger transfers.
 	idempotency_ns : PaymentIdempotency;
 	// The asset (network and ledger) the transfer is paid in, pinned when
@@ -2250,8 +2340,9 @@ service : (Config) -> {
 	// Unlike [`list_leaderboard`], the arbitrary window cannot use the
 	// `(window, period)` index, so this scans the raw `EVENTS` log once:
 	// `O(events)`, the same cost class as [`get_trade_history`] and the
-	// post-upgrade leaderboard rebuild. Only `Settled` events count; a `Settled`
-	// event's `qty` is the position's signed `cashflow_usd`, so a win is
+	// post-upgrade leaderboard rebuild. Only events that realise cash count
+	// (`Settled`, and `Redeemed` for a complete set redeemed early); the `qty`
+	// of such an event is the signed cash it realised, so a win is
 	// `qty > 0`, matching the leaderboard's rule exactly. Pass `series_ids` to
 	// scope the count to a set of series (e.g. one market category); `None`
 	// counts every series. Guarded by `caller_is_not_anonymous`, matching the
@@ -2299,7 +2390,15 @@ service : (Config) -> {
 	// Opens a history upload for an underlying, recording where the data comes from. Returns the
 	// upload id.
 	begin_history_upload : (BeginHistoryUploadParams) -> (RiskIdResult);
-	// Cancels a stuck fund withdrawal and refunds the internal ledger balance.
+	// Cancels a fund withdrawal that was not paid and gives its amount back to
+	// the fund.
+	//
+	// A plan that never sent a transfer is cancelled at once. One that did is
+	// first looked up in the ledger's history, without sending anything: found,
+	// it is recorded as paid and the cancel is refused with the block; proven
+	// not to have happened (the ledger no longer accepts it and its history does
+	// not hold it), the fund is refunded; otherwise the cancel is refused and
+	// nothing changes.
 	//
 	// This method is gated to canister controllers.
 	cancel_fund_withdrawal : (CancelFundWithdrawalParams) -> (
@@ -2420,7 +2519,8 @@ service : (Config) -> {
 	// Returns the public settlement progress for a derivative series without exposing user positions.
 	get_settlement_status : (text) -> (opt SettlementStatusView) query;
 	// Retrieves the trade history for the caller. Returns events that move the
-	// user's economic position: executed trades, settlements, and liquidations.
+	// user's economic position: executed trades, settlements, liquidations and
+	// redemptions of complete sets.
 	// Order-placement events are excluded so the response is bounded to events
 	// that materially settle cashflow.
 	//
@@ -2538,9 +2638,9 @@ service : (Config) -> {
 	// keyed by `SeriesId`), so paging with the previous response's `next_cursor`
 	// is stable as long as the underlying set is not mutated mid-traversal.
 	list_settled_series : (ListSettledSeriesParams) -> (SettledSeriesPage) query;
-	// Withdrawal plans, of collateral and of the Treasury, whose transfer has not
-	// landed after every automatic attempt. Each needs an operator: check the
-	// ledger for the transfer, then let the owner retry or cancel it.
+	// Withdrawal plans, of collateral and of the Treasury, whose transfer is
+	// still unresolved after many passes. Each is still retried, and each says on
+	// its trace why it is pending; an operator looks at the ledger it names.
 	//
 	// This method is gated to canister controllers.
 	list_stalled_withdrawals : () -> (StalledWithdrawals) query;

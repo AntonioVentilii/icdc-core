@@ -2,11 +2,23 @@ use shared::types::{asset::errors::AssetError, Asset};
 
 use crate::{
     assets::{
-        asset::params::{AssetBalanceOfParams, AssetTransferFromParams, AssetTransferParams},
+        asset::params::{
+            AssetBalanceOfParams, AssetTransferFromParams, AssetTransferParams, PlannedTransfer,
+        },
         evm, icrc,
+        icrc::history::HistoryScan,
+        types::AssetAmount,
     },
     memory::CONFIG,
 };
+
+/// What a handler answers when asked for the history of a network it cannot
+/// read yet.
+fn no_history_reader() -> AssetError {
+    AssetError::LedgerHistoryUnsupported {
+        reason: "no reader for the transfer history of an EVM network".to_owned(),
+    }
+}
 
 /// A unified handler for different types of assets (e.g., ICRC-1, ICRC-2).
 pub enum AssetHandler {
@@ -41,6 +53,75 @@ impl AssetHandler {
         match self {
             AssetHandler::Icrc(h) => h.transfer_from(params).await,
             AssetHandler::Evm(h) => h.transfer_from(params),
+        }
+    }
+
+    /// Sends `transfer` as its plan holds it: the same amount, accounts, memo
+    /// and `created_at_time` on every attempt, so the ledger deduplicates a
+    /// resend.
+    pub async fn send(&self, transfer: &PlannedTransfer<'_>) -> Result<u128, AssetError> {
+        let amount = AssetAmount::Fixed(transfer.amount);
+        let created_at_time_ns = Some(transfer.created_at_time_ns);
+        match &transfer.spender {
+            Some(spender) => {
+                self.transfer_from(AssetTransferFromParams {
+                    asset: transfer.asset,
+                    spender: spender.clone(),
+                    from: transfer.from.clone(),
+                    to: transfer.to.clone(),
+                    amount,
+                    created_at_time_ns,
+                    memo: transfer.memo.clone(),
+                })
+                .await
+            }
+            None => {
+                self.transfer(AssetTransferParams {
+                    asset: transfer.asset,
+                    asset_id: transfer.asset_id,
+                    from: transfer.from.clone(),
+                    to: transfer.to.clone(),
+                    amount,
+                    created_at_time_ns,
+                    memo: transfer.memo.clone(),
+                })
+                .await
+            }
+        }
+    }
+
+    /// Searches the ledger's history for `transfer`, from block `from_block`
+    /// on.
+    pub async fn find(
+        &self,
+        transfer: &PlannedTransfer<'_>,
+        from_block: u64,
+    ) -> Result<HistoryScan, AssetError> {
+        match self {
+            AssetHandler::Icrc(h) => h.find(transfer, from_block).await,
+            AssetHandler::Evm(_) => Err(no_history_reader()),
+        }
+    }
+
+    /// Checks that a transfer of `asset` could be found in its ledger's
+    /// history. A plan sends nothing on an asset that fails this: an answer
+    /// lost on it could never be resolved.
+    pub async fn ensure_history(&self, asset: &Asset) -> Result<(), AssetError> {
+        match self {
+            AssetHandler::Icrc(h) => h.ensure_history(asset).await,
+            AssetHandler::Evm(_) => Err(no_history_reader()),
+        }
+    }
+
+    /// Whether the ledger says `transfer` lies before its deduplication
+    /// window and can no longer execute. Never sends the transfer itself.
+    pub async fn probe_expired(&self, transfer: &PlannedTransfer<'_>) -> Result<bool, AssetError> {
+        match self {
+            AssetHandler::Icrc(h) => {
+                h.probe_expired(transfer.asset, transfer.created_at_time_ns)
+                    .await
+            }
+            AssetHandler::Evm(_) => Err(no_history_reader()),
         }
     }
 

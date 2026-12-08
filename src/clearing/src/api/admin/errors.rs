@@ -1,10 +1,14 @@
-use candid::CandidType;
+use candid::{CandidType, Nat};
 use serde::{Deserialize, Serialize};
 use shared::types::{asset::errors::AssetError, AssetId};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
-    types::{errors::CommonError, user::User},
+    types::{
+        errors::{AmountOverflow, CommonError},
+        payment::PendingReason,
+        user::User,
+    },
     utils::operation_guard::OperationInProgress,
 };
 
@@ -19,6 +23,11 @@ pub enum WithdrawFundError {
     /// Another call on the same withdrawal request is still in flight; retry
     /// once it has returned.
     OperationInProgress,
+    /// The transfer was sent and its outcome is not known yet. The fund stays
+    /// deducted until the ledger pays it or its history proves that it did
+    /// not; the automatic resume, or the same request again, runs another
+    /// pass.
+    TransferUnresolved(PendingReason),
 }
 
 impl From<OperationInProgress> for WithdrawFundError {
@@ -35,6 +44,23 @@ pub enum CancelFundWithdrawalError {
     /// The withdrawal is being executed right now; cancelling it could refund
     /// a transfer that is about to land.
     OperationInProgress,
+    /// The ledger's history holds the transfer: the withdrawal was paid, in
+    /// this block, and is now recorded as such.
+    AlreadyPaid {
+        block_index: Nat,
+    },
+    /// The transfer was sent and the ledger's history does not settle yet
+    /// whether it happened, so nothing is given back to the fund. Cancel
+    /// again later; the reason says what is missing.
+    TransferUnresolved(PendingReason),
+    /// The plan's asset is no longer listed, so its ledger cannot be asked.
+    AssetNotFound,
+}
+
+impl From<AmountOverflow> for CancelFundWithdrawalError {
+    fn from(overflow: AmountOverflow) -> Self {
+        Self::Common(overflow.into())
+    }
 }
 
 impl From<OperationInProgress> for CancelFundWithdrawalError {

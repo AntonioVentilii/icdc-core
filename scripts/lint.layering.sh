@@ -39,7 +39,6 @@ BASELINE=(
   src/clearing/src/account/reassignment.rs
   src/clearing/src/account/service.rs
   src/clearing/src/trade/service.rs
-  src/clearing/src/types/plans.rs
   src/clearing/src/utils/series.rs
 )
 

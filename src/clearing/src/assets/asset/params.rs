@@ -25,6 +25,8 @@ pub struct AssetTransferParams<'a> {
     pub amount: AssetAmount,
     /// Optional timestamp in nanoseconds for ledger idempotency.
     pub created_at_time_ns: Option<u64>,
+    /// Optional memo, the same on every attempt of one plan.
+    pub memo: Option<Vec<u8>>,
 }
 
 /// Parameters for an asset transfer from a spender's allowance.
@@ -41,4 +43,28 @@ pub struct AssetTransferFromParams<'a> {
     pub amount: AssetAmount,
     /// Optional timestamp in nanoseconds for ledger idempotency.
     pub created_at_time_ns: Option<u64>,
+    /// Optional memo, the same on every attempt of one plan.
+    pub memo: Option<Vec<u8>>,
+}
+
+/// The one transfer a plan asks a ledger for, as every attempt sends it and
+/// as the ledger's history records it.
+pub struct PlannedTransfer<'a> {
+    /// The asset to transfer.
+    pub asset: &'a Asset,
+    /// The identifier of the asset, for the cached transfer fee.
+    pub asset_id: &'a AssetId,
+    /// The account whose allowance is spent, when the transfer is a
+    /// `transfer_from`; `None` for a plain transfer.
+    pub spender: Option<AssetAccount>,
+    /// The source account.
+    pub from: AssetAccount,
+    /// The destination account.
+    pub to: AssetAccount,
+    /// The amount to transfer.
+    pub amount: u128,
+    /// The memo of the plan; `None` only for a plan first sent without one.
+    pub memo: Option<Vec<u8>>,
+    /// The `created_at_time` of the plan.
+    pub created_at_time_ns: u64,
 }

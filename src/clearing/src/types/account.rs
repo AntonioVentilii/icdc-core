@@ -3,6 +3,7 @@ use candid::Principal;
 use crate::types::user::User;
 
 /// Represents an externally controlled account.
+#[derive(Clone)]
 pub enum ExternalAssetAccount {
     /// A simple principal.
     Principal(Principal),
@@ -16,6 +17,7 @@ pub enum ExternalAssetAccount {
 }
 
 /// Represents an asset account within the system.
+#[derive(Clone)]
 pub enum AssetAccount {
     /// A user's internal clearing account.
     UserClearing(User),

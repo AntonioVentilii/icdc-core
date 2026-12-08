@@ -31,7 +31,7 @@ Every money amount and every quantity in the clearing is computed with checked a
 
 **Decision 7: settlement accounting stops where a cash balance does not fit.** `prepare_settlement_impl` checks every figure before it removes a position, including the cash balance each account will end with. The accounting then runs over several messages, and balances can move in between, so `apply_settlement_accounting_logic` checks again and returns `SettlementError::MathOverflow` with its cursor on that position. The caller stores the plan before it returns the error, so the positions already applied are never applied again, and the plan resumes from there. Runner-up: rely on the check of the plan and on the trap of the release profile; a trap would roll back the batch and hide the reason.
 
-**Decision 8: a refund that does not fit is not booked.** When a ledger refuses a withdrawal and the amount goes back to the balance (or to the fund), a balance that would not fit leaves the plan as it is, holding its reservation, as when the outcome of the transfer is unknown. `cancel_fund_withdrawal` returns `MathOverflow` and keeps the plan. Runner-up: saturate, which would write a figure that is not the sum.
+**Decision 8: a refund that does not fit is not booked.** When a withdrawal's transfer is proven not to have happened (`TransferOutcome::NotExecuted`, [`ledger-transfer-reconciliation-implementation.md`](ledger-transfer-reconciliation-implementation.md)), the amount goes back to the balance it was reserved from, or to the fund, and the plan is removed. A balance that would not fit the amount back is left as it is and the plan is kept with its reservation, so a later call sends the transfer again: `withdraw_collateral`, `withdraw_fund` and `cancel_fund_withdrawal` return `MathOverflow`. Runner-up: saturate, which would write a figure that is not the sum.
 
 **Decision 9: reporting aggregates are not amounts.** The traded volume of a series, the candles and the leaderboard totals are derived indexes, rebuilt from the event log at every upgrade and read by queries. They saturate (`SeriesVolumeAggregate::record` already did; `PnlAggregate::record` now does), so a statistic can never stop a trade or a settlement. The sums of the metrics endpoint are left as they are, behind the trap of the release profile. Runner-up: typed errors on those queries.
 
@@ -97,7 +97,7 @@ What an account reserves in a balance domain equals the sum of what its position
 
 ## 3. Wasm size
 
-Release wasms from `npm run build`, before this change and with it. Registry and minter are not otherwise changed, so their difference is the flag alone; the clearing's difference includes the code of this plan.
+Release wasms from `npm run build`, before this change and with it, both measured before the ledger transfer reconciliation was merged into this branch. Registry and minter are not otherwise changed, so their difference is the flag alone; the clearing's difference includes the code of this plan.
 
 | Canister | Before (bytes) | After (bytes) | Change | Before, gzip | After, gzip | Change |
 | -------- | -------------- | ------------- | ------ | ------------ | ----------- | ------ |
@@ -140,4 +140,4 @@ Integration (PocketIC, `tests/it/checked_amounts.rs`):
 
 ## 7. Docs
 
-`docs/ai/patterns.md` gains "Amounts"; `docs/ai/reusability.md` lists the helpers, the one `scale_price`, `check_quantity` and `AmountOverflow`; `docs/ai/domain.md` gains the two invariants; `docs/ai/testing.md` adds the limits of the integer range to the mandatory coverage; `docs/ai/structure.md` names the new helper file; `docs/ai/pr-and-ci.md` lowers the function-length ratchet from 238 to 164 lines, which the shorter `apply_trade` allows.
+`docs/ai/patterns.md` gains "Amounts"; `docs/ai/reusability.md` lists the helpers, the one `scale_price`, `check_quantity` and `AmountOverflow`; `docs/ai/domain.md` gains the two invariants; `docs/ai/testing.md` adds the limits of the integer range to the mandatory coverage; `docs/ai/structure.md` names the new helper file; `docs/ai/pr-and-ci.md` lowers the function-length ratchet from 238 to 149 lines (`add_series_impl` in the registry is now the longest), which the shorter `apply_trade` allows.
