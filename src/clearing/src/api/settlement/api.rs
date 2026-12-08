@@ -26,7 +26,7 @@ use crate::{
         TREASURY,
     },
     payoffs::{fees::calculate_settlement_fee, get_settlement_value},
-    trade::orders::cancel_resting_orders,
+    trade::{novation::series_lock, orders::cancel_resting_orders},
     types::{
         errors::CommonError,
         event::{Event, EventType},
@@ -450,6 +450,10 @@ pub(crate) fn prepare_settlement_impl(
     insurance_fund_fee_ratio: u16,
     protocol_fee_ratio: u16,
 ) -> Result<SettlementPlan, SettlementError> {
+    if let Some(transfer_id) = series_lock(series_id) {
+        return Err(SettlementError::PositionTransferPending(transfer_id));
+    }
+
     let mut total_insurance_fee: u128 = 0;
     let mut total_protocol_fee: u128 = 0;
     let mut total_net_payoff: u128 = 0;

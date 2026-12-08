@@ -16,6 +16,7 @@ mod ledger_history;
 mod marks;
 mod migration;
 mod minter;
+mod novation;
 mod options;
 mod oracle_engine;
 mod prices;

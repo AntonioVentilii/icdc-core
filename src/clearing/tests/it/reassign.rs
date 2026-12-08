@@ -16,13 +16,13 @@ use clearing::{
         },
         trade::{
             errors::TradeError,
-            params::{FreezePositionForTransferParams, ListOrdersParams, SubmitMarketOrderParams},
-            results::{FreezePositionForTransferResult, SubmitMatchedTradeResult},
+            params::{ListOrdersParams, SubmitMarketOrderParams},
+            results::SubmitMatchedTradeResult,
         },
     },
     types::{
         margin::Position,
-        trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
+        trade::{LimitOrder, OrderId, Side, TradeId},
         user::{DepositId, User, WithdrawalId},
     },
     utils::account::derive_user_subaccount_for_canister,
@@ -466,63 +466,6 @@ fn admin_reassign_account_rejects_open_orders() {
         settlement_equity(&env, user_a),
         GetAccountStateResult::Ok(_)
     ));
-}
-
-#[test]
-fn admin_reassign_account_rejects_frozen_position_transfers() {
-    let env = TestSetup::with_icp();
-    let user_a = test_user(54);
-    let user_b = test_user(55);
-    let new_owner = fresh_owner(95);
-
-    let deposit = 10_000_000_000_u128;
-    env.deposit_collateral(user_a, "ICP", Nat::from(deposit), None);
-    env.deposit_collateral(user_b, "ICP", Nat::from(deposit), None);
-    env.pic.tick();
-
-    let series_id = open_matched_position(&env, user_a, user_b, "REASSIGN-FROZEN");
-
-    let proof: FreezePositionForTransferResult = env
-        .clearing
-        .update(
-            env.controller,
-            "freeze_position_for_transfer",
-            (FreezePositionForTransferParams {
-                transfer_id: TransferId::from("reassign_frozen".to_owned()),
-                user: User(user_a),
-                series_id,
-                outcome_id: None,
-                valuation_price: None,
-            },),
-        )
-        .unwrap();
-    assert!(
-        matches!(proof, FreezePositionForTransferResult::Ok(Some(_))),
-        "the position must be frozen for the test"
-    );
-
-    let balance_before = settlement_balance(&env, user_a, "ICP");
-    let old_custody = custody_account(&env, user_a);
-    let new_custody = custody_account(&env, new_owner);
-
-    let res = reassign(&env, env.controller, "reassign_frozen", user_a, new_owner).unwrap();
-    assert!(
-        matches!(
-            res,
-            ReassignAccountResult::Err(ReassignAccountError::PendingPositionTransfersExist)
-        ),
-        "got {res:?}"
-    );
-
-    // Both sides are exactly as they were: the proof is bound to the old
-    // principal, so neither the maps nor the custody funds may move.
-    assert_eq!(settlement_balance(&env, user_a, "ICP"), balance_before);
-    assert_eq!(ledger_balance(&env, "ICP", old_custody), deposit);
-    assert_eq!(ledger_balance(&env, "ICP", new_custody), 0);
-    match settlement_equity(&env, new_owner) {
-        GetAccountStateResult::Err(AccountStateError::NoAccountStateFound) => {}
-        other => panic!("expected NoAccountStateFound for the new owner, got {other:?}"),
-    }
 }
 
 #[test]

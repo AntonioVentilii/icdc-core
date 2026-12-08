@@ -942,6 +942,10 @@ type UpdateTradingAccessParams = record {
 	trading_access : vec TradingAccess
 };
 service : {
+	// Lists `clearing` as a clearing canister. Listing one already listed changes nothing.
+	//
+	// This method is gated to canister controllers.
+	add_clearing : (principal) -> ();
 	// Adds admin principals to an Engine. Engine admins or controllers may call this.
 	add_engine_admins : (UpdateEngineAdminsParams) -> (EngineResult);
 	// Adds one or more principals to an existing group's admin set.
@@ -1061,6 +1065,8 @@ service : {
 	// The role must be in the Engine's `allowed_roles` set. Only Engine admins
 	// or controllers may grant roles.
 	grant_engine_role : (GrantEngineRoleParams) -> (EngineResult);
+	// Whether `principal` is a listed clearing canister.
+	is_clearing : (principal) -> (bool) query;
 	// Checks whether a principal is a member of a specific group.
 	//
 	// Returns `false` if the group does not exist or if the principal is not a member.
@@ -1093,6 +1099,8 @@ service : {
 	// Public query, open to any caller. Called by the clearing canister during
 	// `submit_limit_order` / `submit_market_order` for restricted series.
 	is_trading_authorized : (principal, text) -> (bool) query;
+	// The listed clearing canisters, in principal order.
+	list_clearings : () -> (vec principal) query;
 	// Lists all registered Engines.
 	list_engines : () -> (vec Engine) query;
 	// Lists all registered groups, optionally filtered by creator principal.
@@ -1123,6 +1131,11 @@ service : {
 	manage_oracle_principals : (ManageOraclePrincipalsParams) -> (OracleResult);
 	// Registers a new Engine. Only canister controllers may call this.
 	register_engine : (RegisterEngineParams) -> (RegisterEngineResult);
+	// Takes `clearing` off the list of clearing canisters. Removing one not listed changes
+	// nothing.
+	//
+	// This method is gated to canister controllers.
+	remove_clearing : (principal) -> ();
 	// Removes admin principals from an Engine. Engine admins or controllers may call this.
 	//
 	// The Engine creator cannot be removed as an admin.

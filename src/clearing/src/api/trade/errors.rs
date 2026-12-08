@@ -7,9 +7,10 @@ use crate::{
     payoffs::PayoffError,
     types::{
         errors::{AmountOverflow, CommonError},
+        novation::PositionInTransfer,
         trade::{
-            DeleveragingOnly, OrderId, QuantityOutOfRange, ShortOptionNeedsMarginEngine,
-            TradingRuleViolation,
+            DeleveragingOnly, OrderId, PostTradeMarginError, QuantityOutOfRange,
+            ShortOptionNeedsMarginEngine, TradingRuleViolation,
         },
         user::User,
     },
@@ -96,10 +97,9 @@ pub enum TradeError {
     /// The series' trading window has closed, so no new exposure can be opened
     /// on it.
     ///
-    /// Returned to exposure-opening paths only. Redeeming a complete set and
-    /// accepting a transferred position stay available after expiry, because they
-    /// only release exposure that already exists and settlement may not run for
-    /// some time after the window closes.
+    /// Returned to exposure-opening paths only. Redeeming a complete set stays
+    /// available after expiry, because it only releases exposure that already
+    /// exists and settlement may not run for some time after the window closes.
     SeriesExpired {
         /// The series whose window has closed.
         series_id: SeriesId,
@@ -140,6 +140,9 @@ pub enum TradeError {
         /// The option series.
         series_id: SeriesId,
     },
+    /// The position this call would change is held by a position transfer to another clearing
+    /// that waits for its answer. It is free again as soon as the transfer commits or aborts.
+    PositionInTransfer(PositionInTransfer),
     /// The quantity of an order, a trade or a complete set is above the largest the clearing
     /// accepts in one request (`MAX_ORDER_QTY` in `src/clearing/src/trade/rules.rs`). Split it
     /// into several requests.
@@ -147,6 +150,12 @@ pub enum TradeError {
         /// The largest quantity accepted, in contracts.
         max: i128,
     },
+}
+
+impl From<PositionInTransfer> for TradeError {
+    fn from(held: PositionInTransfer) -> Self {
+        Self::PositionInTransfer(held)
+    }
 }
 
 impl From<AmountOverflow> for TradeError {
@@ -210,6 +219,23 @@ impl From<ReassignmentConflict> for TradeError {
     fn from(conflict: ReassignmentConflict) -> Self {
         Self::AccountUnderReassignment {
             user: conflict.user,
+        }
+    }
+}
+
+impl From<PostTradeMarginError> for TradeError {
+    fn from(error: PostTradeMarginError) -> Self {
+        match error {
+            PostTradeMarginError::InsufficientMargin {
+                user,
+                balance,
+                required,
+            } => Self::InsufficientMargin {
+                user,
+                balance,
+                required,
+            },
+            PostTradeMarginError::MathOverflow => Self::Common(CommonError::MathOverflow),
         }
     }
 }

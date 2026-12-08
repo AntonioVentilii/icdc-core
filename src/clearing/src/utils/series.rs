@@ -19,11 +19,12 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeriesAccess {
     /// The caller creates or increases exposure: orders, trades, minting a
-    /// complete set. Requires the series to be inside its full trading window.
+    /// complete set, a position transfer between clearings. Requires the series
+    /// to be inside its full trading window.
     OpenExposure,
-    /// The caller only releases or relocates exposure that already exists:
-    /// redeeming a complete set, accepting a transferred position. Still barred
-    /// from settled and not-yet-open series, but allowed after expiry.
+    /// The caller only releases exposure that already exists: redeeming a
+    /// complete set. Still barred from settled and not-yet-open series, but
+    /// allowed after expiry.
     ReduceExposure,
 }
 
@@ -47,10 +48,9 @@ pub enum SeriesAccess {
 /// gap between `expiry_ns` and a settlement plan existing is unbounded operational latency. During
 /// it, `redeem_complete_set` is the only way a user can release reserved margin, and withdrawals
 /// are refused while equity sits below reserved margin, so gating it would strand collateral until
-/// an operator got around to settling. `accept_position_transfer` is exempt for a different
-/// reason: its counterpart `freeze_position_for_transfer` is ungated and destroys the source
-/// position first, so rejecting the accept would strand the position mid-migration with no
-/// un-freeze path.
+/// an operator got around to settling. A position transfer between clearings is not exempt: it
+/// opens exposure on the clearing it joins, and a transfer that is refused leaves the position
+/// where it was.
 ///
 /// # Arguments
 /// * `series_id` - The identifier of the series to validate and cache.

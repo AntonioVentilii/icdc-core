@@ -32,6 +32,8 @@ thread_local! {
     pub static ENGINE_STORE: RefCell<BTreeMap<EngineId, Engine>> = const { RefCell::new(BTreeMap::new()) };
     /// Monotonic counter for generating unique [`EngineId`] values.
     pub static NEXT_ENGINE_ID: RefCell<u64> = const { RefCell::new(0) };
+    /// The clearing canisters this registry knows (see `crate::api::clearings`).
+    pub static CLEARING_STORE: RefCell<BTreeSet<Principal>> = const { RefCell::new(BTreeSet::new()) };
 }
 
 /// Latest stable state schema (V5: `Series` carries the compulsory
@@ -50,6 +52,9 @@ pub(crate) struct StableStateV5 {
     social_limits: SocialLimits,
     engines: BTreeMap<EngineId, Engine>,
     next_engine_id: u64,
+    /// Optional so a blob written before the list of clearings existed still decodes (see
+    /// `docs/ai/migrations.md`).
+    clearings: Option<BTreeSet<Principal>>,
 }
 
 /// Migrates V3 flat creator/forker maps into a "Legacy" Engine (`eng_0`).
@@ -106,6 +111,7 @@ pub fn save_state() {
         social_limits: SOCIAL_LIMITS.with(|l| l.borrow().clone()),
         engines: ENGINE_STORE.with(|e| e.borrow().clone()),
         next_engine_id: NEXT_ENGINE_ID.with(|id| *id.borrow()),
+        clearings: Some(CLEARING_STORE.with(|c| c.borrow().clone())),
     };
 
     storage::stable_save((state,))
@@ -124,6 +130,7 @@ pub fn restore_state() {
         SOCIAL_LIMITS.with(|w| *w.borrow_mut() = state.social_limits);
         ENGINE_STORE.with(|w| *w.borrow_mut() = state.engines);
         NEXT_ENGINE_ID.with(|w| *w.borrow_mut() = state.next_engine_id);
+        CLEARING_STORE.with(|w| *w.borrow_mut() = state.clearings.unwrap_or_default());
         return;
     }
 
@@ -186,4 +193,45 @@ pub fn restore_state() {
     let (engines, next_id) = migrate_v3_to_engines(&creators, &BTreeMap::new());
     ENGINE_STORE.with(|w| *w.borrow_mut() = engines);
     NEXT_ENGINE_ID.with(|w| *w.borrow_mut() = next_id);
+}
+
+#[cfg(test)]
+mod tests {
+    use candid::{decode_one, encode_one, CandidType};
+
+    use super::*;
+
+    /// The saved state before the list of clearings: every field of [`StableStateV5`] but
+    /// `clearings`.
+    #[derive(CandidType)]
+    struct BeforeClearings {
+        series: BTreeMap<SeriesId, Series>,
+        oracles: BTreeMap<String, Oracle>,
+        groups: BTreeMap<GroupId, Group>,
+        next_group_id: u64,
+        social_creation_log: BTreeMap<Principal, Vec<u64>>,
+        social_limits: SocialLimits,
+        engines: BTreeMap<EngineId, Engine>,
+        next_engine_id: u64,
+    }
+
+    #[test]
+    fn a_state_saved_before_the_list_of_clearings_restores_with_none() {
+        let before = BeforeClearings {
+            series: BTreeMap::new(),
+            oracles: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            next_group_id: 7,
+            social_creation_log: BTreeMap::new(),
+            social_limits: SocialLimits::default(),
+            engines: BTreeMap::new(),
+            next_engine_id: 3,
+        };
+
+        let restored: StableStateV5 = decode_one(&encode_one(before).unwrap()).unwrap();
+
+        assert_eq!(restored.next_group_id, 7);
+        assert_eq!(restored.next_engine_id, 3);
+        assert_eq!(restored.clearings, None);
+    }
 }

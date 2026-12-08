@@ -12,6 +12,7 @@ use crate::{
     types::{
         event::Event,
         margin::{AccountState, Position},
+        novation::{IncomingTransfer, IncomingTransferKey, OutgoingTransfer},
         payment::LedgerHistory,
         plans::{
             DepositPlan, FundWithdrawalPlan, MigrationKey, MigrationPlan, ReassignmentKey,
@@ -22,7 +23,9 @@ use crate::{
     },
 };
 
-/// A cryptographically signed proof of an open position, used for cross-canister transfers.
+/// The proof of a position frozen by the flow that came before position transfers between
+/// clearings (`crate::trade::novation`). Nothing issues one any more; the type stays for the
+/// proofs a saved state may still hold.
 #[derive(CandidType, Deserialize, Clone, Debug)]
 pub struct PositionProof {
     /// Unique identifier for the transfer operation.
@@ -85,10 +88,9 @@ pub struct StableState {
     pub fund_withdrawal_plans: BTreeMap<String, FundWithdrawalPlan>,
     /// Tracked execution IDs to prevent double-processing of trades.
     pub executed_trades: BTreeMap<TradeId, u64>,
-    /// Positions currently frozen for transfer.
+    /// Proofs of positions frozen by the flow that came before position transfers between
+    /// clearings. Nothing adds to it any more.
     pub frozen_transfers: BTreeMap<TransferId, PositionProof>,
-    /// Status of position transfers (accepted or not).
-    pub accepted_transfers: BTreeMap<TransferId, bool>,
     /// Active plans for series settlement.
     pub settlement_plans: BTreeMap<SeriesId, SettlementPlan>,
     /// Active limit orders.
@@ -121,6 +123,12 @@ pub struct StableState {
     /// written before, whose option positions and orders are closed once on restore (see
     /// `crate::migrations::options`).
     pub options_on_margin_model: Option<bool>,
+    /// Position transfers whose legs leave this clearing. Optional so blobs written before
+    /// transfers between clearings existed still decode (see `docs/ai/migrations.md`).
+    pub outgoing_transfers: Option<BTreeMap<TransferId, OutgoingTransfer>>,
+    /// The answers this clearing gave to the transfers offered to it. Optional for the same
+    /// reason.
+    pub incoming_transfers: Option<BTreeMap<IncomingTransferKey, IncomingTransfer>>,
     /// Per ledger, the index after the highest block it returned as a receipt (see
     /// `crate::memory::LEDGER_TIPS`). Optional so blobs written before it existed still decode
     /// (see `docs/ai/migrations.md`).

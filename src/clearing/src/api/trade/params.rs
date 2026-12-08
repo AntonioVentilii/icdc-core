@@ -1,8 +1,9 @@
-use candid::{CandidType, Deserialize, Nat};
+use candid::{CandidType, Deserialize, Nat, Principal};
 use serde::Serialize;
 use shared::types::{OutcomeId, Price, SeriesId};
 
 use crate::types::{
+    novation::TransferLeg,
     price_history::PriceHistoryInterval,
     trade::{OrderId, Side, TradeId, TransferId},
     user::User,
@@ -61,19 +62,22 @@ pub struct SubmitMatchedTradeParams {
     pub seller_unblock_amount: Option<Nat>,
 }
 
-/// Input parameters for freezing a position to prepare for a cross-canister transfer.
+/// Input parameters for moving positions of one series and outcome to another clearing.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
-pub struct FreezePositionForTransferParams {
-    /// Unique identifier for the transfer operation.
+pub struct StartPositionTransferParams {
+    /// Unique identifier of the transfer on this clearing; a retry repeats it.
     pub transfer_id: TransferId,
-    /// The user whose position is being frozen.
-    pub user: User,
-    /// The derivative series identifier.
+    /// The clearing canister the legs go to. The registry must list it.
+    pub destination: Principal,
+    /// The derivative series of every leg.
     pub series_id: SeriesId,
-    /// The specific outcome for categorical markets.
+    /// The outcome of every leg, for a categorical series.
     pub outcome_id: Option<OutcomeId>,
-    /// Optional valuation price to include in the proof.
-    pub valuation_price: Option<Price>,
+    /// The price the legs leave this clearing and enter the destination at, within the bound of
+    /// the series' payoff.
+    pub valuation_price: Price,
+    /// The legs: one per account, each no larger than the position it leaves, netting to zero.
+    pub legs: Vec<TransferLeg>,
 }
 
 /// Input parameters for cancelling a limit order.
