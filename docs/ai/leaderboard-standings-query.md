@@ -17,7 +17,9 @@ per-window ranking lives in the clearing canister, not the satellite:
 
 The clearing canister already records, per settled position, a `Settled`
 [`Event`] whose `qty` is the position's signed `cashflow_usd` (realized PnL;
-positive = winner). That is exactly the per-principal realized PnL the standings
+positive = winner). A complete set redeemed before settlement records a
+`Redeemed` event whose `qty` is the cash the redemption realised; the standings
+count it as they count a settlement (`EventType::realises_cash`). That is exactly the per-principal realized PnL the standings
 rank by, but there was no query that aggregates it into ranked, windowed
 standings. The satellite owns the social graph / league membership, the clearing
 canister owns settlement, so the ranking primitive belongs here and the league

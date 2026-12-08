@@ -388,6 +388,7 @@ async fn sweep_custody(plan: &mut ReassignmentPlan) -> Result<(), ReassignAccoun
                 amount: AssetAmount::Fixed(amount),
                 // Stamped per attempt on purpose: see `ReassignmentPlan::created_ns`.
                 created_at_time_ns: Some(now_ns()),
+                memo: None,
             })
             .await
             .map_err(|error| ReassignAccountError::CustodyTransferFailed {
@@ -595,6 +596,10 @@ mod tests {
                     status,
                     idempotency_ns: PaymentIdempotency::IcrcCreatedAtTimeNs(0),
                     receipt: None,
+                    uncertain_attempts: Some(0),
+                    transfer_retry: None,
+                    trace: None,
+                    asset: None,
                 },
             );
         });
@@ -619,6 +624,7 @@ mod tests {
                     reserved_domain: None,
                     transfer_retry: None,
                     asset: None,
+                    trace: None,
                 },
             );
         });

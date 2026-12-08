@@ -739,3 +739,50 @@ fn admin_cancel_limit_orders_unblocks_reassignment() {
     assert!(matches!(res, ReassignAccountResult::Ok), "got {res:?}");
     assert!(settlement_balance(&env, new_owner, "ICP") > 0);
 }
+
+/// A withdrawal that ends before its transfer, refused up front or by the
+/// ledger, leaves no plan in flight: the account can be reassigned right
+/// after, and its whole balance moves.
+#[test]
+fn a_refused_withdrawal_does_not_block_a_reassignment() {
+    let env = TestSetup::with_icp();
+    let old_owner = test_user(57);
+    let new_owner = fresh_owner(97);
+    let deposit = 1_000_000_000_u128; // 10 ICP
+    env.deposit_collateral(old_owner, "ICP", Nat::from(deposit), None);
+    env.pic.tick();
+
+    let withdraw = |withdrawal_id: &str, amount: u128| -> WithdrawCollateralResult {
+        env.clearing
+            .update(
+                old_owner,
+                "withdraw_collateral",
+                (WithdrawCollateralParams {
+                    amount: Nat::from(amount),
+                    asset_id: "ICP".to_owned(),
+                    withdrawal_id: WithdrawalId(withdrawal_id.to_owned()),
+                    domain: Some(BalanceDomain::Settlement),
+                },),
+            )
+            .unwrap()
+    };
+    // Above the balance: refused before anything is reserved.
+    let res = withdraw("above_balance", deposit + 1);
+    assert!(
+        matches!(res, WithdrawCollateralResult::Err(_)),
+        "got {res:?}"
+    );
+    // The whole balance: the ledger refuses it, since the custody subaccount
+    // cannot also pay the fee, and the reservation is given back.
+    let res = withdraw("whole_balance", deposit);
+    assert!(
+        matches!(res, WithdrawCollateralResult::Err(_)),
+        "got {res:?}"
+    );
+    assert_eq!(settlement_balance(&env, old_owner, "ICP"), deposit);
+
+    let res = reassign(&env, env.controller, "after_refusals", old_owner, new_owner).unwrap();
+
+    assert!(matches!(res, ReassignAccountResult::Ok), "got {res:?}");
+    assert_eq!(settlement_balance(&env, new_owner, "ICP"), deposit);
+}

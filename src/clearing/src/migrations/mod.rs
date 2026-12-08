@@ -14,6 +14,7 @@
 //! past the release that introduced `Series::resolution`. See
 //! `docs/ai/migrations.md` for the convention.
 
+pub mod idle_plans;
 pub mod options;
 
 use std::collections::BTreeMap;
@@ -106,6 +107,8 @@ pub fn into_current(legacy: LegacyStableState) -> StableState {
         options_on_margin_model: None,
         outgoing_transfers: None,
         incoming_transfers: None,
+        ledger_tips: None,
+        ledger_histories: None,
     }
 }
 

@@ -2,25 +2,28 @@ use candid::{CandidType, Nat, Principal};
 use serde::{Deserialize, Serialize};
 use shared::{
     constants::{HOUR_NS, MINUTE_NS},
-    types::{
-        asset::errors::AssetError, Asset, AssetId, BalanceDomain, OutcomeId, SeriesId,
-        SettlementInput,
-    },
+    types::{Asset, AssetId, BalanceDomain, OutcomeId, SeriesId, SettlementInput},
 };
 
 use crate::{
-    api::admin::params::FundType,
     memory::{
         DEPOSIT_PLANS, FUND_WITHDRAWAL_PLANS, MIGRATION_PLANS, REASSIGNMENT_PLANS,
         SETTLEMENT_PLANS, WITHDRAWAL_PLANS,
     },
     types::{
-        payment::{PaymentIdempotency, PaymentReceipt},
+        payment::{transfer_memo, PaymentIdempotency, PaymentReceipt, TransferTrace},
         trade::OrderId,
         user::{DepositId, User, WithdrawalId},
     },
     utils::system::now_ns,
 };
+
+/// The fund an administrative withdrawal draws on.
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FundType {
+    Insurance,
+    Treasury,
+}
 
 /// The execution status of a background operation plan.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -107,6 +110,18 @@ pub struct DepositPlan {
     pub idempotency_ns: PaymentIdempotency,
     /// Proof of successful transfer, if completed.
     pub receipt: Option<PaymentReceipt>,
+    /// See [`WithdrawalPlan::uncertain_attempts`].
+    pub uncertain_attempts: Option<u32>,
+    /// See [`WithdrawalPlan::transfer_retry`].
+    pub transfer_retry: Option<TransferRetry>,
+    /// See [`WithdrawalPlan::trace`].
+    pub trace: Option<TransferTrace>,
+    /// The asset (network and ledger) the deposit is pulled from, pinned
+    /// before the first attempt, so every later pass searches and resends on
+    /// the ledger that holds the first attempt even if the asset's
+    /// configuration changes. `None` before that, and on plans saved before
+    /// this field existed.
+    pub asset: Option<Asset>,
 }
 impl DepositPlan {
     /// Retrieves an existing deposit plan or creates a new one if it doesn't exist.
@@ -138,11 +153,53 @@ impl DepositPlan {
                 status: PlanStatus::Planned,
                 idempotency_ns,
                 receipt: None,
+                uncertain_attempts: Some(0),
+                transfer_retry: None,
+                trace: None,
+                asset: None,
             };
 
             m.insert(key, plan.clone());
             plan
         })
+    }
+
+    /// Pins `configured`, the asset the collateral is configured with now, as
+    /// the asset of this deposit unless one is pinned already, and returns
+    /// the pinned one.
+    pub fn pin_asset(&mut self, configured: &Asset) -> Asset {
+        self.asset.get_or_insert_with(|| configured.clone()).clone()
+    }
+}
+
+impl TransferPlan for DepositPlan {
+    fn created_at_time_ns(&self) -> u64 {
+        self.idempotency_ns.created_at_time_ns()
+    }
+
+    fn memo(&self) -> Vec<u8> {
+        transfer_memo(
+            "icdc.deposit",
+            &[
+                self.user.principal().as_slice(),
+                self.deposit_id.0.as_bytes(),
+            ],
+        )
+    }
+
+    fn transfer_state(&mut self) -> TransferState<'_> {
+        TransferState {
+            uncertain_attempts: &mut self.uncertain_attempts,
+            transfer_retry: &mut self.transfer_retry,
+            trace: &mut self.trace,
+        }
+    }
+
+    fn store(&self) {
+        DEPOSIT_PLANS.with(|m| {
+            m.borrow_mut()
+                .insert((self.user, self.deposit_id.clone()), self.clone());
+        });
     }
 }
 
@@ -186,6 +243,9 @@ pub struct WithdrawalPlan {
     /// can deduplicate an earlier attempt even if the asset's configuration
     /// changes. `None` before that, and on plans saved before this field existed.
     pub asset: Option<Asset>,
+    /// The memo of the transfer and how far the ledger's history has been
+    /// searched for it. `None` until the first pass after this field existed.
+    pub trace: Option<TransferTrace>,
 }
 impl WithdrawalPlan {
     /// Retrieves an existing withdrawal plan or creates a new one if it doesn't exist.
@@ -225,37 +285,43 @@ impl WithdrawalPlan {
                 reserved_domain: None,
                 transfer_retry: None,
                 asset: None,
+                trace: None,
             };
 
             m.insert(key, plan.clone());
             plan
         })
     }
+}
 
-    /// Counts a transfer attempt as uncertain before it is sent, so an attempt
-    /// cut short by an upgrade stays counted.
-    pub fn begin_transfer_attempt(&mut self) {
-        begin_transfer_attempt(&mut self.uncertain_attempts, &mut self.transfer_retry);
+impl TransferPlan for WithdrawalPlan {
+    fn created_at_time_ns(&self) -> u64 {
+        self.idempotency_ns.created_at_time_ns()
     }
 
-    /// Records the error of a failed attempt and returns whether no attempt of
-    /// this plan can have moved funds, the only case in which a refund is safe.
-    pub fn moved_nothing_after(&mut self, error: &AssetError) -> bool {
-        moved_nothing_after(&mut self.uncertain_attempts, error)
+    fn memo(&self) -> Vec<u8> {
+        transfer_memo(
+            "icdc.withdrawal",
+            &[
+                self.user.principal().as_slice(),
+                self.withdrawal_id.0.as_bytes(),
+            ],
+        )
     }
 
-    /// Returns the plan to [`PlanStatus::Planned`] with a fresh idempotency
-    /// key, after a refund. Call only when [`Self::moved_nothing_after`] holds:
-    /// the new key would not deduplicate an earlier transfer.
-    pub fn restart(&mut self) {
-        self.status = PlanStatus::Planned;
-        self.idempotency_ns = now_ns().into();
-        self.reserved_amount = None;
-        self.reserved_cash_usd = None;
-        self.reserved_domain = None;
-        self.uncertain_attempts = Some(0);
-        self.transfer_retry = None;
-        self.asset = None;
+    fn transfer_state(&mut self) -> TransferState<'_> {
+        TransferState {
+            uncertain_attempts: &mut self.uncertain_attempts,
+            transfer_retry: &mut self.transfer_retry,
+            trace: &mut self.trace,
+        }
+    }
+
+    fn store(&self) {
+        WITHDRAWAL_PLANS.with(|m| {
+            m.borrow_mut()
+                .insert((self.user, self.withdrawal_id.clone()), self.clone());
+        });
     }
 }
 
@@ -370,6 +436,8 @@ pub struct FundWithdrawalPlan {
     /// can deduplicate an earlier attempt even if the asset's configuration
     /// changes. `None` before that, and on plans saved before this field existed.
     pub asset: Option<Asset>,
+    /// See [`WithdrawalPlan::trace`].
+    pub trace: Option<TransferTrace>,
 }
 
 impl FundWithdrawalPlan {
@@ -397,44 +465,116 @@ impl FundWithdrawalPlan {
                 uncertain_attempts: Some(0),
                 transfer_retry: None,
                 asset: None,
+                trace: None,
             };
 
             m.insert(params.request_id, plan.clone());
             plan
         })
     }
+}
 
-    /// See [`WithdrawalPlan::begin_transfer_attempt`].
-    pub fn begin_transfer_attempt(&mut self) {
-        begin_transfer_attempt(&mut self.uncertain_attempts, &mut self.transfer_retry);
+impl TransferPlan for FundWithdrawalPlan {
+    fn created_at_time_ns(&self) -> u64 {
+        self.idempotency_ns.created_at_time_ns()
     }
 
-    /// See [`WithdrawalPlan::moved_nothing_after`].
-    pub fn moved_nothing_after(&mut self, error: &AssetError) -> bool {
-        moved_nothing_after(&mut self.uncertain_attempts, error)
+    fn memo(&self) -> Vec<u8> {
+        transfer_memo("icdc.fund-withdrawal", &[self.request_id.as_bytes()])
     }
 
-    /// Returns the plan to [`PlanStatus::Planned`] with a fresh idempotency
-    /// key, after the fund was refunded. Same precondition as
-    /// [`WithdrawalPlan::restart`].
-    pub fn restart(&mut self) {
-        self.status = PlanStatus::Planned;
-        self.idempotency_ns = now_ns().into();
-        self.uncertain_attempts = Some(0);
-        self.transfer_retry = None;
-        self.asset = None;
+    fn transfer_state(&mut self) -> TransferState<'_> {
+        TransferState {
+            uncertain_attempts: &mut self.uncertain_attempts,
+            transfer_retry: &mut self.transfer_retry,
+            trace: &mut self.trace,
+        }
+    }
+
+    fn store(&self) {
+        FUND_WITHDRAWAL_PLANS.with(|m| {
+            m.borrow_mut().insert(self.request_id.clone(), self.clone());
+        });
     }
 }
 
-/// Automatic transfer attempts a withdrawal plan gets before it is left to an
-/// operator (see `list_stalled_withdrawals`). Calls by the owner still retry.
-pub const MAX_AUTOMATIC_TRANSFER_ATTEMPTS: u32 = 10;
+/// A plan that asks a ledger for one transfer and keeps what is needed to
+/// send it again unchanged and to find it in the ledger's history
+/// (`drive_transfer` in `assets/reconcile.rs`).
+pub trait TransferPlan {
+    /// The `created_at_time` every attempt carries, set when the plan was
+    /// created.
+    fn created_at_time_ns(&self) -> u64;
+
+    /// The memo every attempt carries, derived from the plan's key.
+    fn memo(&self) -> Vec<u8>;
+
+    /// The plan's record of its attempts.
+    fn transfer_state(&mut self) -> TransferState<'_>;
+
+    /// Writes the plan back to its map, so an upgrade between two awaits
+    /// finds what was recorded before the first.
+    fn store(&self);
+}
+
+/// The fields of a [`TransferPlan`] that record its attempts.
+pub struct TransferState<'a> {
+    /// Attempts not yet proven to have moved nothing.
+    pub uncertain_attempts: &'a mut Option<u32>,
+    /// The retry schedule.
+    pub transfer_retry: &'a mut Option<TransferRetry>,
+    /// The memo and the progress through the ledger's history.
+    pub trace: &'a mut Option<TransferTrace>,
+}
+
+impl TransferState<'_> {
+    /// Whether an earlier attempt may have moved funds. A plan saved before
+    /// attempts were counted has an unknown history, so it counts as one.
+    #[must_use]
+    pub fn is_unresolved(&self) -> bool {
+        *self.uncertain_attempts != Some(0)
+    }
+
+    /// Counts a transfer attempt as uncertain before it is sent, so an
+    /// attempt cut short by an upgrade stays counted.
+    pub fn begin_attempt(&mut self) {
+        if let Some(count) = self.uncertain_attempts {
+            *count = count.saturating_add(1);
+        }
+        self.count_pass();
+    }
+
+    /// Uncounts the attempt the ledger has just refused: it moved nothing.
+    pub fn attempt_refused(&mut self) {
+        if let Some(count) = self.uncertain_attempts {
+            *count = count.saturating_sub(1);
+        }
+    }
+
+    /// Counts a pass for the retry schedule, whether it sent the transfer or
+    /// failed before it could.
+    pub fn count_pass(&mut self) {
+        let attempts = self
+            .transfer_retry
+            .as_ref()
+            .map_or(0, |retry| retry.attempts)
+            .saturating_add(1);
+        *self.transfer_retry = Some(TransferRetry {
+            attempts,
+            last_attempt_ns: now_ns(),
+        });
+    }
+}
+
+/// Passes after which an unresolved withdrawal plan is listed for an operator
+/// (see [`is_stalled`]).
+pub const STALLED_AFTER_TRANSFER_ATTEMPTS: u32 = 10;
 
 /// Wait after the first failed attempt; it doubles with each further attempt.
 pub const TRANSFER_RETRY_BASE_DELAY_NS: u64 = 5 * MINUTE_NS;
 
 /// The longest wait between two automatic attempts.
-const TRANSFER_RETRY_MAX_DELAY_NS: u64 = 4 * HOUR_NS;
+pub const TRANSFER_RETRY_MAX_DELAY_NS: u64 = 4 * HOUR_NS;
 
 /// How many transfer attempts a withdrawal plan has made, and when the last
 /// one started.
@@ -446,27 +586,23 @@ pub struct TransferRetry {
     pub last_attempt_ns: u64,
 }
 
-/// What the automatic resume does with a withdrawal plan whose transfer has
-/// not landed.
+/// What the automatic resume does with a withdrawal plan whose transfer is
+/// unresolved.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetryDecision {
-    /// Resend the transfer now.
+    /// Run a pass now.
     Due,
     /// Not yet: the backoff since the last attempt has not elapsed.
     Wait,
-    /// The automatic attempts are used up; an operator has to look at it.
-    GiveUp,
 }
 
-/// Exponential backoff with a ceiling and a cap on the number of attempts.
+/// Exponential backoff with a ceiling. The resume never gives a plan up: only
+/// the ledger can say that its transfer happened or can no longer happen.
 #[must_use]
 pub fn retry_decision(retry: Option<&TransferRetry>, now: u64) -> RetryDecision {
     let Some(retry) = retry else {
         return RetryDecision::Due;
     };
-    if retry.attempts >= MAX_AUTOMATIC_TRANSFER_ATTEMPTS {
-        return RetryDecision::GiveUp;
-    }
 
     let doublings = retry.attempts.saturating_sub(1);
     let delay = 2_u64
@@ -483,30 +619,11 @@ pub fn retry_decision(retry: Option<&TransferRetry>, now: u64) -> RetryDecision 
     }
 }
 
-fn begin_transfer_attempt(
-    uncertain_attempts: &mut Option<u32>,
-    transfer_retry: &mut Option<TransferRetry>,
-) {
-    if let Some(count) = uncertain_attempts {
-        *count = count.saturating_add(1);
-    }
-    let attempts = transfer_retry
-        .as_ref()
-        .map_or(0, |retry| retry.attempts)
-        .saturating_add(1);
-    *transfer_retry = Some(TransferRetry {
-        attempts,
-        last_attempt_ns: now_ns(),
-    });
-}
-
-fn moved_nothing_after(uncertain_attempts: &mut Option<u32>, error: &AssetError) -> bool {
-    if error.moved_nothing() {
-        if let Some(count) = uncertain_attempts {
-            *count = count.saturating_sub(1);
-        }
-    }
-    *uncertain_attempts == Some(0)
+/// Whether a plan has stayed unresolved for so many passes that an operator
+/// should look at it (see `list_stalled_withdrawals`). It is still retried.
+#[must_use]
+pub fn is_stalled(retry: Option<&TransferRetry>) -> bool {
+    retry.is_some_and(|retry| retry.attempts >= STALLED_AFTER_TRANSFER_ATTEMPTS)
 }
 
 /// Unique key for a migration plan.
@@ -719,15 +836,75 @@ impl ReassignmentPlan {
 
 #[cfg(test)]
 mod tests {
-    use shared::constants::{HOUR_NS, MINUTE_NS};
+    use candid::{decode_one, encode_one, CandidType, Nat, Principal};
+    use shared::{
+        constants::{HOUR_NS, MINUTE_NS},
+        types::Asset,
+    };
 
-    use super::{retry_decision, RetryDecision, TransferRetry, MAX_AUTOMATIC_TRANSFER_ATTEMPTS};
+    use super::{
+        is_stalled, retry_decision, DepositPlan, DepositPlanParams, PlanStatus, RetryDecision,
+        TransferPlan as _, TransferRetry, STALLED_AFTER_TRANSFER_ATTEMPTS,
+    };
+    use crate::types::{
+        payment::{PaymentIdempotency, PaymentReceipt},
+        user::{DepositId, User},
+    };
 
     fn after(attempts: u32, last_attempt_ns: u64) -> Option<TransferRetry> {
         Some(TransferRetry {
             attempts,
             last_attempt_ns,
         })
+    }
+
+    /// A deposit plan as it was saved before plans recorded their attempts.
+    #[derive(CandidType)]
+    struct EarlierDepositPlan {
+        deposit_id: DepositId,
+        user: User,
+        asset_id: String,
+        amount: Nat,
+        status: PlanStatus,
+        idempotency_ns: PaymentIdempotency,
+        receipt: Option<PaymentReceipt>,
+    }
+
+    #[test]
+    fn a_plan_saved_before_attempts_were_recorded_decodes_as_unresolved() {
+        let earlier = EarlierDepositPlan {
+            deposit_id: DepositId("dep".to_owned()),
+            user: User(Principal::from_slice(&[1])),
+            asset_id: "ICP".to_owned(),
+            amount: Nat::from(5_u8),
+            status: PlanStatus::Executing,
+            idempotency_ns: 7_u64.into(),
+            receipt: None,
+        };
+
+        let mut plan: DepositPlan = decode_one(&encode_one(earlier).unwrap()).unwrap();
+
+        assert_eq!(plan.created_at_time_ns(), 7);
+        assert!(plan.trace.is_none());
+        // Nothing says what it sent, so only the ledger can settle it.
+        assert!(plan.transfer_state().is_unresolved());
+    }
+
+    #[test]
+    fn a_deposit_keeps_the_asset_of_its_first_attempt() {
+        let first = Asset::Icrc(Principal::from_slice(&[1]));
+        let reconfigured = Asset::Icrc(Principal::from_slice(&[2]));
+        let mut plan = DepositPlan::get_or_create(DepositPlanParams {
+            deposit_id: DepositId("pinned".to_owned()),
+            user: User(Principal::from_slice(&[9])),
+            asset_id: "ICP".to_owned(),
+            amount: Nat::from(5_u8),
+        });
+
+        assert_eq!(plan.pin_asset(&first), first);
+        // The asset id now names another ledger: the plan stays on the first.
+        assert_eq!(plan.pin_asset(&reconfigured), first);
+        assert_eq!(plan.asset, Some(first));
     }
 
     #[test]
@@ -754,7 +931,7 @@ mod tests {
     #[test]
     fn the_wait_never_exceeds_four_hours() {
         let start = 1_000 * HOUR_NS;
-        let retry = after(MAX_AUTOMATIC_TRANSFER_ATTEMPTS - 1, start);
+        let retry = after(STALLED_AFTER_TRANSFER_ATTEMPTS - 1, start);
         assert_eq!(
             retry_decision(retry.as_ref(), start + 4 * HOUR_NS),
             RetryDecision::Due
@@ -762,11 +939,20 @@ mod tests {
     }
 
     #[test]
-    fn automatic_attempts_are_capped() {
-        let retry = after(MAX_AUTOMATIC_TRANSFER_ATTEMPTS, 0);
+    fn a_stalled_plan_is_listed_and_still_retried() {
+        let start = 1_000 * HOUR_NS;
+        let retry = after(STALLED_AFTER_TRANSFER_ATTEMPTS, start);
+        assert!(is_stalled(retry.as_ref()));
+        assert!(!is_stalled(
+            after(STALLED_AFTER_TRANSFER_ATTEMPTS - 1, start).as_ref()
+        ));
         assert_eq!(
-            retry_decision(retry.as_ref(), u64::MAX),
-            RetryDecision::GiveUp
+            retry_decision(retry.as_ref(), start + 4 * HOUR_NS - 1),
+            RetryDecision::Wait
+        );
+        assert_eq!(
+            retry_decision(retry.as_ref(), start + 4 * HOUR_NS),
+            RetryDecision::Due
         );
     }
 }
