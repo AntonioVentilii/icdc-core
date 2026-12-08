@@ -1,9 +1,12 @@
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{AssetId, DecimalValue, SeriesId};
+use shared::{
+    impl_from_result,
+    types::{AssetId, DecimalValue, SeriesId},
+};
 
 use super::{
-    errors::{MarkError, RiskError},
+    errors::{MarkError, RiskError, StressError},
     params::{MoneyMarketRate, SignedDecimalValue},
 };
 use crate::risk::index::IndexAttempt;
@@ -55,6 +58,7 @@ risk_result!(IndicesResult, Vec<IndexView>);
 risk_result!(PriceParamsResult, PriceParamsView);
 risk_result!(MarksResult, Vec<SeriesMarkView>);
 risk_result!(MarkSettingsResult, MarkSettingsView);
+risk_result!(StressLibraryResult, Vec<UnderlyingStressLibraryView>);
 
 /// Whether a requested change took effect or waits behind the timelock.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
@@ -146,6 +150,14 @@ pub enum PendingActionKindView {
         underlying: String,
         from: MarkParamsView,
         to: MarkParamsView,
+    },
+    RemoveStressScenario {
+        underlying: String,
+        scenario: StressScenarioView,
+    },
+    RemoveStressedPeriod {
+        underlying: String,
+        period: StressedPeriodView,
     },
 }
 
@@ -349,3 +361,114 @@ pub struct SeriesMarkView {
     pub series_id: SeriesId,
     pub mark: MarkResult,
 }
+
+/// A historical extreme of an underlying (`docs/risk/margin-model.md`, section 8.2).
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct StressScenarioView {
+    pub id: u64,
+    pub label: String,
+    /// The day of the move, in days since the Unix epoch, UTC.
+    pub date: u32,
+    /// The size of the move as a fraction of the price, applied down and up.
+    pub price_move: DecimalValue,
+    /// The relative rise of volatility that came with the move.
+    pub volatility_shock: DecimalValue,
+}
+
+/// A stretch of the price history that always belongs to the historical-simulation window
+/// (section 8.1), in days since the Unix epoch, both ends included.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub struct StressedPeriodView {
+    pub id: u64,
+    pub label: String,
+    pub from_date: u32,
+    pub to_date: u32,
+}
+
+/// A stressed period and how much of it the active price history holds.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct StressedPeriodCoverageView {
+    pub period: StressedPeriodView,
+    /// Daily points of the active price history dated within the period.
+    pub history_points: u32,
+}
+
+/// The stress library of one underlying.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct UnderlyingStressLibraryView {
+    pub underlying: String,
+    /// In the order they were added, which is the order of the cases of a stressed loss.
+    pub scenarios: Vec<StressScenarioView>,
+    /// Oldest first.
+    pub periods: Vec<StressedPeriodCoverageView>,
+}
+
+/// Which way a case of a stress scenario moves the price.
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StressDirectionView {
+    Down,
+    Up,
+}
+
+/// What a case of a stress scenario does to volatility.
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StressVolatilityView {
+    Unchanged,
+    Up,
+}
+
+/// The profit or loss of the positions on one underlying under one case of a stress scenario.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct StressCaseView {
+    pub scenario_id: u64,
+    pub direction: StressDirectionView,
+    pub volatility: StressVolatilityView,
+    /// In USD, negative for a loss.
+    pub pnl_usd: SignedDecimalValue,
+}
+
+/// The positions on one underlying under every case of its stress scenarios.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct UnderlyingStressLossView {
+    /// What the worst case loses, in USD; zero when every case gains.
+    pub loss_usd: DecimalValue,
+    /// Four cases per scenario, scenarios in the order of the library: down then up, each with
+    /// volatility unchanged then up. Empty when every position has expired.
+    pub cases: Vec<StressCaseView>,
+    /// Series with a position that have expired: they settle against the fixing and add nothing
+    /// to any case.
+    pub expired: Vec<SeriesId>,
+}
+
+/// A stressed loss, or the reason there is none.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub enum UnderlyingStressResult {
+    Ok(UnderlyingStressLossView),
+    Err(StressError),
+}
+
+/// The answer of `get_stress_losses` for one underlying.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct UnderlyingStressView {
+    pub underlying: String,
+    pub stress: UnderlyingStressResult,
+}
+
+/// The stressed loss of the caller's positions in one balance domain.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct PortfolioStressView {
+    pub time_ns: u64,
+    /// One entry per underlying with a `Linear`, `Call` or `Put` position.
+    pub underlyings: Vec<UnderlyingStressView>,
+    /// The sum of the losses of the underlyings, in USD: positions on different underlyings
+    /// never offset. Absent when an underlying has no answer; when every underlying answers and
+    /// the sum does not fit, the query fails with `ArithmeticError` instead.
+    pub loss_usd: Option<DecimalValue>,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub enum StressLossesResult {
+    Ok(PortfolioStressView),
+    Err(StressError),
+}
+impl_from_result!(StressLossesResult, PortfolioStressView, StressError);

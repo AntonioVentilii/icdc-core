@@ -42,21 +42,23 @@ use crate::{
         migration::{params::MigrateDomainParams, results::MigrateDomainResult},
         risk::{
             params::{
-                AddCalendarEventsParams, AppendHistoryChunkParams, BeginHistoryUploadParams,
-                GetHistoryUploadPointsParams, GetMarksParams, GetPriceHistoryParams,
-                HistoryUploadParams, ListRiskAuditParams, MoneyMarketRate, PendingActionParams,
+                AddCalendarEventsParams, AddStressScenarioParams, AddStressedPeriodParams,
+                AppendHistoryChunkParams, BeginHistoryUploadParams, GetHistoryUploadPointsParams,
+                GetMarksParams, GetPriceHistoryParams, GetStressLossesParams, HistoryUploadParams,
+                ListRiskAuditParams, MoneyMarketRate, PendingActionParams,
                 ProposeHistoryRemovalParams, RemoveCalendarEventParams, RiskAdminParams,
                 SealHistoryUploadParams, SetGlobalRiskMultiplierParams, SetIndexParamsParams,
                 SetMarkParamsParams, SetRiskMultiplierParams, SetStaleMultiplierParams,
                 SetTimelockDurationParams, SetUnderlyingRiskParamsParams, SetXrcCanisterParams,
-                SetXrcIndexIntervalParams, UnderlyingParams,
+                SetXrcIndexIntervalParams, StressEntryParams, UnderlyingParams,
             },
             results::{
                 CalendarEventsResult, HistoryUploadView, IndexResult, IndicesResult,
                 MarkSettingsResult, MarksResult, PendingActionsResult, PriceHistoryResult,
                 PriceParamsResult, RiskAuditEntryView, RiskChangeResult, RiskCountResult,
                 RiskGovernanceResult, RiskIdResult, RiskIdsResult, RiskUnitResult,
-                UnderlyingRiskParamsResult, VolatilityResult,
+                StressLibraryResult, StressLossesResult, UnderlyingRiskParamsResult,
+                VolatilityResult,
             },
         },
         settlement::{

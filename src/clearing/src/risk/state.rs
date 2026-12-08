@@ -26,6 +26,7 @@ use crate::{
             canonical_underlying, check_mpor_days, check_timelock_duration, GlobalRiskParams,
             UnderlyingRiskParams, EVENT_WEIGHT_BOUNDS, MULTIPLIER_BOUNDS,
         },
+        stress::StressState,
         timelock::{
             ActionKey, PendingAction, TimelockedAction, MAX_PENDING_ACTIONS,
             MAX_PENDING_CONTROLLER_ACTIONS,
@@ -112,6 +113,8 @@ pub struct RiskState {
     /// Rates, mark parameters and basis averages (phase 3). Optional so a phase-2 blob still
     /// decodes.
     pub marks: Option<MarkState>,
+    /// Stress scenarios and stressed periods (phase 4). Optional so a phase-3 blob still decodes.
+    pub stress: Option<StressState>,
 }
 
 fn no_longer_valid(reason: impl Into<String>) -> RiskError {
@@ -896,6 +899,13 @@ impl RiskState {
                 from,
                 to,
             } => self.apply_mark_params_change(underlying, from, to)?,
+            TimelockedAction::RemoveStressScenario {
+                underlying,
+                scenario,
+            } => self.apply_stress_scenario_removal(underlying, scenario)?,
+            TimelockedAction::RemoveStressedPeriod { underlying, period } => {
+                self.apply_stressed_period_removal(underlying, period)?;
+            }
         }
 
         self.pending.remove(&action_id);
