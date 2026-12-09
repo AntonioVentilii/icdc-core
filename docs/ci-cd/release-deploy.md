@@ -8,7 +8,7 @@ tags.
 ## Flow at a glance
 
 ```
-feature PR ──merge──▶ main ──▶ deploy.yml ──▶ STAGING auto-deploy (no --yes)
+feature PR ──merge──▶ main ──▶ deploy.yml ──▶ STAGING auto-deploy
                         │
                         └─▶ release-please.yml  keeps a "chore(release): vX.Y.Z" PR
 
@@ -16,7 +16,7 @@ approve + merge the release PR ──▶ main
                         │
                         ├─▶ release-please.yml  creates tag vX.Y.Z + Release + CHANGELOG
                         │        ├─▶ release.yml   attaches WASMs + candid to the Release
-                        │        └─▶ deploy.yml    PRODUCTION deploy (network: ic, no --yes)
+                        │        └─▶ deploy.yml    PRODUCTION deploy (network: ic)
                         └─▶ deploy.yml   STAGING re-deploy of the same commit (no-op upgrade)
 ```
 
@@ -51,7 +51,26 @@ Pre-1.0 bumping (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
 
 - Deploys always pass **`--upgrade-unchanged`** so `post_upgrade` always runs
   and no canister is silently skipped by a hash check.
-- **Automatic** runs (push to `main`, `v*` tag) omit **`--yes`**.
+- **Automatic** runs (push to `main`, `v*` tag) omit **`--yes`**, and never deploy a
+  Candid break. `dfx deploy` stops to confirm an interface that is not a Candid subtype
+  of the one installed, which an unattended run cannot answer, so before deploying
+  `scripts/check.did.live.sh` compares each `.did` with the interface installed on the
+  network (read from the canister's `candid:service` metadata, compared with
+  `didc check`) and writes its report to the job summary. Any break fails the run before
+  anything is installed, naming the canisters and the `didc` error. Only a canister with
+  nothing installed is skipped; an installed one whose interface cannot be read or parsed
+  fails the check.
+- **A break is deployed by hand, on purpose.** Check who calls the breaking canister
+  (the app's bindings, the maker), then run the force tick for that environment. The
+  forced run still runs the check, and its summary keeps the report with
+  `Forced by @<who>`, so each break on a network has a run that says when, where and
+  by whom it was accepted. Force accepts only a break the check found: a check that could
+  not run fails the forced run too. A release that carries breaking changes (a `!` in the
+  changelog) therefore always needs one forced production deploy after its tag.
+- **A failed automatic deploy opens an issue**, `Deploy to <environment> is failing`, or
+  comments on the one already open, with the run link (job `report-failure`). The
+  network keeps the code of its last successful deploy until a deploy succeeds; close
+  the issue then.
 - **Force tick**: run `deploy.yml` manually (Actions → Deploy → Run workflow),
   choose the environment, and tick **force** to add `--yes` and auto-confirm a
   deploy that would otherwise stop at a confirmation prompt (e.g. after an issue).
