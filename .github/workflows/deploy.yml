@@ -91,6 +91,43 @@ jobs:
           dfx identity use ci-deploy
           echo "Deploying as principal: $(dfx identity get-principal)"
 
+      - name: Install didc
+        run: scripts/setup didc
+
+      # dfx stops to confirm an interface that breaks the installed one, which an
+      # unattended run cannot answer. The check fails first and names the breaking
+      # canisters, so a break reaches a network only through a forced run, and that
+      # run's summary records who forced which breaks.
+      - name: Check Candid against the installed canisters
+        env:
+          NETWORK: ${{ steps.env.outputs.network }}
+          FORCE: ${{ github.event.inputs.force }}
+        run: |
+          report="$RUNNER_TEMP/candid.txt"
+          status=0
+          scripts/check.did.live.sh "$NETWORK" >"$report" 2>&1 || status=$?
+          cat "$report"
+          {
+            echo "## Candid against the installed canisters"
+            echo
+            echo '```'
+            cat "$report"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          [ "$status" -ne 0 ] || exit 0
+          # Force accepts a break the check found, never a check that could not run.
+          if [ "$status" -eq 2 ] && [ "$FORCE" = "true" ]; then
+            echo "::warning::Forced by $GITHUB_ACTOR: deploying to $NETWORK past the Candid check above."
+            printf '\n**Forced by @%s**: deployed to `%s` past the Candid check above.\n' "$GITHUB_ACTOR" "$NETWORK" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$status" -eq 2 ]; then
+            echo "::error::A Candid interface breaks the one installed on $NETWORK. Check who calls it, then run Deploy by hand with force."
+          else
+            echo "::error::The Candid check could not run, and force does not skip it. Fix the cause in the report above, then run Deploy again."
+          fi
+          exit 1
+
       - name: Deploy canisters
         env:
           SCRIPT: ${{ steps.env.outputs.script }}
@@ -161,3 +198,30 @@ jobs:
             fi
           done
           echo "::warning::Release $TAG could not be read, so its notes do not record the installed module hashes. Copy the table from the deploy job summary of this run into the release notes before the run expires."
+
+  # A failed automatic deploy leaves the network on older code with nothing else to
+  # say so, so it opens an issue, or comments on the open one. A separate job, so the
+  # issues token never shares a job with the deploy secret.
+  report-failure:
+    name: Report Failed Deploy
+    needs: deploy
+    if: failure() && github.event_name != 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    permissions:
+      issues: write # Required to open or comment on the deploy failure issue.
+    steps:
+      - name: Open or update the deploy failure issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ENVIRONMENT: ${{ needs.deploy.outputs.environment }}
+          GIT_REF: ${{ github.ref_name }}
+        run: |
+          title="Deploy to ${ENVIRONMENT:-unknown} is failing"
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          body="The deploy of \`$GIT_REF\` (${GITHUB_SHA:0:12}) to \`${ENVIRONMENT:-unknown}\` failed: $run_url. The network still runs the code of the last successful deploy. The run summary says what stopped it. If a Candid interface breaks the installed one, check who calls it, then run Deploy by hand with force for this environment. Close this issue once a deploy succeeds."
+          existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi
