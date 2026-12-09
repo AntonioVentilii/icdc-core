@@ -13,7 +13,6 @@ use crate::types::plans::{FundWithdrawalPlan, WithdrawalPlan};
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct GetFundsResult {
-    pub insurance_fund: BTreeMap<AssetId, u128>,
     pub treasury: BTreeMap<AssetId, u128>,
 }
 

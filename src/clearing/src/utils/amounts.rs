@@ -80,6 +80,21 @@ pub(crate) fn split_exactly(amount: u128, parts: usize) -> Vec<u128> {
         .collect()
 }
 
+/// `amount x numerator / denominator`, rounded down: a share of an amount. The product is taken
+/// on unbounded integers, so what is refused is a result that does not fit, or a denominator of
+/// zero.
+pub(crate) fn fraction(
+    amount: u128,
+    numerator: u128,
+    denominator: u128,
+) -> Result<u128, AmountOverflow> {
+    if denominator == 0 {
+        return Err(AmountOverflow);
+    }
+    let share = Nat::from(amount) * Nat::from(numerator) / Nat::from(denominator);
+    u128::try_from(share.0).map_err(|_| AmountOverflow)
+}
+
 /// What a balance of a collateral asset is worth in USD base units.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct CollateralValue {
@@ -132,8 +147,8 @@ mod tests {
     use shared::types::{Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig, DecimalValue};
 
     use super::{
-        add, add_signed, apply_reserved_delta, collateral_value, mul, notional, pow10, signed,
-        split_exactly, sub_signed, sum, CollateralValue,
+        add, add_signed, apply_reserved_delta, collateral_value, fraction, mul, notional, pow10,
+        signed, split_exactly, sub_signed, sum, CollateralValue,
     };
     use crate::types::errors::AmountOverflow;
 
@@ -223,6 +238,17 @@ mod tests {
             apply_reserved_delta(u128::MAX, i128::MAX),
             Err(AmountOverflow)
         );
+    }
+
+    #[test]
+    fn a_fraction_is_rounded_down_and_exact_up_to_the_limit() {
+        assert_eq!(fraction(1_000, 1, 3), Ok(333));
+        assert_eq!(fraction(999, 2, 3), Ok(666));
+        assert_eq!(fraction(0, 5, 7), Ok(0));
+        assert_eq!(fraction(u128::MAX, 7, 7), Ok(u128::MAX));
+        assert_eq!(fraction(u128::MAX, 1, 2), Ok(u128::MAX / 2));
+        assert_eq!(fraction(u128::MAX, 2, 1), Err(AmountOverflow));
+        assert_eq!(fraction(1, 1, 0), Err(AmountOverflow));
     }
 
     #[test]

@@ -28,6 +28,12 @@ pub enum EventType {
     /// before settlement. Like a `Settled` event, its `qty` is the signed cash
     /// the redemption realised.
     Redeemed,
+    /// The account went through the default waterfall: `qty` is what the waterfall paid to
+    /// bring its equity back to zero, once its collateral was counted.
+    DefaultCovered,
+    /// The account shared a loss in the last step of the default waterfall, as one of the
+    /// accounts profitable on the day: `qty` is the signed cash it paid, negative.
+    LossShared,
 }
 
 impl EventType {
@@ -36,6 +42,14 @@ impl EventType {
     #[must_use]
     pub fn realises_cash(&self) -> bool {
         matches!(self, Self::Settled | Self::Redeemed)
+    }
+
+    /// Whether the `qty` of the event is signed cash that entered or left the account's
+    /// balance: the kinds that realise cash, and a share of a loss. The profit of a day, which
+    /// the default waterfall reads, is the sum of these.
+    #[must_use]
+    pub fn carries_cash(&self) -> bool {
+        self.realises_cash() || matches!(self, Self::LossShared)
     }
 }
 

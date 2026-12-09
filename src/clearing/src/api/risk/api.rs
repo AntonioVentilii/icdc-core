@@ -10,6 +10,7 @@ use ic_cdk_macros::{query, update};
 use shared::types::{AssetId, BalanceDomain, DecimalValue, Series, SeriesId};
 
 use super::{
+    default_fund::default_fund_params_view,
     errors::{MarkError, RiskError, StressError},
     params::{
         AddCalendarEventsParams, AddStressScenarioParams, AddStressedPeriodParams,
@@ -70,7 +71,7 @@ const MAX_HISTORY_LIMIT: u32 = 5_000;
 const DEFAULT_AUDIT_LIMIT: u32 = 100;
 const MAX_AUDIT_LIMIT: u32 = 1_000;
 
-fn fixed(parameter: &str, value: &DecimalValue) -> Result<Fixed, RiskError> {
+pub(super) fn fixed(parameter: &str, value: &DecimalValue) -> Result<Fixed, RiskError> {
     Fixed::from_decimal(value).map_err(|e| RiskError::InvalidParameter {
         parameter: parameter.to_owned(),
         reason: e.to_string(),
@@ -95,7 +96,7 @@ fn underlying_input(
 
 /// Risk figures are never negative. A negative value would mean a bug, so it is reported as an
 /// error rather than shown as a plausible number.
-fn decimal(value: Fixed) -> Result<DecimalValue, RiskError> {
+pub(super) fn decimal(value: Fixed) -> Result<DecimalValue, RiskError> {
     value
         .to_decimal()
         .map_err(|e| RiskError::ArithmeticError(format!("{value}: {e}")))
@@ -127,7 +128,7 @@ fn page_limit(limit: Option<u32>) -> usize {
         .min(MAX_HISTORY_LIMIT) as usize
 }
 
-fn change_view(outcome: RiskChangeOutcome) -> RiskChangeView {
+pub(super) fn change_view(outcome: RiskChangeOutcome) -> RiskChangeView {
     match outcome {
         RiskChangeOutcome::Applied => RiskChangeView::Applied,
         RiskChangeOutcome::Pending {
@@ -585,6 +586,12 @@ fn pending_kind_view(action: &TimelockedAction) -> Result<PendingActionKindView,
             PendingActionKindView::RemoveStressedPeriod {
                 underlying: underlying.clone(),
                 period: stressed_period_view(period),
+            }
+        }
+        TimelockedAction::ChangeDefaultFundParams { from, to } => {
+            PendingActionKindView::ChangeDefaultFundParams {
+                from: default_fund_params_view(from)?,
+                to: default_fund_params_view(to)?,
             }
         }
     })

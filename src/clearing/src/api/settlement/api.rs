@@ -1,11 +1,11 @@
 use core::{cell::RefCell, ops::Bound, time::Duration};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use candid::Principal;
 use ic_cdk::api::{instruction_counter, is_controller, msg_caller};
 use ic_cdk_macros::{query, update};
 use ic_cdk_timers::{set_timer, set_timer_interval};
-use shared::types::{BalanceDomain, Price, Series, SeriesId, SettlementInput};
+use shared::types::{Price, Series, SeriesId, SettlementInput};
 
 use super::{
     errors::SettlementError,
@@ -21,11 +21,14 @@ use super::{
 use crate::{
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
-        index_settled_events, ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, CONFIG, EVENTS,
-        INSURANCE_FUND, NEXT_EVENT_ID, POSITIONS, REGISTRY_CANISTER, SERIES, SETTLEMENT_PLANS,
-        TREASURY,
+        index_settled_events, ACCOUNT_STATES, CONFIG, EVENTS, NEXT_EVENT_ID, POSITIONS,
+        REGISTRY_CANISTER, SERIES, SETTLEMENT_PLANS,
     },
     payoffs::{fees::calculate_settlement_fee, get_settlement_value},
+    risk::{
+        default_fund::WaterfallCause,
+        waterfall::{plan_fee_credit, resolve_default},
+    },
     trade::{novation::series_lock, orders::cancel_resting_orders},
     types::{
         errors::CommonError,
@@ -35,13 +38,11 @@ use crate::{
             PlanStatus, SettlementPlan, SettlementPlanParams, SettlementPosition,
             SettlementStatusView,
         },
-        user::User,
     },
     utils::{
         amounts::{add, add_signed, signed, sub_signed},
         registry,
         system::{canister_id, now_ns, RESUME_STAGGER_STEP},
-        vusd::get_internal_asset_id,
     },
 };
 
@@ -63,6 +64,10 @@ use crate::{
 #[update(guard = "caller_is_not_anonymous")]
 pub async fn settle_series(params: SettleSeriesParams) -> SettleSeriesResult {
     let caller = msg_caller();
+
+    if let Err(error) = cache_untraded_series(&params.series_id).await {
+        return SettleSeriesResult::Err(error);
+    }
 
     // ---------- Full authorization on EVERY call ----------
     // Controllers are always authorized.
@@ -87,8 +92,8 @@ pub async fn settle_series(params: SettleSeriesParams) -> SettleSeriesResult {
             match plan_oracle {
                 Some(src) => src,
                 None => {
-                    return SettleSeriesResult::Err(SettlementError::Common(
-                        CommonError::Unauthorized,
+                    return SettleSeriesResult::Err(SettlementError::SeriesNotFound(
+                        params.series_id,
                     ));
                 }
             }
@@ -109,6 +114,36 @@ pub async fn settle_series(params: SettleSeriesParams) -> SettleSeriesResult {
     }
 
     settle_series_inner(params).await
+}
+
+/// Makes a series nobody traded on this clearing known to it, so that it settles like any
+/// other, with no position: the clearing caches a series at its first trade, and one that has
+/// neither a cached copy nor a settlement plan is read from the registry here.
+///
+/// # Errors
+/// [`SettlementError::SeriesNotFound`] when the registry does not know the series either;
+/// [`CommonError::RegistryNotSet`] and [`CommonError::Internal`] when it cannot be asked.
+async fn cache_untraded_series(series_id: &SeriesId) -> Result<(), SettlementError> {
+    let known = SERIES.with(|s| s.borrow().contains_key(series_id))
+        || SETTLEMENT_PLANS.with(|m| m.borrow().contains_key(series_id));
+    if known {
+        return Ok(());
+    }
+    let registry_canister = REGISTRY_CANISTER.with(|r| *r.borrow());
+    if registry_canister == Principal::anonymous() {
+        return Err(SettlementError::Common(CommonError::RegistryNotSet));
+    }
+    let series = registry::get_series(registry_canister, series_id.clone())
+        .await
+        .map_err(SettlementError::Common)?
+        .ok_or_else(|| SettlementError::SeriesNotFound(series_id.clone()))?;
+    // A call in between may have settled it; a settled series is not cached again.
+    if !SETTLEMENT_PLANS.with(|m| m.borrow().contains_key(series_id)) {
+        SERIES.with(|s| {
+            s.borrow_mut().entry(series_id.clone()).or_insert(series);
+        });
+    }
+    Ok(())
 }
 
 /// Returns the full settlement plan including per-position accounting details (admin only).
@@ -356,7 +391,7 @@ pub(crate) async fn settle_series_inner(params: SettleSeriesParams) -> SettleSer
                 s.borrow()
                     .get(&series_id)
                     .cloned()
-                    .ok_or(SettlementError::Common(CommonError::Unauthorized))
+                    .ok_or_else(|| SettlementError::SeriesNotFound(series_id.clone()))
             })?;
 
             prepare_settlement_impl(
@@ -378,37 +413,35 @@ pub(crate) async fn settle_series_inner(params: SettleSeriesParams) -> SettleSer
                 plan.status = PlanStatus::Executing;
             }
 
-            // What the two funds hold once the plan's fees are credited, computed before the
-            // accounting runs so that nothing can fail between the last position and the credit.
-            let internal_asset_id = get_internal_asset_id();
-            let treasury_after = add(
-                TREASURY.with(|t| t.borrow().get(&internal_asset_id).copied().unwrap_or(0)),
-                plan.fee_usd,
-            )?;
-            let insurance_fund_after = add(
-                INSURANCE_FUND.with(|i| i.borrow().get(&internal_asset_id).copied().unwrap_or(0)),
-                plan.insurance_fee_usd,
-            )?;
-
             // The plan is stored with its cursor whatever the outcome: the positions already
             // applied are never applied again.
             let applied = apply_settlement_accounting_logic(&mut plan);
             SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
-
-            if applied? {
-                TREASURY.with(|t| {
-                    t.borrow_mut()
-                        .insert(internal_asset_id.clone(), treasury_after);
-                });
-                INSURANCE_FUND.with(|i| {
-                    i.borrow_mut()
-                        .insert(internal_asset_id, insurance_fund_after);
-                });
-            }
+            applied?;
         }
 
+        // ---------- Phase B1: the plan's fees, once its accounting is applied ----------
+        // Shared after the accounting, which may itself have moved the default fund's cash,
+        // and once: a plan that stops here is resumed with its fees still to share.
+        if plan.accounting_applied && plan.fees_credited != Some(true) {
+            plan_fee_credit(
+                plan.balance_domain,
+                add(plan.fee_usd, plan.insurance_fee_usd)?,
+            )?
+            .write();
+            plan.fees_credited = Some(true);
+            SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
+        }
+
+        // ---------- Phase B2: the accounts the settlement left in default ----------
+        let defaults_resolved = plan.accounting_applied && {
+            let resolved = resolve_settlement_defaults(&mut plan, now_ns());
+            SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
+            resolved?
+        };
+
         // ---------- Phase C: finalise ----------
-        if plan.accounting_applied {
+        if defaults_resolved {
             plan.status = PlanStatus::Finalised;
             SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan));
 
@@ -456,7 +489,6 @@ pub(crate) fn prepare_settlement_impl(
 
     let mut total_insurance_fee: u128 = 0;
     let mut total_protocol_fee: u128 = 0;
-    let mut total_net_payoff: u128 = 0;
 
     // Gather positions for settlement and compute payoffs/fees.
     let positions_to_settle = POSITIONS.with(
@@ -468,6 +500,9 @@ pub(crate) fn prepare_settlement_impl(
             for ((user, sid, outcome_id), pos) in positions.iter() {
                 if sid != series_id {
                     continue;
+                }
+                if !ACCOUNT_STATES.with(|accounts| accounts.borrow().contains_key(user)) {
+                    return Err(SettlementError::PositionWithoutAccount(*user));
                 }
 
                 let value = get_settlement_value(ser, pos, settlement)?;
@@ -486,11 +521,6 @@ pub(crate) fn prepare_settlement_impl(
                 total_insurance_fee = add(total_insurance_fee, i_fee)?;
                 total_protocol_fee = add(total_protocol_fee, p_fee)?;
 
-                // Only positive cashflows represent outflows from the system equity pool.
-                if cashflow > 0 {
-                    total_net_payoff = add(total_net_payoff, cashflow.unsigned_abs())?;
-                }
-
                 results.push(SettlementPosition {
                     user: *user,
                     outcome_id: outcome_id.clone(),
@@ -503,14 +533,7 @@ pub(crate) fn prepare_settlement_impl(
         },
     )?;
 
-    // Perform solvency check before any state modifications.
-    // Uses the aggregate net payoff (post-fee): fees stay in the system
-    // (TREASURY + INSURANCE_FUND) so they don't reduce system equity.
-    // We pass the settlement positions so that the check can compute
-    // expected post-settlement equity (accounting for max(0,...) clamping).
-    check_settlement_solvency(ser.balance_domain, total_net_payoff, &positions_to_settle)?;
-
-    // Now that solvency is verified, atomically remove positions and build the plan.
+    // Every check passed: remove the positions and build the plan.
     POSITIONS.with(|positions: &RefCell<BTreeMap<_, _>>| {
         let mut positions = positions.borrow_mut();
         for pos in &positions_to_settle {
@@ -535,62 +558,14 @@ pub(crate) fn prepare_settlement_impl(
     }))
 }
 
-/// Validates aggregate solvency for a settlement batch.
-///
-/// Computes the **expected post-settlement** system equity by simulating the
-/// cashflows on each account and clamping to zero.  This is more conservative
-/// than using pre-settlement equity because `calculate_equity_usd` returns
-/// `max(0, cash + collateral)`: a loser whose equity would go negative
-/// contributes 0 post-settlement, but their full positive equity would have
-/// been counted in a pre-settlement snapshot, inflating the apparent resources.
-///
-/// Fees are credited to the TREASURY and `INSURANCE_FUND` and therefore remain
-/// inside the system.  Individual user insolvency is handled by the liquidator.
-fn check_settlement_solvency(
-    domain: BalanceDomain,
-    total_net_payoff: u128,
-    positions: &[SettlementPosition],
-) -> Result<(), SettlementError> {
-    // Build a map of user -> total cashflow for quick lookup.
-    let mut cashflow_by_user = HashMap::<User, i128>::new();
-    for pos in positions {
-        let cashflow = cashflow_by_user.entry(pos.user).or_default();
-        *cashflow = add_signed(*cashflow, pos.cashflow_usd)?;
-    }
-
-    // Compute expected post-settlement equity per account.
-    let total_post_settlement_equity = ACCOUNT_STATES.with(|accounts| {
-        let accounts = accounts.borrow();
-        let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-        let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-
-        accounts.values().try_fold(0_u128, |total, acc| {
-            let current_equity = acc.calculate_raw_equity_i128(domain, &configs, &metrics)?;
-            let cashflow = cashflow_by_user.get(&acc.user).copied().unwrap_or(0);
-            // The cash balance the accounting will write must fit too.
-            add_signed(acc.get_cash_balance_usd(domain), cashflow)?;
-            let post_equity = add_signed(current_equity, cashflow)?;
-            add(total, post_equity.max(0).unsigned_abs())
-        })
-    })?;
-
-    if total_net_payoff > total_post_settlement_equity {
-        return Err(SettlementError::SolvencyViolation {
-            total_net_payoff,
-            total_collateral_usd: total_post_settlement_equity,
-        });
-    }
-
-    Ok(())
-}
-
 /// Applies the plan's cashflows to the accounts from its cursor on, a batch at a time, and
 /// returns whether this call completed the plan.
 ///
 /// # Errors
-/// [`SettlementError::MathOverflow`] when a cash balance would not fit. The cursor stops at that
-/// position, with every earlier one applied once: the caller stores the plan before it returns
-/// the error, and a later call resumes from there.
+/// [`SettlementError::MathOverflow`] when a cash balance would not fit, and
+/// [`SettlementError::PositionWithoutAccount`] when a position's account is not there. The
+/// cursor stops at that position, with every earlier one applied once: the caller stores the
+/// plan before it returns the error, and a later call resumes from there.
 pub(crate) fn apply_settlement_accounting_logic(
     plan: &mut SettlementPlan,
 ) -> Result<bool, SettlementError> {
@@ -615,7 +590,10 @@ pub(crate) fn apply_settlement_accounting_logic(
             let idx = plan.accounting_cursor;
             let pos = &plan.positions[idx];
 
-            if let Some(account) = accounts.get_mut(&pos.user) {
+            let Some(account) = accounts.get_mut(&pos.user) else {
+                return Err(SettlementError::PositionWithoutAccount(pos.user));
+            };
+            {
                 let domain = plan.balance_domain;
                 // 1. Update cash balance (PnL)
                 let new_cash = add_signed(account.get_cash_balance_usd(domain), pos.cashflow_usd)?;
@@ -675,6 +653,36 @@ pub(crate) fn apply_settlement_accounting_logic(
         plan.accounting_applied = true;
     }
     Ok(newly_applied)
+}
+
+/// Takes the accounts of a plan whose accounting is applied through the default waterfall
+/// ([`resolve_default`]), a batch of positions at a time, and returns whether the pass is
+/// complete. An account is looked at once, at its first position in the plan; one that still
+/// holds a position in the balance domain is left for the settlement of that position.
+///
+/// # Errors
+/// [`SettlementError::MathOverflow`] when a figure of a waterfall does not fit. The cursor stops
+/// at that position, and the caller stores the plan before it returns the error.
+pub(crate) fn resolve_settlement_defaults(
+    plan: &mut SettlementPlan,
+    now: u64,
+) -> Result<bool, SettlementError> {
+    let cause = WaterfallCause::Settlement(plan.series_id.clone());
+    let mut cursor = plan.defaults_cursor.unwrap_or(0);
+    while cursor < plan.positions.len() {
+        let user = plan.positions[cursor].user;
+        if plan.positions[..cursor].iter().all(|pos| pos.user != user) {
+            resolve_default(user, plan.balance_domain, &cause, now)?;
+        }
+        cursor += 1;
+        plan.defaults_cursor = Some(cursor);
+
+        // Batched like the accounting, to stay within the instruction limit.
+        if cursor.is_multiple_of(100) && instruction_counter() > 0 {
+            break;
+        }
+    }
+    Ok(cursor == plan.positions.len())
 }
 
 /// One-shot, idempotent backfill of `Settled` events for plans finalized
@@ -825,13 +833,23 @@ mod tests {
 
     use crate::{
         api::settlement::{
-            api::check_settlement_solvency,
+            api::{apply_settlement_accounting_logic, resolve_settlement_defaults},
             errors::SettlementError,
             get_settlement_plan, list_series_settlement_statuses, list_settled_series,
             params::{ListSeriesSettlementStatusesParams, ListSettledSeriesParams},
             prepare_settlement_impl,
         },
-        memory::{ACCOUNT_STATES, COLLATERAL_ASSETS, POSITIONS, SETTLEMENT_PLANS},
+        memory::{
+            ACCOUNT_STATES, COLLATERAL_ASSETS, POSITIONS, RISK_STATE, SERIES, SETTLEMENT_PLANS,
+        },
+        risk::{
+            default_fund::{LossShare, WaterfallCause},
+            marks::tests::series as test_series,
+            waterfall::{
+                default_fund_account,
+                tests::{cash, icp, list_icp, reset, set_account, set_tranche, tranche, ONE_ICP},
+            },
+        },
         types::{
             margin::AccountState,
             plans::{PlanStatus, SettlementPlan, SettlementPlanParams, SettlementPosition},
@@ -840,8 +858,219 @@ mod tests {
         Position,
     };
 
+    /// A binary series with a long of 10 contracts bought at 0.60 USD by `loser` from `winner`:
+    /// the long reserves 6 USD and the short 4 USD.
+    fn binary_with_a_long_and_a_short(id: &str, loser: User, winner: User) -> Series {
+        let series = test_series(id, PayoffType::Binary, None, 1);
+        POSITIONS.with(|positions| {
+            let mut positions = positions.borrow_mut();
+            for (user, net_qty, reserved_margin_usd) in [(loser, 10, 60_000), (winner, -10, 40_000)]
+            {
+                positions.insert(
+                    (user, series.series_id.clone(), None),
+                    Position {
+                        user,
+                        series_id: series.series_id.clone(),
+                        outcome_id: None,
+                        net_qty,
+                        reserved_margin_usd,
+                    },
+                );
+            }
+        });
+        ACCOUNT_STATES.with(|accounts| {
+            let mut accounts = accounts.borrow_mut();
+            for (user, reserved) in [(loser, 60_000), (winner, 40_000)] {
+                if let Some(account) = accounts.get_mut(&user) {
+                    let held = account.get_reserved_margin_usd(BalanceDomain::Settlement);
+                    account.set_reserved_margin_usd(BalanceDomain::Settlement, held + reserved);
+                }
+            }
+        });
+        series
+    }
+
+    /// Settles `series` at zero, with no fees, through the accounting and the pass over the
+    /// accounts it left in default.
+    fn settle_at_zero(series: &Series) -> SettlementPlan {
+        let mut plan = prepare_settlement_impl(
+            series,
+            &series.series_id,
+            &SettlementInput::Price(Price::new(0, 0)),
+            0,
+            0,
+        )
+        .expect("the series settles");
+        assert!(apply_settlement_accounting_logic(&mut plan).unwrap());
+        assert!(resolve_settlement_defaults(&mut plan, 0).unwrap());
+        plan
+    }
+
     #[test]
-    fn settle_series_atomicity_on_solvency_failure() {
+    fn a_settlement_that_leaves_an_account_negative_goes_through_the_waterfall() {
+        reset();
+        // The loser's collateral, one ICP, counted for 9 USD when it bought; at 3 USD less the
+        // 10% haircut it counts for 2.70 USD.
+        list_icp(3);
+        let (loser, winner) = (
+            User(Principal::from_slice(&[1])),
+            User(Principal::from_slice(&[2])),
+        );
+        set_account(loser, 0, ONE_ICP);
+        set_account(winner, 200_000, 0);
+        set_account(default_fund_account(), 10_000, 0);
+        set_tranche(5_000);
+        let series = binary_with_a_long_and_a_short("lost", loser, winner);
+
+        let plan = settle_at_zero(&series);
+
+        // The series settles in full: the long loses the 6 USD it reserved, the short gains
+        // them.
+        assert_eq!(
+            plan.positions
+                .iter()
+                .map(|p| p.cashflow_usd)
+                .collect::<Vec<_>>(),
+            [-60_000, 60_000]
+        );
+        // The loser's equity is -6 + 2.70 = -3.30 USD. The fund takes the ICP, the tranche
+        // pays 0.50, the fund the 1 USD it holds, and the winner, the one account profitable
+        // on the day, the 1.80 USD left.
+        let records = RISK_STATE.with(|state| state.borrow().default_fund().records.clone());
+        assert_eq!(records.len(), 1);
+        let record = &records[0];
+        assert_eq!(record.account, loser);
+        assert_eq!(
+            record.cause,
+            WaterfallCause::Settlement(series.series_id.clone())
+        );
+        assert_eq!(
+            (record.collateral_usd, record.shortfall_usd),
+            (27_000, 33_000)
+        );
+        assert_eq!((record.tranche_usd, record.fund_usd), (5_000, 10_000));
+        assert_eq!(
+            record.shared,
+            [LossShare {
+                account: winner,
+                usd: 18_000,
+            }]
+        );
+        assert_eq!(record.deficit_usd, 0);
+
+        assert_eq!((cash(loser), icp(loser)), (0, 0));
+        assert_eq!(cash(winner), 200_000 + 60_000 - 18_000);
+        assert_eq!(tranche(), 0);
+        assert_eq!(icp(default_fund_account()), ONE_ICP);
+        assert_eq!(cash(default_fund_account()), 10_000 - 27_000 - 10_000);
+        // What the accounts and the tranche hold together is what they held before.
+        assert_eq!(
+            cash(loser) + cash(winner) + cash(default_fund_account()),
+            200_000 + 10_000 + 5_000
+        );
+
+        // The pass again, from its start, finds nothing left to cover.
+        let mut again = plan;
+        again.defaults_cursor = None;
+        assert!(resolve_settlement_defaults(&mut again, 0).unwrap());
+        assert_eq!(cash(winner), 242_000);
+        assert_eq!(
+            RISK_STATE.with(|state| state.borrow().default_fund().records.len()),
+            1
+        );
+    }
+
+    #[test]
+    fn an_account_that_still_holds_a_position_waits_for_its_last_settlement() {
+        reset();
+        list_icp(3);
+        let (loser, winner) = (
+            User(Principal::from_slice(&[1])),
+            User(Principal::from_slice(&[2])),
+        );
+        set_account(loser, 0, ONE_ICP);
+        set_account(winner, 200_000, 0);
+        set_account(default_fund_account(), 500_000, 0);
+        let first = binary_with_a_long_and_a_short("first", loser, winner);
+        let second = binary_with_a_long_and_a_short("second", loser, winner);
+        SERIES.with(|all| {
+            all.borrow_mut()
+                .insert(second.series_id.clone(), second.clone());
+        });
+
+        settle_at_zero(&first);
+
+        // Negative, and left alone: it still holds the second series.
+        assert_eq!((cash(loser), icp(loser)), (-60_000, ONE_ICP));
+        assert!(RISK_STATE.with(|state| state.borrow().default_fund().records.is_empty()));
+
+        settle_at_zero(&second);
+
+        // -12 + 2.70 = -9.30 USD, all of it within what the fund holds.
+        let records = RISK_STATE.with(|state| state.borrow().default_fund().records.clone());
+        assert_eq!(records.len(), 1);
+        assert_eq!(
+            (records[0].shortfall_usd, records[0].fund_usd),
+            (93_000, 93_000)
+        );
+        assert_eq!((cash(loser), icp(loser)), (0, 0));
+        assert_eq!(cash(winner), 320_000);
+        assert_eq!(cash(default_fund_account()), 500_000 - 27_000 - 93_000);
+    }
+
+    #[test]
+    fn a_position_without_an_account_stops_the_plan() {
+        reset();
+        let (holder, nobody) = (
+            User(Principal::from_slice(&[1])),
+            User(Principal::from_slice(&[2])),
+        );
+        set_account(holder, 100_000, 0);
+        let series = binary_with_a_long_and_a_short("orphan", holder, nobody);
+
+        // Before anything changes: no plan, both positions still there.
+        let refused = prepare_settlement_impl(
+            &series,
+            &series.series_id,
+            &SettlementInput::Price(Price::new(0, 0)),
+            0,
+            0,
+        );
+        assert!(matches!(
+            refused,
+            Err(SettlementError::PositionWithoutAccount(user)) if user == nobody
+        ));
+        assert_eq!(POSITIONS.with(|positions| positions.borrow().len()), 2);
+        assert!(SETTLEMENT_PLANS.with(|plans| plans.borrow().is_empty()));
+
+        // And during the accounting: the cursor stops on that position, with the one before
+        // it applied once.
+        set_account(nobody, 0, 0);
+        let mut plan = prepare_settlement_impl(
+            &series,
+            &series.series_id,
+            &SettlementInput::Price(Price::new(0, 0)),
+            0,
+            0,
+        )
+        .unwrap();
+        ACCOUNT_STATES.with(|accounts| accounts.borrow_mut().remove(&nobody));
+        assert!(matches!(
+            apply_settlement_accounting_logic(&mut plan),
+            Err(SettlementError::PositionWithoutAccount(user)) if user == nobody
+        ));
+        assert_eq!(plan.accounting_cursor, 1);
+        assert!(!plan.accounting_applied);
+        assert_eq!(cash(holder), 100_000 - 60_000);
+
+        set_account(nobody, 0, 0);
+        assert!(apply_settlement_accounting_logic(&mut plan).unwrap());
+        assert_eq!(cash(holder), 40_000);
+        assert_eq!(cash(nobody), 60_000);
+    }
+
+    #[test]
+    fn an_account_under_water_does_not_stop_the_settlement() {
         let user_p = Principal::from_slice(&[3]);
         let user = User(user_p);
         let series_id = SeriesId::from("test_ser".to_owned());
@@ -891,11 +1120,8 @@ mod tests {
             );
         });
 
-        // User already underwater from prior losses: cash = -10 USD.
-        // Pre-settlement equity  = max(0, -10) = 0.
-        // Cashflow = +100 (no fees).
-        // Post-settlement equity = max(0, -10 + 100) = 90.
-        // Net payoff = 100 > 90 → SolvencyViolation.
+        // The account is already under water from earlier losses: cash = -10 USD. The series
+        // settles all the same, and the plan carries what the position receives.
         ACCOUNT_STATES.with(|acc| {
             let mut acc = acc.borrow_mut();
             acc.clear();
@@ -914,23 +1140,15 @@ mod tests {
             0,
         );
 
-        assert!(result.is_err());
-        if let Err(SettlementError::SolvencyViolation {
-            total_net_payoff,
-            total_collateral_usd,
-        }) = result
-        {
-            assert_eq!(total_net_payoff, 900_000); // 100 USD payoff - 10 USD margin
-            assert_eq!(total_collateral_usd, 800_000); // -10 initial + 100 payoff - 10 margin = 80
-                                                       // USD
-        } else {
-            panic!("Expected SolvencyViolation, got {result:?}");
-        }
-
-        // Verify position STILL EXISTS (atomicity check)
+        let plan = result.expect("the series settles");
+        // 100 USD payoff less the 10 USD the position reserved.
+        assert_eq!(plan.positions[0].cashflow_usd, 900_000);
         POSITIONS.with(|pos: &RefCell<BTreeMap<_, _>>| {
-            assert!(pos.borrow().contains_key(&(user, series_id, None)));
+            assert!(!pos.borrow().contains_key(&(user, series_id.clone(), None)));
         });
+
+        SETTLEMENT_PLANS.with(|m| m.borrow_mut().remove(&series_id));
+        ACCOUNT_STATES.with(|acc| acc.borrow_mut().clear());
     }
 
     #[test]
@@ -1300,13 +1518,11 @@ mod tests {
         SETTLEMENT_PLANS.with(|m| m.borrow_mut().remove(&series_id));
     }
 
-    /// Validates that the solvency check uses net payoffs (post-fee), not gross.
+    /// Fees are a share of what a position receives, and its cashflow is what is left.
     ///
-    /// Scenario: gross payoff = 100 USD, fees = 2% → net payoff = 98 USD.
-    /// System equity = 99.9 USD.  With the old gross check this would fail;
-    /// with the corrected net check it succeeds because 98 < 99.9.
+    /// Scenario: gross payoff = 100 USD, fees = 2%, 10 USD reserved.
     #[test]
-    fn solvency_check_uses_net_payoffs() {
+    fn a_plan_carries_the_fees_and_the_cashflow_net_of_them() {
         let user_p = Principal::from_slice(&[42]);
         let user = User(user_p);
         let series_id = SeriesId::from("net_payoff_test".to_owned());
@@ -1356,7 +1572,6 @@ mod tests {
             );
         });
 
-        // System equity = 99.9 USD (less than 100 gross, more than 98 net)
         ACCOUNT_STATES.with(|acc| {
             let mut acc = acc.borrow_mut();
             acc.clear();
@@ -1369,7 +1584,6 @@ mod tests {
 
         // Fee ratios: insurance 100 bps (1%) + protocol 100 bps (1%) = 2% total
         // Gross payoff = 1_000_000. Fees = 20_000. Net = 980_000.
-        // 980_000 < 999_000 → solvency check passes.
         let result = prepare_settlement_impl(
             &series,
             &series_id,
@@ -1378,12 +1592,7 @@ mod tests {
             100,
         );
 
-        assert!(
-            result.is_ok(),
-            "Expected settlement to succeed (net payoff < equity), got: {result:?}"
-        );
-
-        let plan = result.unwrap();
+        let plan = result.expect("the series settles");
         // Verify fees and net cashflow
         assert_eq!(plan.insurance_fee_usd, 10_000); // 1% of 1_000_000
         assert_eq!(plan.fee_usd, 10_000); // 1% of 1_000_000
@@ -1397,93 +1606,6 @@ mod tests {
         ACCOUNT_STATES.with(|acc| acc.borrow_mut().clear());
     }
 
-    /// Validates that the solvency check uses post-settlement equity (with clamping).
-    ///
-    /// Scenario with two accounts:
-    /// - Winner: equity = 10 USD, will receive +95 USD cashflow
-    /// - Loser:  equity = 100 USD, will pay -200 USD cashflow (goes to -100 → clamped to 0)
-    ///
-    /// Pre-settlement total equity = 110 USD → a net payoff of 95 would pass naively.
-    /// Post-settlement total equity = max(0, 105) + max(0, -100) = 105 + 0 = 105 USD.
-    ///
-    /// We set net payoff to 106 to be above post-settlement equity (105) but below
-    /// pre-settlement equity (110), proving the check uses the correct baseline.
-    #[test]
-    fn solvency_check_accounts_for_post_settlement_clamping() {
-        let winner_p = Principal::from_slice(&[10]);
-        let winner = User(winner_p);
-        let loser_p = Principal::from_slice(&[11]);
-        let loser = User(loser_p);
-
-        // Set up account states: winner = 10 USD, loser = 100 USD
-        ACCOUNT_STATES.with(|acc| {
-            let mut acc = acc.borrow_mut();
-            acc.clear();
-            let mut w = AccountState::new(winner);
-            w.set_cash_balance_usd(BalanceDomain::Settlement, 100_000); // 10 USD
-            acc.insert(winner, w);
-            let mut l = AccountState::new(loser);
-            l.set_cash_balance_usd(BalanceDomain::Settlement, 1_000_000); // 100 USD
-            acc.insert(loser, l);
-        });
-
-        COLLATERAL_ASSETS.with(|c| c.borrow_mut().clear());
-
-        // Pre-settlement total equity = 110 USD
-        // Simulate: winner gets +95, loser gets -200
-        // Post-settlement: winner = 105, loser = max(0, -100) = 0 → total = 105
-        let positions = vec![
-            SettlementPosition {
-                user: winner,
-                outcome_id: None,
-                net_qty: 1,
-                reserved_margin_usd: 50_000,
-                cashflow_usd: 950_000, // +95 USD
-            },
-            SettlementPosition {
-                user: loser,
-                outcome_id: None,
-                net_qty: -1,
-                reserved_margin_usd: 500_000,
-                cashflow_usd: -2_000_000, // -200 USD
-            },
-        ];
-
-        // Net payoff = 106 USD (only positive cashflows count, but we test the
-        // solvency threshold directly).
-        // 106 > 105 (post-settlement) but 106 < 110 (pre-settlement).
-        let result = check_settlement_solvency(BalanceDomain::Settlement, 1_060_000, &positions);
-
-        assert!(
-            result.is_err(),
-            "Expected SolvencyViolation because post-settlement equity (105) < net payoff (106)"
-        );
-        if let Err(SettlementError::SolvencyViolation {
-            total_net_payoff,
-            total_collateral_usd,
-        }) = result
-        {
-            assert_eq!(total_net_payoff, 1_060_000);
-            assert_eq!(total_collateral_usd, 1_050_000); // post-settlement clamped equity
-        } else {
-            panic!("Expected SolvencyViolation");
-        }
-
-        // Also verify that a payoff within post-settlement equity passes.
-        let result_ok = check_settlement_solvency(BalanceDomain::Settlement, 1_050_000, &positions);
-        assert!(
-            result_ok.is_ok(),
-            "Expected success when net payoff equals post-settlement equity"
-        );
-
-        // Cleanup
-        ACCOUNT_STATES.with(|acc| acc.borrow_mut().clear());
-    }
-
-    /// The structured `InconsistentSettlement` variant preserves both the
-    /// originally-locked settlement input and the conflicting attempt, so a
-    /// second `settle_series` call with a different price or outcome does not
-    /// lose information the way the previous generic `InvalidInput` did.
     #[test]
     fn inconsistent_settlement_variant_preserves_both_inputs() {
         use crate::api::settlement::errors::SettlementError;
@@ -1710,6 +1832,8 @@ mod tests {
             status: PlanStatus::Finalised,
             idempotency_ns: 1_700_000_000_000_000_000_u64.into(),
             balance_domain: BalanceDomain::Settlement,
+            defaults_cursor: None,
+            fees_credited: None,
         };
 
         let executing_plan = SettlementPlan {
@@ -1724,6 +1848,8 @@ mod tests {
             status: PlanStatus::Executing,
             idempotency_ns: 1_700_000_000_000_000_000_u64.into(),
             balance_domain: BalanceDomain::Settlement,
+            defaults_cursor: None,
+            fees_credited: None,
         };
 
         SETTLEMENT_PLANS.with(|m| {
@@ -1919,6 +2045,8 @@ mod tests {
             status,
             idempotency_ns: 1_700_000_000_000_000_000_u64.into(),
             balance_domain: BalanceDomain::Settlement,
+            defaults_cursor: None,
+            fees_credited: None,
         };
 
         SETTLEMENT_PLANS.with(|m| {

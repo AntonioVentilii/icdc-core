@@ -249,3 +249,36 @@ pub struct GetStressLossesParams {
     /// The balance domain whose positions are stressed.
     pub domain: BalanceDomain,
 }
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct SetDefaultFundParamsParams {
+    /// Share of every fee paid to the default fund while it is at or above its target, as a
+    /// fraction: `0.2` is 20%.
+    pub fee_share: DecimalValue,
+    /// Share while the fund is below its target, or while the target has no answer. Never below
+    /// `fee_share`.
+    pub fee_share_below_target: DecimalValue,
+    /// Size of the protocol tranche, as a fraction of the target.
+    pub protocol_tranche_ratio: DecimalValue,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct BalanceDomainParams {
+    pub domain: BalanceDomain,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct ListWaterfallRecordsParams {
+    /// Id of the first record to return (inclusive). Defaults to 0.
+    pub from_id: Option<u64>,
+    /// Maximum number of records. Defaults to 100, capped at 1,000.
+    pub limit: Option<u32>,
+}
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug)]
+pub struct ContributeToDefaultFundParams {
+    /// The balance domain whose fund receives the contribution, and whose cash pays it.
+    pub domain: BalanceDomain,
+    /// The contribution, in USD base units.
+    pub amount_usd: u128,
+}

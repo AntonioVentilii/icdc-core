@@ -21,6 +21,8 @@ use crate::{
 /// The fund an administrative withdrawal draws on.
 #[derive(CandidType, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FundType {
+    /// The fund the default fund took the place of. It is never withdrawn; the variant stays
+    /// for the plans a saved state may hold.
     Insurance,
     Treasury,
 }
@@ -350,6 +352,14 @@ pub struct SettlementPlan {
     pub idempotency_ns: PaymentIdempotency,
     /// The domain of the series being settled.
     pub balance_domain: BalanceDomain,
+    /// Tracks progress through the pass that takes the plan's accounts left with negative
+    /// equity through the default waterfall, as an index into `positions`. `None` before the
+    /// pass starts, and on plans saved before it existed.
+    pub defaults_cursor: Option<usize>,
+    /// `Some(true)` once the plan's fees are shared between the default fund, the protocol
+    /// tranche and the Treasury. `None` before, and on plans saved before the field existed,
+    /// whose fees were credited in the message that completed their accounting.
+    pub fees_credited: Option<bool>,
 }
 
 impl SettlementPlan {
@@ -389,6 +399,8 @@ impl SettlementPlan {
                 status: PlanStatus::Planned,
                 idempotency_ns,
                 balance_domain,
+                defaults_cursor: None,
+                fees_credited: None,
             };
 
             m.insert(key, plan.clone());

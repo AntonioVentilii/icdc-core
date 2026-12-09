@@ -10,6 +10,7 @@ mod admin;
 mod atomicity;
 mod checked_amounts;
 mod collateral;
+mod default_fund;
 mod engine;
 mod fork;
 mod ledger_history;

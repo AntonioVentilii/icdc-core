@@ -39,7 +39,7 @@ use crate::{
     guards::{caller_is_controller, caller_is_not_anonymous},
     memory::{
         ASSET_METRICS, COLLATERAL_ASSETS, CONFIG, DOMAIN_POLICIES, EQUITY_READERS,
-        FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, REGISTRY_CANISTER, RISK_STATE, TREASURY,
+        FUND_WITHDRAWAL_PLANS, REGISTRY_CANISTER, RISK_STATE, TREASURY,
     },
     trade::orders::cancel_resting_orders,
     types::{
@@ -103,26 +103,23 @@ pub fn update_config(config: Config) {
     });
 }
 
-/// Returns the current balances of the Insurance Fund and Treasury.
+/// Returns the current balances of the Treasury. The default fund is read through
+/// `get_default_fund`.
 ///
 /// This method is gated to canister controllers.
 #[query(guard = "caller_is_controller")]
 #[must_use]
 pub fn get_funds() -> GetFundsResult {
-    let insurance_fund = INSURANCE_FUND.with(|f| f.borrow().clone());
-    let treasury = TREASURY.with(|f| f.borrow().clone());
-
     GetFundsResult {
-        insurance_fund,
-        treasury,
+        treasury: TREASURY.with(|f| f.borrow().clone()),
     }
 }
 
 /// Withdraws assets from the Treasury to an external wallet.
 ///
-/// The Insurance Fund backs the default waterfall and cannot be withdrawn:
-/// requests for it are rejected before any plan is created, and a plan left
-/// over from before this rule can only be cancelled (which refunds the fund).
+/// The default fund, which took the place of the Insurance Fund, backs the default waterfall
+/// and cannot be withdrawn: requests for it are rejected before any plan is created, and a plan
+/// left over from before this rule can only be cancelled (which credits the Treasury).
 ///
 /// This method is gated to canister controllers.
 #[update(guard = "caller_is_controller")]
@@ -371,17 +368,15 @@ pub fn list_stalled_withdrawals() -> StalledWithdrawals {
     }
 }
 
-/// Credits a deducted fund withdrawal back to the fund it came from.
+/// Credits a deducted fund withdrawal back to the Treasury. A plan saved for the insurance fund
+/// is credited there too: the default fund that took its place is kept per balance domain, and
+/// such a plan does not say which domain it took from.
 ///
 /// # Errors
-/// [`AmountOverflow`] when the fund's balance with the refund does not fit; nothing is credited.
+/// [`AmountOverflow`] when the Treasury's balance with the refund does not fit; nothing is
+/// credited.
 fn refund_fund(plan: &FundWithdrawalPlan) -> Result<(), AmountOverflow> {
-    let store = match plan.fund_type {
-        FundType::Insurance => &INSURANCE_FUND,
-        FundType::Treasury => &TREASURY,
-    };
-
-    store.with(|f| {
+    TREASURY.with(|f| {
         let mut f = f.borrow_mut();
         let refunded = add(f.get(&plan.asset_id).copied().unwrap_or(0), plan.amount)?;
         f.insert(plan.asset_id.clone(), refunded);
@@ -875,8 +870,8 @@ fn admin_cancel_limit_orders_impl(
     Ok(cancelled.len() as u64)
 }
 
-/// Only the Treasury can be withdrawn; the Insurance Fund is drawn exclusively
-/// by the default waterfall.
+/// Only the Treasury can be withdrawn; the default fund, which took the place of the Insurance
+/// Fund, is drawn exclusively by the default waterfall.
 pub(crate) fn ensure_fund_withdrawable(fund_type: FundType) -> Result<(), WithdrawFundError> {
     match fund_type {
         FundType::Treasury => Ok(()),
@@ -912,11 +907,7 @@ pub(crate) fn deduct_fund_balance_impl(
 ) -> Result<(), WithdrawFundError> {
     ensure_fund_withdrawable(fund_type)?;
 
-    let store = match fund_type {
-        FundType::Insurance => &INSURANCE_FUND,
-        FundType::Treasury => &TREASURY,
-    };
-    store.with(|f| {
+    TREASURY.with(|f| {
         let mut f = f.borrow_mut();
         let current = f.get(asset_id).copied().unwrap_or(0);
         if current < amount {
@@ -936,12 +927,13 @@ mod tests {
         api::admin::{
             api::{
                 cancel_without_ledger, deduct_fund_balance_impl, ensure_fund_withdrawable,
-                ensure_retry_matches_plan, fund_withdrawals_due_for_retry, write_oracle_price,
+                ensure_retry_matches_plan, fund_withdrawals_due_for_retry, refund_fund,
+                write_oracle_price,
             },
             errors::{CancelFundWithdrawalError, UpdateAssetPriceError, WithdrawFundError},
             params::FundType,
         },
-        memory::{ASSET_METRICS, FUND_WITHDRAWAL_PLANS, INSURANCE_FUND, RISK_STATE, TREASURY},
+        memory::{ASSET_METRICS, FUND_WITHDRAWAL_PLANS, RISK_STATE, TREASURY},
         risk::{
             fixed::Fixed,
             index::{IndexParams, IndexValue},
@@ -1091,7 +1083,7 @@ mod tests {
     #[test]
     fn cancel_drops_stale_planned_insurance_plan_without_refund() {
         let asset_id = AssetId::from("vUSD".to_owned());
-        INSURANCE_FUND.with(|f| {
+        TREASURY.with(|f| {
             let mut f = f.borrow_mut();
             f.clear();
             f.insert(asset_id.clone(), 100_000);
@@ -1108,7 +1100,7 @@ mod tests {
         assert!(matches!(res, Ok(None)));
         assert!(FUND_WITHDRAWAL_PLANS.with(|m| !m.borrow().contains_key("stale")));
         // Nothing was deducted when the plan was created, so nothing is refunded.
-        INSURANCE_FUND.with(|f| {
+        TREASURY.with(|f| {
             assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 100_000);
         });
     }
@@ -1235,7 +1227,7 @@ mod tests {
     fn insurance_fund_cannot_be_withdrawn() {
         let asset_id = AssetId::from("vUSD".to_owned());
 
-        INSURANCE_FUND.with(|f| {
+        TREASURY.with(|f| {
             let mut f = f.borrow_mut();
             f.clear();
             f.insert(asset_id.clone(), 100_000);
@@ -1246,14 +1238,34 @@ mod tests {
             Err(WithdrawFundError::InsuranceFundLocked)
         ));
 
-        // The internal deduction path rejects it too, even for an amount the
-        // fund could cover, and leaves the balance untouched.
+        // The internal deduction path rejects it too, and takes nothing from the Treasury in
+        // its place.
         assert!(matches!(
             deduct_fund_balance_impl(&asset_id, 10_000, FundType::Insurance),
             Err(WithdrawFundError::InsuranceFundLocked)
         ));
-        INSURANCE_FUND.with(|f| {
+        TREASURY.with(|f| {
             assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 100_000);
+        });
+    }
+
+    #[test]
+    fn a_saved_insurance_plan_is_refunded_to_the_treasury() {
+        let asset_id = AssetId::from("vUSD".to_owned());
+        TREASURY.with(|f| {
+            let mut f = f.borrow_mut();
+            f.clear();
+            f.insert(asset_id.clone(), 100_000);
+        });
+        let stored = plan("legacy", FundType::Insurance, PlanStatus::Executing);
+
+        refund_fund(&stored).unwrap();
+
+        TREASURY.with(|f| {
+            assert_eq!(
+                f.borrow().get(&asset_id).copied().unwrap(),
+                100_000 + stored.amount
+            );
         });
     }
 

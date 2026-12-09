@@ -17,6 +17,9 @@ Never perform an `await` between validation and mutation if that can leave the s
 - **Mark to market.** A trade executes at the current price, and the PnL from the previous price is realised into the cash balance at once.
 - **Payoff valuation.** Settlement updates internal balances, never physical assets. Assets move only on deposit and withdrawal.
 - **Expiry flow.** The series expires, the oracle provides the result, the clearing computes the payoff, closes the positions and realises the PnL in USD.
+- **A series settles for everyone.** One account's state never stops a settlement. An account the settlement leaves with negative equity goes through the default waterfall (section 5d), and the fees of the settlement are shared with the default fund before that.
+- **A position has an account.** A plan is not built when a position's account is missing, and stops on that position if it goes missing later (`SettlementError::PositionWithoutAccount`): it is never passed over.
+- **A series nobody traded here settles with no position.** `settle_series` reads it from the registry, so its status says settled and it no longer trades; a series the registry does not know answers `SeriesNotFound`.
 
 ## 3. Assets: the vault model
 
@@ -62,15 +65,28 @@ The mark of a series is its price for margin, profit and loss, and liquidation (
 
 - **The buyer pays the premium to the seller when the trade executes**, in the cash balance of the series' balance domain: one figure (`get_trade_premium` in `src/clearing/src/payoffs/mod.rs`), down for the buyer and up for the seller, in the message that changes the two positions. A resting buy order blocks that premium until it fills or is cancelled (`get_order_reserve`).
 - **An option reserves nothing per position.** A long is paid for. A short is margined on the whole account by liquidation and risk-based initial margin (design phases 5 and 6), and nothing stands in for them.
-- **Until those run, a short option can only shrink.** A trade, an order or a position transfer (on the clearing it leaves, `start_position_transfer`, and on the one that accepts it) that would leave a `Call` or `Put` position more short than it was is refused with `TradeError::ShortOptionRequiresMarginEngine` (`check_short_option` in `src/clearing/src/trade/rules.rs`). The condition is one function, `margin_engine_active` in `src/clearing/src/risk/mod.rs`: the phases that build the engine switch it on there, and nowhere else.
+- **Until both run, a short option can only shrink.** Phase 5 builds the default fund and liquidation on the current margin, under which a short option reserves nothing, so the gate stays shut until phase 6 brings the margin that sizes one. A trade, an order or a position transfer (on the clearing it leaves, `start_position_transfer`, and on the one that accepts it) that would leave a `Call` or `Put` position more short than it was is refused with `TradeError::ShortOptionRequiresMarginEngine` (`check_short_option` in `src/clearing/src/trade/rules.rs`). The condition is one function, `margin_engine_active` in `src/clearing/src/risk/mod.rs`: the phases that build the engine switch it on there, and nowhere else.
 - **At settlement the long receives the payoff and the short pays it** (`get_settlement_value` is signed), so the two legs of a contract sum to zero. Settlement fees are a share of what a position receives, so a short option pays none.
 - **A long option is not counted in equity** until the margin engine consumes marks (phase 6): see 5b.
+
+## 5d. The default fund and the default waterfall
+
+Design: section 10.5 of [`docs/risk/margin-model.md`](../risk/margin-model.md); plan: [`docs/plans/margin-liquidation-implementation.md`](../plans/margin-liquidation-implementation.md).
+
+- **The default fund of a balance domain is the cash of one account, owned by the clearing canister itself** (`default_fund_account` in `src/clearing/src/risk/waterfall.rs`). Its size is that account's equity above what its own positions reserve (`fund_reading`); below zero, the difference is its deficit. No caller is that principal, and every path where one principal names another's account refuses it (`is_default_fund_account`: a matched trade, a reassignment, both ends of a position transfer). Nobody withdraws from it, and its money never reaches a ledger.
+- **Fees are shared, never credited to one side by hand.** `plan_fee_credit` shares a fee by `split_fee` (`src/clearing/src/risk/default_fund.rs`): `fee_share` to the fund while fund plus tranche is at or above the Cover 2 target, `fee_share_below_target` otherwise; the protocol's part fills the protocol tranche of the domain up to `protocol_tranche_ratio x target`, then goes to the Treasury.
+- **A target with no answer means below target.** Until the target of a domain is published, the higher share applies and the protocol's part goes to the tranche. Never read a missing target as zero.
+- **An account goes through the waterfall when its equity in a balance domain is negative and it holds no position there** (`resolve_default`). In order: its resting orders are cancelled; its collateral moves in kind to the fund's account, which pays its value after the haircut; the protocol tranche pays; the fund pays out of what it holds; the accounts profitable on the UTC day (the cash their `Settled`, `Redeemed` and `LossShared` events carry, `EventType::carries_cash`) pay in proportion to that profit and never more than it; the rest is the fund's deficit, repaid by its income. The account ends flat, with no collateral and no debt.
+- **Every pass is recorded and public** (`WaterfallRecord`, `list_waterfall_records`, `DefaultCovered` and `LossShared` events); a record names an account only to itself and to a controller.
+- **The waterfall moves value and never changes it.** The cash of the accounts, the tranches and the Treasury add up to the same figure before and after.
+- **Anyone contributes, one way** (`contribute_to_default_fund`): cash moves to the fund's account under the check of a withdrawal.
+- **Liquidation is not built yet.** An account with negative equity that still holds positions waits for the settlement of its last one. Re-margining, liquidation, auto-deleveraging, the Cover 2 target and the open interest cap are the second half of the phase (section 4 of the plan).
 
 ## 6. Invariants
 
 Assert these in tests (see [`testing.md`](testing.md)) and never break them in code:
 
-- **Solvency:** `equity_usd >= reserved_margin_usd` for every account.
+- **Solvency:** `equity_usd >= reserved_margin_usd` for every account after an action it takes. A price can carry an account below it between two actions; one that ends negative with no position is taken by the default waterfall (section 5d).
 - **Reserved margin adds up:** what an account reserves in a balance domain equals the sum of what its positions in that domain reserve plus what its resting orders there block. A complete set of a categorical series reserves one unit per set, split across its outcome positions so that they add up to it exactly (`split_exactly`; the first outcome takes what does not divide evenly).
 - **Amounts fit or the action is refused:** every amount and quantity is computed with checked arithmetic ([`patterns.md`](patterns.md#amounts)). An order, a trade, a mint or a redemption carries at most `MAX_ORDER_QTY` contracts (`TradeError::QuantityExceedsMaximum`); a figure that does not fit is refused with the `MathOverflow` of the path, and nothing changes.
 - **Conservation of value:** `total_vault_assets == sum(user_balances)`.

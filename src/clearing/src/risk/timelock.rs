@@ -10,6 +10,7 @@ use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 
 use crate::risk::{
+    default_fund::DefaultFundParams,
     fixed::Fixed,
     index::IndexParams,
     marks::MarkParams,
@@ -83,6 +84,11 @@ pub enum TimelockedAction {
         underlying: String,
         period: StressedPeriod,
     },
+    /// Change the parameters of the default fund in a way that lowers any of them.
+    ChangeDefaultFundParams {
+        from: DefaultFundParams,
+        to: DefaultFundParams,
+    },
 }
 
 /// What a pending action applies to. At most one action per key waits at a time: a new proposal
@@ -101,6 +107,7 @@ pub enum ActionKey {
     MarkParams(String),
     StressScenario(u64),
     StressedPeriod(u64),
+    DefaultFundParams,
 }
 
 impl TimelockedAction {
@@ -128,6 +135,7 @@ impl TimelockedAction {
             Self::ChangeMarkParams { underlying, .. } => ActionKey::MarkParams(underlying.clone()),
             Self::RemoveStressScenario { scenario, .. } => ActionKey::StressScenario(scenario.id),
             Self::RemoveStressedPeriod { period, .. } => ActionKey::StressedPeriod(period.id),
+            Self::ChangeDefaultFundParams { .. } => ActionKey::DefaultFundParams,
         }
     }
 
