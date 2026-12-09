@@ -1,5 +1,60 @@
 # Changelog
 
+## [0.3.0](https://github.com/AntonioVentilii/icdc-core/compare/v0.2.0...v0.3.0) (2026-12-09)
+
+
+### ⚠ BREAKING CHANGES
+
+* **clearing,registry:** the clearing's Candid interface replaces `freeze_position_for_transfer` with `start_position_transfer`, changes the argument and the result of `accept_position_transfer`, and adds variants to `TradeError`, `SettlementError` and `EventType`.
+* **clearing:** `TradeError` gains the variant `QuantityExceedsMaximum`, returned by the trade endpoints for a quantity above `10^18` contracts; clients that decode `TradeError` need the new variant. `MigrationError` gains the variant `SourceStateChanged`, returned by `migrate_domain` when the source domain holds less than its plan recorded.
+* **clearing:** the Candid variants `RiskError` and `PendingActionKindView` gain cases (`StressEntryNotFound`; `RemoveStressScenario`, `RemoveStressedPeriod`). Clients that decode the answers of the risk endpoints or of `list_pending_actions` have to know them.
+* **clearing,minter:** the minter's `MintParams` requires `request_key` and `created_at_time_ns`; the clearing adds variants to returned types (`TransferUnresolved`, `DepositIdInUse`, `AlreadyPaid`, `AssetNotFound`, `AssetError::TransferExpired`, `AssetError::LedgerHistoryUnsupported`, `EventType::Redeemed`) and `cancel_fund_withdrawal` now calls the ledger.
+* **clearing:** `TradeError` gains the variant `ShortOptionRequiresMarginEngine`, returned by `submit_limit_order`, `submit_market_order`, `submit_matched_trade`, `freeze_position_for_transfer` and `accept_position_transfer`; `freeze_position_for_transfer` returns `FreezePositionForTransferResult` instead of `opt PositionProof`.
+* **clearing:** `PendingActionKindView`, returned by `list_pending_actions`, gains the variants `ChangeMoneyMarketRate` and `ChangeMarkParams`; a client that decodes it strictly must be regenerated.
+* **clearing:** deleveraging-only mode while a price index is stale ([#194](https://github.com/AntonioVentilii/icdc-core/issues/194))
+
+### Features
+
+* **clearing,minter:** idempotent ledger transfers, resolved against the ledger's history ([#207](https://github.com/AntonioVentilii/icdc-core/issues/207)) ([49fb836](https://github.com/AntonioVentilii/icdc-core/commit/49fb83657415435cce809635db18a2c556a79e97))
+* **clearing,registry:** novation moves positions between clearings with their margin ([#206](https://github.com/AntonioVentilii/icdc-core/issues/206)) ([b6c649f](https://github.com/AntonioVentilii/icdc-core/commit/b6c649f77ec9ee3964daa4aee3b46601dbaedd61))
+* **clearing:** checked amounts and quantities on every money path ([#205](https://github.com/AntonioVentilii/icdc-core/issues/205)) ([b7e7319](https://github.com/AntonioVentilii/icdc-core/commit/b7e73195242007c81f544d92b5c4c1901430e079))
+* **clearing:** deleveraging-only mode while a price index is stale ([#194](https://github.com/AntonioVentilii/icdc-core/issues/194)) ([a9bcb5b](https://github.com/AntonioVentilii/icdc-core/commit/a9bcb5b271f2c8fb4d406b9c76f66b4b6667f121))
+* **clearing:** fixed-point option maths for marks (exp, normal distribution, Black-76, implied volatility) ([#200](https://github.com/AntonioVentilii/icdc-core/issues/200)) ([233d095](https://github.com/AntonioVentilii/icdc-core/commit/233d0957888fd547bbd6caebde0f12360b81c7c0))
+* **clearing:** marks of Linear and option series, published by get_marks ([#202](https://github.com/AntonioVentilii/icdc-core/issues/202)) ([c8eb007](https://github.com/AntonioVentilii/icdc-core/commit/c8eb00758d92f7b40aa94baa70b8414b3971c9c8))
+* **clearing:** options on the margin model ([#203](https://github.com/AntonioVentilii/icdc-core/issues/203)) ([def05c2](https://github.com/AntonioVentilii/icdc-core/commit/def05c24740db67d671c628f3aedba2d2da086b3))
+* **clearing:** stress library, scenarios and stressed periods per underlying ([#204](https://github.com/AntonioVentilii/icdc-core/issues/204)) ([17008c1](https://github.com/AntonioVentilii/icdc-core/commit/17008c1058e4724313c91536688c480d54f16bab))
+
+
+### Code Refactoring
+
+* **clearing:** remove two functions nothing calls ([#170](https://github.com/AntonioVentilii/icdc-core/issues/170)) ([ac270dd](https://github.com/AntonioVentilii/icdc-core/commit/ac270dd1ea36fa6f3f112f3153043b75500c4754))
+* **registry:** move the unit tests of api/series.rs into api/series/tests.rs ([#166](https://github.com/AntonioVentilii/icdc-core/issues/166)) ([a96ad4b](https://github.com/AntonioVentilii/icdc-core/commit/a96ad4bc8a63dc87c57ea3f2634d322574b40ece))
+* **shared,clearing,registry,minter:** keep the two common guards once, in shared ([#164](https://github.com/AntonioVentilii/icdc-core/issues/164)) ([d5005d4](https://github.com/AntonioVentilii/icdc-core/commit/d5005d4edb16e6a10708848ad4431fc8e83287c0))
+
+
+### Documentation
+
+* **ai:** keep the code standard in this repository ([#199](https://github.com/AntonioVentilii/icdc-core/issues/199)) ([e66eb5a](https://github.com/AntonioVentilii/icdc-core/commit/e66eb5a5a38edbd49eac7d528ba66717db87f4b3))
+
+
+### Build System
+
+* **scripts:** stop build.sh on the first error ([#197](https://github.com/AntonioVentilii/icdc-core/issues/197)) ([5966266](https://github.com/AntonioVentilii/icdc-core/commit/5966266d99003c32ea290c9f9adfa8f99c2c5328))
+
+
+### Continuous Integration
+
+* **checks:** require breaking-change marker on incompatible candid changes ([#108](https://github.com/AntonioVentilii/icdc-core/issues/108)) ([abd8c89](https://github.com/AntonioVentilii/icdc-core/commit/abd8c8990cf728a6917fd565a6a48912feb771a8))
+* **deploy:** name Candid breaks before deploying and report failed deploys ([#208](https://github.com/AntonioVentilii/icdc-core/issues/208)) ([4098575](https://github.com/AntonioVentilii/icdc-core/commit/4098575c5949028f08f7fcb93972ca601edcccfd))
+* **lint:** reject the en dash only as a break, keep en dash ranges ([#169](https://github.com/AntonioVentilii/icdc-core/issues/169)) ([0f2b7d2](https://github.com/AntonioVentilii/icdc-core/commit/0f2b7d2a7b87b673a8f00c424c88a115469b4f32))
+* **tests:** cancel superseded test runs outside main ([#196](https://github.com/AntonioVentilii/icdc-core/issues/196)) ([67eff62](https://github.com/AntonioVentilii/icdc-core/commit/67eff62df435546f59422eb388c5653016f168ce))
+* **tests:** run the integration suite in four parallel slices ([#201](https://github.com/AntonioVentilii/icdc-core/issues/201)) ([df2d152](https://github.com/AntonioVentilii/icdc-core/commit/df2d152e0e58b704579ec773de5853314ec6b615))
+
+
+### Tests
+
+* **clearing:** start each integration test from a saved one-subnet fixture ([#195](https://github.com/AntonioVentilii/icdc-core/issues/195)) ([a210796](https://github.com/AntonioVentilii/icdc-core/commit/a210796ae850984a8c1f5f3b8e0a2ef6b90605ce))
+
 ## [0.2.0](https://github.com/AntonioVentilii/icdc-core/compare/v0.1.11...v0.2.0) (2026-12-06)
 
 
