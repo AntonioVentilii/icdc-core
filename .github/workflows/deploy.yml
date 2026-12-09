@@ -115,7 +115,8 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           [ "$status" -ne 0 ] || exit 0
-          if [ "$FORCE" = "true" ]; then
+          # Force accepts a break the check found, never a check that could not run.
+          if [ "$status" -eq 2 ] && [ "$FORCE" = "true" ]; then
             echo "::warning::Forced by $GITHUB_ACTOR: deploying to $NETWORK past the Candid check above."
             printf '\n**Forced by @%s**: deployed to `%s` past the Candid check above.\n' "$GITHUB_ACTOR" "$NETWORK" >> "$GITHUB_STEP_SUMMARY"
             exit 0
@@ -123,7 +124,7 @@ jobs:
           if [ "$status" -eq 2 ]; then
             echo "::error::A Candid interface breaks the one installed on $NETWORK. Check who calls it, then run Deploy by hand with force."
           else
-            echo "::error::The Candid check could not run. Fix it, or run Deploy by hand with force."
+            echo "::error::The Candid check could not run, and force does not skip it. Fix the cause in the report above, then run Deploy again."
           fi
           exit 1
 

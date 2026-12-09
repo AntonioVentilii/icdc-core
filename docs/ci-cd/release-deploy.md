@@ -57,12 +57,15 @@ Pre-1.0 bumping (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
   `scripts/check.did.live.sh` compares each `.did` with the interface installed on the
   network (read from the canister's `candid:service` metadata, compared with
   `didc check`) and writes its report to the job summary. Any break fails the run before
-  anything is installed, naming the canisters and the `didc` error.
+  anything is installed, naming the canisters and the `didc` error. Only a canister with
+  nothing installed is skipped; an installed one whose interface cannot be read or parsed
+  fails the check.
 - **A break is deployed by hand, on purpose.** Check who calls the breaking canister
   (the app's bindings, the maker), then run the force tick for that environment. The
   forced run still runs the check, and its summary keeps the report with
   `Forced by @<who>`, so each break on a network has a run that says when, where and
-  by whom it was accepted. A release that carries breaking changes (a `!` in the
+  by whom it was accepted. Force accepts only a break the check found: a check that could
+  not run fails the forced run too. A release that carries breaking changes (a `!` in the
   changelog) therefore always needs one forced production deploy after its tag.
 - **A failed automatic deploy opens an issue**, `Deploy to <environment> is failing`, or
   comments on the one already open, with the run link (job `report-failure`). The

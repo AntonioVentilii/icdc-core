@@ -16,9 +16,11 @@ print_help() {
 
 	The installed interface is read from the canister's \`candid:service\`
 	metadata and compared with \`didc check <new> <installed>\`. Both are parsed
-	first, so a file that does not parse is never read as a break. A canister
-	with no readable installed interface (not installed yet, or the read failed)
-	is skipped: dfx still stops on any prompt, so a skip lets no break through.
+	first, so a file that does not parse is never read as a break. Only a
+	canister with nothing installed to break is skipped: one not created on
+	NETWORK, or created with no code. An installed canister whose interface
+	cannot be read or parsed fails the check, so a forced deploy, which confirms
+	every prompt, never reaches a canister the check did not compare.
 
 	Exit codes:
 	  0  every interface is compatible with the installed one
@@ -63,9 +65,23 @@ echo "Comparing candid interfaces against the canisters installed on: $NETWORK"
 breaking=()
 while IFS=$'\t' read -r -u 3 canister path; do
   installed="$work/$canister.installed.did"
-  if ! dfx canister --network "$NETWORK" metadata "$canister" candid:service >"$installed" 2>/dev/null || [[ ! -s "$installed" ]]; then
-    echo "  - $canister: skipped (no readable installed interface)"
+  if ! dfx canister --network "$NETWORK" id "$canister" >/dev/null 2>&1; then
+    echo "  - $canister: skipped (not created on $NETWORK)"
     continue
+  fi
+
+  if ! info="$(dfx canister --network "$NETWORK" info "$canister" 2>&1)"; then
+    echo "error: cannot read the status of $canister on $NETWORK: $info" >&2
+    exit 1
+  fi
+  if grep -q '^Module hash: None' <<<"$info"; then
+    echo "  - $canister: skipped (no code installed)"
+    continue
+  fi
+
+  if ! dfx canister --network "$NETWORK" metadata "$canister" candid:service >"$installed" 2>"$work/$canister.err" || [[ ! -s "$installed" ]]; then
+    echo "error: $canister is installed on $NETWORK but its candid:service metadata cannot be read: $(cat "$work/$canister.err")" >&2
+    exit 1
   fi
 
   if ! parses "$path"; then
@@ -74,8 +90,8 @@ while IFS=$'\t' read -r -u 3 canister path; do
   fi
 
   if ! parses "$installed"; then
-    echo "  - $canister: skipped (the installed interface does not parse)"
-    continue
+    echo "error: the interface installed on $canister does not parse as a Candid interface." >&2
+    exit 1
   fi
 
   if didc check "$path" "$installed" >"$work/$canister.check.txt" 2>&1; then
