@@ -43,8 +43,6 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The Candid check looks back for the commit each canister runs.
-          fetch-depth: 0
 
       - name: Determine environment
         id: env
@@ -97,12 +95,13 @@ jobs:
         run: scripts/setup didc
 
       # dfx stops to confirm an interface that breaks the installed one, which an
-      # unattended run cannot answer. The script decides from the git history:
-      # exit 3 means every break was declared breaking when it merged.
+      # unattended run cannot answer. The check fails first and names the breaking
+      # canisters, so a break reaches a network only through a forced run, and that
+      # run's summary records who forced which breaks.
       - name: Check Candid against the installed canisters
-        id: candid
         env:
           NETWORK: ${{ steps.env.outputs.network }}
+          FORCE: ${{ github.event.inputs.force }}
         run: |
           report="$RUNNER_TEMP/candid.txt"
           status=0
@@ -115,23 +114,26 @@ jobs:
             cat "$report"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          case "$status" in
-            0) ;;
-            3) echo "confirm=true" >> "$GITHUB_OUTPUT" ;;
-            *) exit 1 ;;
-          esac
+          [ "$status" -ne 0 ] || exit 0
+          if [ "$FORCE" = "true" ]; then
+            echo "::warning::Forced by $GITHUB_ACTOR: deploying to $NETWORK past the Candid check above."
+            printf '\n**Forced by @%s**: deployed to `%s` past the Candid check above.\n' "$GITHUB_ACTOR" "$NETWORK" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [ "$status" -eq 2 ]; then
+            echo "::error::A Candid interface breaks the one installed on $NETWORK. Check who calls it, then run Deploy by hand with force."
+          else
+            echo "::error::The Candid check could not run. Fix it, or run Deploy by hand with force."
+          fi
+          exit 1
 
       - name: Deploy canisters
         env:
           SCRIPT: ${{ steps.env.outputs.script }}
           FORCE: ${{ github.event.inputs.force }}
-          CONFIRM: ${{ steps.candid.outputs.confirm }}
         run: |
           if [ "$FORCE" = "true" ]; then
             echo "Force enabled: appending --yes"
-            npm run "$SCRIPT" -- --yes
-          elif [ "$CONFIRM" = "true" ]; then
-            echo "Declared breaking change: appending --yes"
             npm run "$SCRIPT" -- --yes
           else
             npm run "$SCRIPT"
@@ -215,7 +217,7 @@ jobs:
         run: |
           title="Deploy to ${ENVIRONMENT:-unknown} is failing"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body="The deploy of \`$GIT_REF\` (${GITHUB_SHA:0:12}) to \`${ENVIRONMENT:-unknown}\` failed: $run_url. The network still runs the code of the last successful deploy. The run summary says what stopped it; close this issue once a deploy succeeds."
+          body="The deploy of \`$GIT_REF\` (${GITHUB_SHA:0:12}) to \`${ENVIRONMENT:-unknown}\` failed: $run_url. The network still runs the code of the last successful deploy. The run summary says what stopped it. If a Candid interface breaks the installed one, check who calls it, then run Deploy by hand with force for this environment. Close this issue once a deploy succeeds."
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"

@@ -51,27 +51,19 @@ Pre-1.0 bumping (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
 
 - Deploys always pass **`--upgrade-unchanged`** so `post_upgrade` always runs
   and no canister is silently skipped by a hash check.
-- **Automatic** runs (push to `main`, `v*` tag) pass **`--yes`** only for a declared
-  breaking change. `dfx deploy` stops to confirm an interface that is not a Candid
-  subtype of the one installed, and an unattended run cannot answer, so before
-  deploying `scripts/check.did.live.sh` makes the decision and writes its report to the
-  job summary:
-  - every `.did` compatible with the interface installed on the network (read from the
-    canister's `candid:service` metadata, compared with `didc check`): deploy without
-    `--yes`, so any prompt still stops the run;
-  - a break where, from the commit the canister runs to the one being deployed, every
-    change to that `.did` that is not a subtype of the one before it is marked breaking
-    by its own commit (`!` before the colon, or a `BREAKING CHANGE:` footer): deploy with
-    `--yes`. The commit the canister runs is the newest whose `.did` is equivalent to the
-    installed interface (dfx strips comments and init arguments from it). A pull request
-    that breaks an interface cannot merge undeclared
-    ([`check.did.compat.sh`](../ai/pr-and-ci.md)), so this confirms only reviewed breaks,
-    and a marker on another commit never covers one;
-  - a break nobody declared, an installed interface no recent commit matches, or a
-    `.did` that does not parse: the run fails before deploying. Check who calls the
-    canister, then use the force tick. Interfaces broken before the pull request check
-    existed (2026-12-06) carry no marker, so a network still running older code needs
-    one forced deploy.
+- **Automatic** runs (push to `main`, `v*` tag) omit **`--yes`**, and never deploy a
+  Candid break. `dfx deploy` stops to confirm an interface that is not a Candid subtype
+  of the one installed, which an unattended run cannot answer, so before deploying
+  `scripts/check.did.live.sh` compares each `.did` with the interface installed on the
+  network (read from the canister's `candid:service` metadata, compared with
+  `didc check`) and writes its report to the job summary. Any break fails the run before
+  anything is installed, naming the canisters and the `didc` error.
+- **A break is deployed by hand, on purpose.** Check who calls the breaking canister
+  (the app's bindings, the maker), then run the force tick for that environment. The
+  forced run still runs the check, and its summary keeps the report with
+  `Forced by @<who>`, so each break on a network has a run that says when, where and
+  by whom it was accepted. A release that carries breaking changes (a `!` in the
+  changelog) therefore always needs one forced production deploy after its tag.
 - **A failed automatic deploy opens an issue**, `Deploy to <environment> is failing`, or
   comments on the one already open, with the run link (job `report-failure`). The
   network keeps the code of its last successful deploy until a deploy succeeds; close
