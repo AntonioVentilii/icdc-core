@@ -220,13 +220,18 @@ jobs:
 
           # A branch that moved since this run started gets its own run, which
           # lands what its new head needs (and a re-run of this one finds its
-          # own commit there). The non-forced update below closes the race.
+          # own commit there). For a commit, the non-forced update below closes
+          # the race. For a PR, main moving means a newer run will rebuild the
+          # bot branch: a stale run must not force it back to older output.
           if [[ "$MODE" == "commit" ]]; then
-            current="$(gh api "${api}/git/ref/heads/${BRANCH}" --jq .object.sha)"
-            if [[ "$current" != "$HEAD_SHA" ]]; then
-              echo "::warning::${BRANCH} moved from ${HEAD_SHA} to ${current} since this run started; the run for its head lands the changes."
-              exit 0
-            fi
+            watched="$BRANCH"
+          else
+            watched=main
+          fi
+          current="$(gh api "${api}/git/ref/heads/${watched}" --jq .object.sha)"
+          if [[ "$current" != "$HEAD_SHA" ]]; then
+            echo "::warning::${watched} moved from ${HEAD_SHA} to ${current} since this run started; the run for its head lands the changes."
+            exit 0
           fi
 
           files="${RUNNER_TEMP}/apply-changes/files"
