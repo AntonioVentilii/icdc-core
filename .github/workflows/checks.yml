@@ -65,12 +65,18 @@ jobs:
       group: checks-format-${{ github.ref }}
       cancel-in-progress: false
     permissions:
-      contents: write # Required to push formatting/lint fixes back to the repo (add-and-commit).
+      contents: read
+    outputs:
+      changed: ${{ steps.collect.outputs.changed }}
 
     steps:
+      # The pull request's head commit, not the merge commit: format-apply
+      # commits the result on top of it.
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       - name: Prepare
@@ -79,20 +85,33 @@ jobs:
       - name: Format
         run: npm run format
 
-      - name: Check for Changes
-        id: check_changes
-        run: |
-          if [[ -n "$(git status --porcelain)" ]]; then
-            echo "changes_detected=true" >> $GITHUB_OUTPUT
-          else
-            echo "changes_detected=false" >> $GITHUB_OUTPUT
-          fi
+      - name: Collect formatting changes
+        id: collect
+        uses: ./.github/actions/collect-changes
+        with:
+          paths: .
 
-      - name: Fail for formatting issues without personal access token
-        if: steps.check_changes.outputs.changes_detected == 'true'
-        run: |
-          echo "Formatting changes are needed but couldn't be committed because the personal access token isn't available or this isn't a pull request."
-          exit 1
+  # The bot key stays out of `format`, which runs `npm ci` and the formatters;
+  # `paths` is repeated here because it must not come from that job.
+  format-apply:
+    name: Format Apply
+    needs: ['format']
+    concurrency:
+      group: checks-format-apply-${{ github.ref }}
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    uses: ./.github/workflows/apply-changes.yml
+    with:
+      changed: ${{ needs.format.outputs.changed }}
+      paths: .
+      commit-message: '🤖 Apply formatting changes'
+      pr-branch: bot-format
+      pr-title: 'style(format): apply formatting changes'
+      pr-body: '`npm run format` changed files on `main`.'
+      fix-hint: "Run 'npm run format' locally and commit the result."
+    secrets:
+      app-private-key: ${{ secrets.RELEASE_BOT_PRIVATE_KEY }}
 
   lint:
     name: Lint
@@ -258,7 +277,7 @@ jobs:
   checks-pass:
     name: Checks Pass
     if: always()
-    needs: ['pr-title', 'format', 'lint', 'did', 'breaking-interface']
+    needs: ['pr-title', 'format', 'format-apply', 'lint', 'did', 'breaking-interface']
     runs-on: ubuntu-24.04
     concurrency:
       group: checks-pass-${{ github.ref }}
