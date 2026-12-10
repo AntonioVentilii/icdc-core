@@ -133,10 +133,6 @@ release PR (`GITHUB_TOKEN`-authored PRs don't trigger workflows).
      the token action's `client-id`, which GitHub accepts as either the App ID
      or the Client ID.
    - Secret **`RELEASE_BOT_PRIVATE_KEY`** = full `.pem` contents
-8. Repo → Settings → Secrets and variables → Dependabot: the same secret
-   **`RELEASE_BOT_PRIVATE_KEY`** again, so `format-apply` can commit
-   formatting fixes onto Dependabot's pull requests (their runs see only
-   Dependabot secrets).
 
 ### 2. Deploy identity (controller PEM)
 
@@ -167,8 +163,8 @@ your approval is valid.
 
 ## Secrets & variables
 
-| Name                      | Kind     | Used by                                   | Purpose                                                      |
-| ------------------------- | -------- | ----------------------------------------- | ------------------------------------------------------------ |
-| `RELEASE_BOT_APP_ID`      | variable | `release-please.yml`, `apply-changes.yml` | GitHub App id for the release bot                            |
-| `RELEASE_BOT_PRIVATE_KEY` | secret   | `release-please.yml`, `apply-changes.yml` | GitHub App private key (Actions and Dependabot secret)       |
-| `DFX_DEPLOY_KEY`          | secret   | `deploy.yml`                              | base64 PEM of the CI controller identity (both environments) |
+| Name                      | Kind     | Used by              | Purpose                                                      |
+| ------------------------- | -------- | -------------------- | ------------------------------------------------------------ |
+| `RELEASE_BOT_APP_ID`      | variable | `release-please.yml` | GitHub App id for the release bot                            |
+| `RELEASE_BOT_PRIVATE_KEY` | secret   | `release-please.yml` | GitHub App private key                                       |
+| `DFX_DEPLOY_KEY`          | secret   | `deploy.yml`         | base64 PEM of the CI controller identity (both environments) |

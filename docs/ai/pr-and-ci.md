@@ -204,8 +204,7 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 
 | Workflow      | Job(s)                      | What it runs                                                                                                                                                                                      |
 | ------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `checks.yml`  | `format`                    | `npm run format` on the pull request's head commit, then collects the files it changed ([below](#formatting-fixes)).                                                                              |
-| `checks.yml`  | `format-apply`              | Commits those changes with the av-automation app, or fails where it can't ([below](#formatting-fixes)).                                                                                           |
+| `checks.yml`  | `format`                    | `npm run format`. On a PR, commits the diff with the av-automation app (`🤖 Apply formatting changes`); on forks, `main` and the merge queue it fails: run `npm run format` locally and push.     |
 | `checks.yml`  | `lint`                      | `npm run lint`: `prettier --check` + `scripts/lint.sh` (no em dash and no en dash used as a break, workspace dependencies, no generic `Result` names in `.did`, GitHub workflows, clippy, shell). |
 | `checks.yml`  | `did`                       | `npm run did`, then fails on any diff in the committed `.did` files: run `npm run did` locally and commit the result.                                                                             |
 | `checks.yml`  | `breaking-interface`        | On PRs only: `scripts/check.did.compat.sh` verifies each `.did` is still a Candid subtype of the base branch, unless the PR is marked breaking ([§7](#7-after-ci-fails)).                         |
@@ -240,12 +239,6 @@ deals the tests out by name, so a new test needs no change to the
 workflow. Only slice 1 saves the cache. The required check stays
 `Tests Pass`, which fails if any slice fails.
 
-### Formatting fixes
-
-When `npm run format` changes files, the av-automation GitHub App lands them: a `🤖 Apply formatting changes` commit on a same-repo pull request (Dependabot's included), a `style(format): apply formatting changes` pull request from the `bot-format` branch when `main` drifts. Fork pull requests, the merge queue and tags can't take a commit, so there `format-apply` fails and you run `npm run format` locally. It also stops, instead of committing again, when the files still drift right after its own commit.
-
-The landing is split in two so the bot key never sits next to repository code. The `format` job runs `npm ci` and the formatters with no secret, and [`collect-changes`](../../.github/actions/collect-changes/action.yml) uploads the changed files as an artifact. The reusable [`apply-changes.yml`](../../.github/workflows/apply-changes.yml) never checks the repository out: it validates the artifact against `paths`, mints the app token (`vars.RELEASE_BOT_APP_ID`, `secrets.RELEASE_BOT_PRIVATE_KEY`) and writes the commit through the Git Data API. A formatting change under `.github/workflows/` (the app has no `workflows` permission) or `.github/actions/` (local actions run in later jobs that hold secrets) is refused and must be committed by hand. The key is both an Actions and a Dependabot secret: Dependabot's runs only see the latter ([`release-deploy.md`](../ci-cd/release-deploy.md#secrets--variables)).
-
 ### Ratchets
 
 The `lint` job also enforces quality gates whose thresholds are the
@@ -263,11 +256,9 @@ that improves the code, never raise it.
 
 ## 7. After CI fails
 
-- **`format-apply` failed** → the formatting changes could not be
-  committed (fork pull request, merge queue, tag, a file under
-  `.github/workflows/` or `.github/actions/`, or still drifting after
-  the bot's own commit). Run `npm run format` locally and push the
-  result.
+- **`format` failed** → the job runs `npm run format` and fails the
+  build whenever it produces a diff. Run `npm run format` locally and
+  push the result.
 - **`lint` failed** → run `npm run lint:rust` (auto-fixes clippy where
   possible). Clippy runs on every crate of the Cargo workspace, the
   three canisters and `shared`, for the wasm target, the tests, the
