@@ -256,9 +256,9 @@ that improves the code, never raise it.
 
 ## 7. After CI fails
 
-- **`format` failed** → the job runs `npm run format` and fails the
-  build whenever it produces a diff. Run `npm run format` locally and
-  push the result.
+- **`format` failed** → on a same-repository PR the bot commits the
+  diff itself, so the job only fails where it can't: fork PRs, `main` and
+  the merge queue. Run `npm run format` locally and push the result.
 - **`lint` failed** → run `npm run lint:rust` (auto-fixes clippy where
   possible). Clippy runs on every crate of the Cargo workspace, the
   three canisters and `shared`, for the wasm target, the tests, the
