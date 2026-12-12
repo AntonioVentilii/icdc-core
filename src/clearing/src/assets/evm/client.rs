@@ -47,7 +47,10 @@ impl ChainFusionSignerClient {
         res
     }
 
-    #[expect(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "nothing signs an EVM transaction until external chains are onboarded, see docs/ai/patterns.md"
+    )]
     pub async fn eth_sign_transaction(
         &self,
         transaction: Vec<u8>,
@@ -125,7 +128,10 @@ impl EvmRpcClient {
         }
     }
 
-    #[expect(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "nothing broadcasts an EVM transaction until external chains are onboarded, see docs/ai/patterns.md"
+    )]
     pub async fn send_raw_transaction(
         &self,
         raw_tx: Vec<u8>,
