@@ -37,7 +37,7 @@ use crate::{
         novation::ensure_position_free,
         orders::cancel_resting_orders,
         rules::{check_deleveraging_only, check_quantity, check_short_option, check_trading_rules},
-        service::{execute_trade_impl, internal_execute_trade},
+        service::{check_payoff_bound, execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
     },
     types::{
@@ -501,32 +501,10 @@ pub(crate) fn validate_no_arbitrage(
     series: &Series,
     new_order: &SubmitLimitOrderParams,
 ) -> Result<(), TradeError> {
-    // Linear (forward/NDF/future): the agreed forward rate is the order price.
-    // It must not exceed the settlement cap, or the short leg's reserved margin
-    // (`cap − entry`) would saturate to zero and leave it under-collateralized.
-    // Checked for both sides (unlike the buy-only arbitrage rule below).
-    if series.payoff_type == PayoffType::Linear {
-        let asset_decimals = u32::from(USD_DECIMALS);
-        let price_usd = scale_price(
-            new_order.price.value(),
-            asset_decimals,
-            u32::from(new_order.price.decimals()),
-            RoundingMode::Ceil,
-        )?;
-        let cap = series.settlement_cap.as_ref().ok_or_else(|| {
-            TradeError::Common(CommonError::Internal(
-                "Linear series missing settlement_cap".to_owned(),
-            ))
-        })?;
-        let cap_usd = scale_price(
-            cap.value(),
-            asset_decimals,
-            u32::from(cap.decimals()),
-            RoundingMode::Floor,
-        )?;
-        if price_usd > cap_usd {
-            return Err(TradeError::PriceExceedsSettlementCap { price_usd, cap_usd });
-        }
+    // The bids of a Categorical series are bounded together, below: one unit is the most their
+    // best prices may add up to, and that sum is what the error reports.
+    if series.payoff_type != PayoffType::Categorical || new_order.side != Side::Buy {
+        return check_payoff_bound(series, &new_order.price);
     }
 
     let asset_decimals = u32::from(USD_DECIMALS);
@@ -539,80 +517,52 @@ pub(crate) fn validate_no_arbitrage(
         RoundingMode::Ceil,
     )?;
 
-    if new_order.side != Side::Buy {
-        // A contract never pays more than one unit, so no sell may be priced
-        // above it either: the short's margin is `unit - price`, which
-        // saturates to zero there and leaves the short leg with nothing
-        // reserved against a payout it can still owe.
-        if matches!(
-            series.payoff_type,
-            PayoffType::Binary | PayoffType::Categorical
-        ) && price_usd > limit_usd
-        {
-            return Err(TradeError::ArbitrageLimitExceeded {
-                sum_usd: price_usd,
-                limit_usd,
-            });
-        }
-        return Ok(());
+    let outcomes = series.outcomes.as_ref().ok_or_else(|| {
+        TradeError::Common(CommonError::Internal(
+            "Categorical series has no outcomes".to_owned(),
+        ))
+    })?;
+
+    let mut best_bids = HashMap::new();
+    for outcome in outcomes {
+        best_bids.insert(outcome.id.clone(), 0_u128);
     }
 
-    match series.payoff_type {
-        PayoffType::Binary if price_usd > limit_usd => {
-            return Err(TradeError::ArbitrageLimitExceeded {
-                sum_usd: price_usd,
-                limit_usd,
-            });
-        }
-        PayoffType::Categorical => {
-            let outcomes = series.outcomes.as_ref().ok_or_else(|| {
-                TradeError::Common(CommonError::Internal(
-                    "Categorical series has no outcomes".to_owned(),
-                ))
-            })?;
-
-            let mut best_bids = HashMap::new();
-            for outcome in outcomes {
-                best_bids.insert(outcome.id.clone(), 0_u128);
-            }
-
-            LIMIT_ORDERS.with(|m| {
-                let m = m.borrow();
-                for order in m.values() {
-                    if order.series_id == series.series_id && order.side == Side::Buy {
-                        if let Some(outcome_id) = &order.outcome_id {
-                            let p_usd = scale_price(
-                                order.price.value(),
-                                asset_decimals,
-                                u32::from(order.price.decimals()),
-                                RoundingMode::Ceil,
-                            )?;
-                            if let Some(val) = best_bids.get_mut(outcome_id) {
-                                if p_usd > *val {
-                                    *val = p_usd;
-                                }
-                            }
+    LIMIT_ORDERS.with(|m| {
+        let m = m.borrow();
+        for order in m.values() {
+            if order.series_id == series.series_id && order.side == Side::Buy {
+                if let Some(outcome_id) = &order.outcome_id {
+                    let p_usd = scale_price(
+                        order.price.value(),
+                        asset_decimals,
+                        u32::from(order.price.decimals()),
+                        RoundingMode::Ceil,
+                    )?;
+                    if let Some(val) = best_bids.get_mut(outcome_id) {
+                        if p_usd > *val {
+                            *val = p_usd;
                         }
                     }
                 }
-                Ok::<(), TradeError>(())
-            })?;
-
-            if let Some(outcome_id) = &new_order.outcome_id {
-                if let Some(val) = best_bids.get_mut(outcome_id) {
-                    if price_usd > *val {
-                        *val = price_usd;
-                    }
-                }
-            }
-
-            let sum_usd = sum(best_bids.values().copied())?;
-            if sum_usd > limit_usd {
-                return Err(TradeError::ArbitrageLimitExceeded { sum_usd, limit_usd });
             }
         }
-        _ => {}
+        Ok::<(), TradeError>(())
+    })?;
+
+    if let Some(outcome_id) = &new_order.outcome_id {
+        if let Some(val) = best_bids.get_mut(outcome_id) {
+            if price_usd > *val {
+                *val = price_usd;
+            }
+        }
     }
+
+    let sum_usd = sum(best_bids.values().copied())?;
+    if sum_usd > limit_usd {
+        return Err(TradeError::ArbitrageLimitExceeded { sum_usd, limit_usd });
+    }
+
     Ok(())
 }
 
