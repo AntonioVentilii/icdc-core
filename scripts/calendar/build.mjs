@@ -62,8 +62,8 @@ function decodeEntities(text) {
 }
 
 // A script's end tag may hold spaces or attributes before its `>` (`</script >`), as a browser
-// accepts them.
-const SCRIPT_ELEMENT = /<script\b[^>]*>[\s\S]*?<\/script\b[^>]*>/gi;
+// accepts them. A tag name ends at a space, a `/` or the `>`: `</script-foo>` is another element.
+const SCRIPT_ELEMENT = /<script(?=[\s/>])[^>]*>[\s\S]*?<\/script(?=[\s/>])[^>]*>/gi;
 
 // Strips tags into one item per line, so parsers work on visible text.
 function textLines(html) {
