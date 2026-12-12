@@ -293,11 +293,15 @@ fn event_domain(series_id: &SeriesId) -> Option<BalanceDomain> {
 
 /// The accounts that were profitable in `domain` on the UTC day of `now_ns`, with their profit:
 /// the cash their events of that day carry ([`EventType::carries_cash`]), when it adds up to
-/// more than zero. `excluded` accounts and accounts that no longer exist are left out.
+/// more than zero. A profit counts up to the account's equity in the domain, so a share of a
+/// loss is paid out of equity the account has and never leaves it negative: an account that is
+/// itself under water shares nothing. `excluded` accounts and accounts that no longer exist are
+/// left out.
 fn day_profits(
     domain: BalanceDomain,
     now_ns: u64,
     excluded: &[User],
+    (configs, metrics): &Prices,
 ) -> Result<Vec<(User, u128)>, AmountOverflow> {
     let day_start = now_ns - now_ns % DAY_NS;
     let mut domains: BTreeMap<SeriesId, Option<BalanceDomain>> = BTreeMap::new();
@@ -320,15 +324,21 @@ fn day_profits(
         }
         Ok::<(), AmountOverflow>(())
     })?;
-    Ok(ACCOUNT_STATES.with(|accounts| {
+    ACCOUNT_STATES.with(|accounts| {
         let accounts = accounts.borrow();
-        cash.into_iter()
-            .filter(|(user, profit)| {
-                *profit > 0 && !excluded.contains(user) && accounts.contains_key(user)
-            })
-            .map(|(user, profit)| (user, profit.unsigned_abs()))
-            .collect()
-    }))
+        let mut profits = Vec::new();
+        for (user, profit) in cash {
+            let Some(account) = accounts.get(&user).filter(|_| !excluded.contains(&user)) else {
+                continue;
+            };
+            let equity = account.calculate_raw_equity_i128(domain, configs, metrics)?;
+            let payable = profit.min(equity);
+            if payable > 0 {
+                profits.push((user, payable.unsigned_abs()));
+            }
+        }
+        Ok(profits)
+    })
 }
 
 /// What [`resolve_default`] did with an account.
@@ -410,7 +420,7 @@ pub fn resolve_default(
     let fund_available = fund_excess(&fund, domain, &prices)?.max(0).unsigned_abs();
     let tranche = RISK_STATE.with(|state| state.borrow().protocol_tranche(domain));
     let profits = if shortfall_usd > add(tranche, fund_available)? {
-        day_profits(domain, now_ns, &[user, fund_user])?
+        day_profits(domain, now_ns, &[user, fund_user], &prices)?
     } else {
         Vec::new()
     };
@@ -840,6 +850,66 @@ pub(crate) mod tests {
             RISK_STATE.with(|state| state.borrow().default_fund().records.len()),
             1
         );
+    }
+
+    #[test]
+    fn a_share_is_paid_out_of_equity_the_account_has() {
+        reset();
+        list_icp(10);
+        let (loser, under_water, thin, rich) = (user(1), user(2), user(3), user(5));
+        set_account(loser, -100_000, 0);
+        // Each was profitable on the day: 20, 10 and 6 USD. The first is itself under water,
+        // the second holds 3 USD of equity, the third more than its profit.
+        set_account(under_water, -50_000, 0);
+        set_account(thin, 30_000, 0);
+        set_account(rich, 500_000, 0);
+        settled_plan("settled", DOMAIN);
+        cash_event(under_water, "settled", 200_000, EventType::Settled, NOW);
+        cash_event(thin, "settled", 100_000, EventType::Settled, NOW);
+        cash_event(rich, "settled", 60_000, EventType::Settled, NOW);
+
+        let Resolution::Covered(record) = resolve(loser) else {
+            panic!("the account is in default");
+        };
+
+        // 10 USD to share over what can be paid, 3 and 6 USD: both pay it whole and 1 USD is
+        // the fund's deficit. The account under water shares nothing and no payer ends
+        // negative.
+        assert_eq!(
+            record.shared,
+            [
+                LossShare {
+                    account: thin,
+                    usd: 30_000,
+                },
+                LossShare {
+                    account: rich,
+                    usd: 60_000,
+                },
+            ]
+        );
+        assert_eq!(record.deficit_usd, 10_000);
+        assert_eq!(cash(under_water), -50_000);
+        assert_eq!(cash(thin), 0);
+        assert_eq!(cash(rich), 440_000);
+
+        // A second loss the same day, of 4.50 USD, with the thin account back at 2 USD.
+        set_account(loser, -45_000, 0);
+        set_account(thin, 20_000, 0);
+        let Resolution::Covered(second) = resolve(loser) else {
+            panic!("the account is in default");
+        };
+        // The profits of the day less the shares already paid: 10 - 3 = 7 USD, capped at the
+        // 2 USD of equity, and 6 - 6 = 0 for the other.
+        assert_eq!(
+            second.shared,
+            [LossShare {
+                account: thin,
+                usd: 20_000,
+            }]
+        );
+        assert_eq!(second.deficit_usd, 25_000);
+        assert_eq!(cash(thin), 0);
     }
 
     #[test]

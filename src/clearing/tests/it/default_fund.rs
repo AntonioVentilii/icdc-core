@@ -3,6 +3,8 @@
 //! parameters, a series nobody traded, the fund's account as a party, and the upgrade that
 //! moves the insurance fund into it.
 
+use core::mem;
+
 use candid::{Nat, Principal};
 use clearing::{
     api::{
@@ -31,11 +33,15 @@ use clearing::{
     },
     risk::{default_fund::WaterfallCause, waterfall::ContributionError},
     types::{
+        errors::CommonError,
+        event::{Event, EventType},
         plans::{PlanStatus, SettlementStatusView},
         trade::TradeId,
     },
 };
-use shared::types::{AssetMetrics, BalanceDomain, DecimalValue, Price, SeriesId, SettlementInput};
+use shared::types::{
+    AssetMetrics, BalanceDomain, DecimalValue, Price, Series, SeriesId, SettlementInput,
+};
 
 use crate::{
     risk::Risk,
@@ -207,6 +213,20 @@ impl Scene {
             .unwrap()
     }
 
+    /// The quantities of the events of `kind` that `user` reads in its own history.
+    fn history(&self, user: Principal, kind: &EventType) -> Vec<i128> {
+        let events: Vec<Event> = self
+            .env
+            .clearing
+            .query(user, "get_trade_history", ())
+            .unwrap();
+        events
+            .into_iter()
+            .filter(|event| mem::discriminant(&event.event_type) == mem::discriminant(kind))
+            .map(|event| event.qty)
+            .collect()
+    }
+
     fn treasury(&self) -> u128 {
         let funds: GetFundsResult = self
             .env
@@ -325,6 +345,18 @@ fn what_the_fund_cannot_pay_is_shared_by_the_accounts_profitable_on_the_day() {
     assert_eq!(record.account, None);
 
     assert_eq!(scene.account(scene.winner), (59_850 - 40_250, 10 * ONE_ICP));
+    // Each account reads its part in its own history.
+    assert_eq!(
+        scene.history(scene.winner, &EventType::LossShared),
+        [-40_250]
+    );
+    assert_eq!(
+        scene.history(scene.loser, &EventType::DefaultCovered),
+        [40_400]
+    );
+    assert!(scene
+        .history(scene.loser, &EventType::LossShared)
+        .is_empty());
     assert_eq!(scene.account(scene.loser), (0, 0));
     // The fund paid everything it had and holds the ICP, worth what it paid for it.
     let fund = scene.fund();
@@ -392,10 +424,34 @@ fn a_contribution_moves_one_way_and_is_refused_beyond_free_equity() {
     ));
 }
 
+fn assert_unauthorized_settlement(result: &SettleSeriesResult) {
+    assert!(
+        matches!(
+            result,
+            SettleSeriesResult::Err(SettlementError::Common(CommonError::Unauthorized))
+        ),
+        "{result:?}"
+    );
+}
+
 #[test]
 fn a_series_nobody_traded_settles_with_no_position() {
     let scene = Scene::new();
     let untraded = scene.env.add_binary_series("ETH-USD", 1_000_000, DOMAIN);
+
+    // A caller the registry does not authorize for the series is refused, and its call leaves
+    // nothing behind: the clearing does not cache the series for it.
+    let refused = scene.settle(&untraded, scene.winner);
+    assert_unauthorized_settlement(&refused);
+    let cached: Vec<Series> = scene
+        .env
+        .clearing
+        .query(scene.winner, "list_series", ())
+        .unwrap();
+    assert!(
+        cached.iter().all(|series| series.series_id != untraded),
+        "the series was cached for a caller that may not settle it"
+    );
 
     let settled = scene.settle(&untraded, scene.env.controller);
     assert!(matches!(settled, SettleSeriesResult::Ok), "{settled:?}");

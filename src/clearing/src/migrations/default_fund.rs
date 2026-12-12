@@ -40,8 +40,10 @@ pub fn move_insurance_fund_to_default_fund(
     mut state: StableState,
     fund_account: User,
 ) -> Result<StableState, AmountOverflow> {
-    let mut insurance_fund = mem::take(&mut state.insurance_fund);
-    let internal = insurance_fund
+    // Everything leaves the field here: `state.insurance_fund` stays empty, and what is not
+    // credited to the fund's account below is credited to the Treasury.
+    let mut to_treasury = mem::take(&mut state.insurance_fund);
+    let internal = to_treasury
         .remove(&state.config.internal_ledger.asset_id)
         .unwrap_or(0);
 
@@ -70,8 +72,9 @@ pub fn move_insurance_fund_to_default_fund(
         );
     }
 
-    insurance_fund.insert(state.config.internal_ledger.asset_id.clone(), left);
-    for (asset_id, amount) in insurance_fund {
+    // What no plan accounts for joins the Treasury, with any other asset the field held.
+    to_treasury.insert(state.config.internal_ledger.asset_id.clone(), left);
+    for (asset_id, amount) in to_treasury {
         if amount > 0 {
             let balance = state.treasury.entry(asset_id).or_default();
             *balance = add(*balance, amount)?;
@@ -159,6 +162,8 @@ mod tests {
         // The 150 no plan accounts for and the other asset join the Treasury.
         assert_eq!(state.treasury[VUSD], 180);
         assert_eq!(state.treasury["ICP"], 5);
+        // Nothing of the 1,000 is left behind or lost: 600 + 250 + 150.
+        assert_eq!(600 + 250 + (state.treasury[VUSD] - 30), 1_000);
     }
 
     #[test]
@@ -171,6 +176,7 @@ mod tests {
         assert_eq!(fund_cash(&state, BalanceDomain::Playground), 250);
         assert_eq!(fund_cash(&state, BalanceDomain::Settlement), 50);
         assert_eq!(state.treasury[VUSD], 30);
+        assert!(state.insurance_fund.is_empty());
     }
 
     #[test]

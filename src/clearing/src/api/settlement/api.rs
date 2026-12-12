@@ -42,6 +42,7 @@ use crate::{
     utils::{
         amounts::{add, add_signed, signed, sub_signed},
         registry,
+        series::ensure_usd_payout,
         system::{canister_id, now_ns, RESUME_STAGGER_STEP},
     },
 };
@@ -63,84 +64,86 @@ use crate::{
 /// the series. Unauthorized callers are rejected even if a plan already exists.
 #[update(guard = "caller_is_not_anonymous")]
 pub async fn settle_series(params: SettleSeriesParams) -> SettleSeriesResult {
-    let caller = msg_caller();
-
-    if let Err(error) = cache_untraded_series(&params.series_id).await {
-        return SettleSeriesResult::Err(error);
+    match authorize_settlement(msg_caller(), &params.series_id).await {
+        Ok(()) => settle_series_inner(params).await,
+        Err(error) => SettleSeriesResult::Err(error),
     }
-
-    // ---------- Full authorization on EVERY call ----------
-    // Controllers are always authorized.
-    if !is_controller(&caller) {
-        let oracle_source = SERIES.with(|s| {
-            s.borrow()
-                .get(&params.series_id)
-                .map(|ser| ser.oracle_source.clone())
-        });
-
-        // If the series no longer exists, check if there is an active plan
-        // (the series is removed on finalization but the plan may still be
-        // in-flight).  Fall back to the plan's oracle_source.
-        let oracle_source = if let Some(src) = oracle_source {
-            src
-        } else {
-            let plan_oracle = SETTLEMENT_PLANS.with(|m| {
-                m.borrow()
-                    .get(&params.series_id)
-                    .map(|p| p.oracle_source.clone())
-            });
-            match plan_oracle {
-                Some(src) => src,
-                None => {
-                    return SettleSeriesResult::Err(SettlementError::SeriesNotFound(
-                        params.series_id,
-                    ));
-                }
-            }
-        };
-
-        let registry_canister = REGISTRY_CANISTER.with(|r| *r.borrow());
-        if registry_canister == Principal::anonymous() {
-            return SettleSeriesResult::Err(SettlementError::Common(CommonError::RegistryNotSet));
-        }
-
-        match registry::is_oracle_authorized(registry_canister, oracle_source, caller).await {
-            Ok(true) => {}
-            Ok(false) => {
-                return SettleSeriesResult::Err(SettlementError::Common(CommonError::Unauthorized));
-            }
-            Err(e) => return SettleSeriesResult::Err(SettlementError::Common(e)),
-        }
-    }
-
-    settle_series_inner(params).await
 }
 
-/// Makes a series nobody traded on this clearing known to it, so that it settles like any
-/// other, with no position: the clearing caches a series at its first trade, and one that has
-/// neither a cached copy nor a settlement plan is read from the registry here.
+/// Authorizes `caller` to settle `series_id`, on every call: a controller, or a principal the
+/// registry authorizes for the series' oracle source. Nothing is written before the caller is
+/// authorized. A series nobody traded on this clearing (no cached copy, no settlement plan) is
+/// read from the registry to learn its oracle source, and cached only once the caller is
+/// authorized, so that it settles like any other, with no position.
 ///
 /// # Errors
-/// [`SettlementError::SeriesNotFound`] when the registry does not know the series either;
-/// [`CommonError::RegistryNotSet`] and [`CommonError::Internal`] when it cannot be asked.
-async fn cache_untraded_series(series_id: &SeriesId) -> Result<(), SettlementError> {
-    let known = SERIES.with(|s| s.borrow().contains_key(series_id))
-        || SETTLEMENT_PLANS.with(|m| m.borrow().contains_key(series_id));
-    if known {
+/// [`CommonError::Unauthorized`] for any other caller; [`SettlementError::SeriesNotFound`] when
+/// neither the clearing nor the registry knows the series; [`CommonError::Internal`] for a
+/// series that does not pay out in USD, or when the registry cannot be asked;
+/// [`CommonError::RegistryNotSet`].
+async fn authorize_settlement(
+    caller: Principal,
+    series_id: &SeriesId,
+) -> Result<(), SettlementError> {
+    // The series is removed when its plan is finalised, but the plan keeps its oracle source.
+    let known_source = SERIES
+        .with(|s| {
+            s.borrow()
+                .get(series_id)
+                .map(|ser| ser.oracle_source.clone())
+        })
+        .or_else(|| {
+            SETTLEMENT_PLANS.with(|m| m.borrow().get(series_id).map(|p| p.oracle_source.clone()))
+        });
+    let controller = is_controller(&caller);
+    if controller && known_source.is_some() {
         return Ok(());
     }
+
     let registry_canister = REGISTRY_CANISTER.with(|r| *r.borrow());
     if registry_canister == Principal::anonymous() {
         return Err(SettlementError::Common(CommonError::RegistryNotSet));
     }
-    let series = registry::get_series(registry_canister, series_id.clone())
-        .await
-        .map_err(SettlementError::Common)?
-        .ok_or_else(|| SettlementError::SeriesNotFound(series_id.clone()))?;
+    let untraded = match &known_source {
+        Some(_) => None,
+        None => Some(
+            registry::get_series(registry_canister, series_id.clone())
+                .await
+                .map_err(SettlementError::Common)?
+                .ok_or_else(|| SettlementError::SeriesNotFound(series_id.clone()))?,
+        ),
+    };
+    if !controller {
+        let oracle_source = untraded
+            .as_ref()
+            .map(|series| series.oracle_source.clone())
+            .or(known_source)
+            .ok_or_else(|| SettlementError::SeriesNotFound(series_id.clone()))?;
+        let authorized = registry::is_oracle_authorized(registry_canister, oracle_source, caller)
+            .await
+            .map_err(SettlementError::Common)?;
+        if !authorized {
+            return Err(SettlementError::Common(CommonError::Unauthorized));
+        }
+    }
+    if let Some(series) = untraded {
+        cache_untraded_series(series)?;
+    }
+    Ok(())
+}
+
+/// Caches a series read from the registry for a caller already authorized to settle it.
+///
+/// # Errors
+/// [`CommonError::Internal`] when the series does not pay out in USD; nothing is cached.
+fn cache_untraded_series(series: Series) -> Result<(), SettlementError> {
+    ensure_usd_payout(&series).map_err(SettlementError::Common)?;
     // A call in between may have settled it; a settled series is not cached again.
-    if !SETTLEMENT_PLANS.with(|m| m.borrow().contains_key(series_id)) {
+    if !SETTLEMENT_PLANS.with(|m| m.borrow().contains_key(&series.series_id)) {
         SERIES.with(|s| {
-            s.borrow_mut().entry(series_id.clone()).or_insert(series);
+            s.borrow_mut()
+                .entry(series.series_id.clone())
+                .or_insert(series);
         });
     }
     Ok(())
@@ -827,13 +830,16 @@ mod tests {
 
     use candid::Principal;
     use shared::types::{
-        BalanceDomain, Description, PayoffType, PayoutUnit, Price, Resolution, Series, SeriesId,
-        SettlementInput,
+        BalanceDomain, Description, FiatUnit, PayoffType, PayoutUnit, Price, Resolution, Series,
+        SeriesId, SettlementInput,
     };
 
     use crate::{
         api::settlement::{
-            api::{apply_settlement_accounting_logic, resolve_settlement_defaults},
+            api::{
+                apply_settlement_accounting_logic, cache_untraded_series,
+                resolve_settlement_defaults,
+            },
             errors::SettlementError,
             get_settlement_plan, list_series_settlement_statuses, list_settled_series,
             params::{ListSeriesSettlementStatusesParams, ListSettledSeriesParams},
@@ -851,10 +857,12 @@ mod tests {
             },
         },
         types::{
+            errors::CommonError,
             margin::AccountState,
             plans::{PlanStatus, SettlementPlan, SettlementPlanParams, SettlementPosition},
             user::User,
         },
+        utils::series::ensure_usd_payout,
         Position,
     };
 
@@ -1016,6 +1024,42 @@ mod tests {
         assert_eq!((cash(loser), icp(loser)), (0, 0));
         assert_eq!(cash(winner), 320_000);
         assert_eq!(cash(default_fund_account()), 500_000 - 27_000 - 93_000);
+    }
+
+    #[test]
+    fn a_series_from_the_registry_is_cached_only_when_it_pays_out_in_usd_and_is_not_settled() {
+        reset();
+        let euro = Series {
+            payout_unit: PayoutUnit::Fiat(FiatUnit::Eur),
+            ..test_series("euro", PayoffType::Binary, None, 1)
+        };
+        assert!(matches!(
+            cache_untraded_series(euro.clone()),
+            Err(SettlementError::Common(CommonError::Internal(reason)))
+                if reason.contains("Unsupported payout unit")
+        ));
+        assert!(SERIES.with(|all| all.borrow().is_empty()));
+        // The same answer as the trade path gives.
+        assert_eq!(
+            format!("{:?}", ensure_usd_payout(&euro)),
+            format!(
+                "{:?}",
+                cache_untraded_series(euro).map_err(|error| match error {
+                    SettlementError::Common(common) => common,
+                    other => panic!("{other:?}"),
+                })
+            )
+        );
+
+        let dollar = test_series("dollar", PayoffType::Binary, None, 1);
+        cache_untraded_series(dollar.clone()).unwrap();
+        assert!(SERIES.with(|all| all.borrow().contains_key(&dollar.series_id)));
+
+        // A series settled in the meantime is not cached again.
+        let settled = test_series("settled", PayoffType::Binary, None, 1);
+        settle_at_zero(&settled);
+        cache_untraded_series(settled.clone()).unwrap();
+        assert!(!SERIES.with(|all| all.borrow().contains_key(&settled.series_id)));
     }
 
     #[test]
