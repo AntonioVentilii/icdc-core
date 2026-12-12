@@ -49,19 +49,25 @@ function monthNumber(name) {
 	return month;
 }
 
+// `&amp;` is decoded last: decoded earlier, the `&` it yields would join the text after it into
+// an entity the page never held, and that one would be decoded too.
 function decodeEntities(text) {
 	return text
 		.replace(/&nbsp;/g, ' ')
 		.replace(/&ndash;|&#8211;/g, '-')
 		.replace(/&mdash;|&#8212;/g, '-')
-		.replace(/&amp;/g, '&')
 		.replace(/&#65279;/g, '')
-		.replace(/\u2013/g, '-');
+		.replace(/\u2013/g, '-')
+		.replace(/&amp;/g, '&');
 }
+
+// A script's end tag may hold spaces or attributes before its `>` (`</script >`), as a browser
+// accepts them. A tag name ends at a space, a `/` or the `>`: `</script-foo>` is another element.
+const SCRIPT_ELEMENT = /<script(?=[\s/>])[^>]*>[\s\S]*?<\/script(?=[\s/>])[^>]*>/gi;
 
 // Strips tags into one item per line, so parsers work on visible text.
 function textLines(html) {
-	return decodeEntities(html.replace(/<script[\s\S]*?<\/script>/gi, ' ').replace(/<[^>]*>/g, '\n'))
+	return decodeEntities(html.replace(SCRIPT_ELEMENT, ' ').replace(/<[^>]*>/g, '\n'))
 		.split('\n')
 		.map((line) => line.replace(/\s+/g, ' ').trim())
 		.filter((line) => line.length > 0);
