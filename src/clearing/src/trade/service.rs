@@ -133,6 +133,12 @@ pub(crate) fn ensure_price_within_payoff_bound(
         return Ok(());
     }
 
+    check_payoff_bound(series, price)
+}
+
+/// The bound of [`ensure_price_within_payoff_bound`] itself, whatever the balance domain of
+/// the series: a limit order is held to it on a `Social` series too.
+pub(crate) fn check_payoff_bound(series: &Series, price: &Price) -> Result<(), TradeError> {
     let asset_decimals = u32::from(USD_DECIMALS);
     // Ceil, as `get_required_margin` does for the entry price.
     let price_usd = scale_price(

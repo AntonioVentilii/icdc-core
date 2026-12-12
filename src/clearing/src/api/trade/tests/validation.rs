@@ -306,44 +306,45 @@ fn linear_order_price_cap_validation() {
     ));
 }
 
+/// A series with no outcomes, for the checks that read only its payoff, cap and balance domain.
+fn series_of(
+    payoff_type: PayoffType,
+    settlement_cap: Option<Price>,
+    balance_domain: BalanceDomain,
+) -> Series {
+    Series {
+        resolution: Resolution::new("Settles to oracle spot at expiry"),
+        series_id: SeriesId::from("payoff_bound".to_owned()),
+        underlying: "USDBRL".to_owned(),
+        expiry_ns: 2_000_000_000,
+        start_ns: None,
+        payoff_type,
+        strike: None,
+        settlement_cap,
+        price_precision: 6,
+        payout_unit: PayoutUnit::usd(),
+        outcomes: None,
+        oracle_source: "oracle".to_owned(),
+        creator: Principal::anonymous(),
+        created_at_ns: 1_000_000_000,
+        title: "Bound".to_owned(),
+        description: Description::plain("Payoff bound test"),
+        icon_url: None,
+        banner_url: None,
+        balance_domain,
+        trading_access: vec![],
+        engine_id: None,
+        forked_from: None,
+        trading_rules: None,
+        locale: None,
+    }
+}
+
 /// A trade priced above what one contract can pay (the cap of a `Linear`
 /// series, one unit of a `Binary` or `Categorical` one) is refused; exactly
 /// the bound passes. A `Social` series reserves no margin and is not bounded.
 #[test]
 fn trade_price_above_the_payoff_bound_is_rejected() {
-    fn series_of(
-        payoff_type: PayoffType,
-        settlement_cap: Option<Price>,
-        balance_domain: BalanceDomain,
-    ) -> Series {
-        Series {
-            resolution: Resolution::new("Settles to oracle spot at expiry"),
-            series_id: SeriesId::from("payoff_bound".to_owned()),
-            underlying: "USDBRL".to_owned(),
-            expiry_ns: 2_000_000_000,
-            start_ns: None,
-            payoff_type,
-            strike: None,
-            settlement_cap,
-            price_precision: 6,
-            payout_unit: PayoutUnit::usd(),
-            outcomes: None,
-            oracle_source: "oracle".to_owned(),
-            creator: Principal::anonymous(),
-            created_at_ns: 1_000_000_000,
-            title: "Bound".to_owned(),
-            description: Description::plain("Payoff bound test"),
-            icon_url: None,
-            banner_url: None,
-            balance_domain,
-            trading_access: vec![],
-            engine_id: None,
-            forked_from: None,
-            trading_rules: None,
-            locale: None,
-        }
-    }
-
     // Linear, cap $20.00.
     let linear = series_of(
         PayoffType::Linear,
@@ -381,4 +382,32 @@ fn trade_price_above_the_payoff_bound_is_rejected() {
     // Social: no margin at any price, so no bound.
     let social = series_of(PayoffType::Binary, None, BalanceDomain::Social);
     assert!(ensure_price_within_payoff_bound(&social, &Price::new(50, 0)).is_ok());
+}
+
+/// A limit order is held to the bound in every balance domain: unlike a matched trade, an order
+/// above one unit is refused on a `Social` series too.
+#[test]
+fn order_price_above_the_payoff_bound_is_rejected_on_a_social_series() {
+    let social = series_of(PayoffType::Binary, None, BalanceDomain::Social);
+    let order = |side: Side, price_6dp: u128| SubmitLimitOrderParams {
+        order_id: OrderId::from("social_bound".to_owned()),
+        series_id: social.series_id.clone(),
+        outcome_id: None,
+        side,
+        qty: 5,
+        price: Price::new(price_6dp, 6),
+    };
+
+    for side in [Side::Buy, Side::Sell] {
+        let above_unit = validate_no_arbitrage(&social, &order(side, 1_000_001));
+        assert!(
+            matches!(
+                &above_unit,
+                Err(TradeError::ArbitrageLimitExceeded { sum_usd, limit_usd })
+                    if *sum_usd == 10_001 && *limit_usd == 10_000
+            ),
+            "expected ArbitrageLimitExceeded, got {above_unit:?}"
+        );
+        assert!(validate_no_arbitrage(&social, &order(side, 1_000_000)).is_ok());
+    }
 }
