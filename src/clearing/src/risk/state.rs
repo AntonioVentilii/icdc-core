@@ -15,6 +15,7 @@ use crate::{
     api::risk::errors::RiskError,
     risk::{
         calendar::{day_of, CalendarEvent, MAX_EVENTS_PER_UNDERLYING, MAX_LABEL_LEN, NS_PER_DAY},
+        default_fund::DefaultFundState,
         fixed::Fixed,
         history::{
             canonical_sha256, ChunkError, HistoryUpload, PriceHistory, PricePoint, UploadStatus,
@@ -115,6 +116,9 @@ pub struct RiskState {
     pub marks: Option<MarkState>,
     /// Stress scenarios and stressed periods (phase 4). Optional so a phase-3 blob still decodes.
     pub stress: Option<StressState>,
+    /// The default fund's parameters, tranches, targets and waterfall records (phase 5).
+    /// Optional so a phase-4 blob still decodes.
+    pub default_fund: Option<DefaultFundState>,
 }
 
 fn no_longer_valid(reason: impl Into<String>) -> RiskError {
@@ -905,6 +909,9 @@ impl RiskState {
             } => self.apply_stress_scenario_removal(underlying, scenario)?,
             TimelockedAction::RemoveStressedPeriod { underlying, period } => {
                 self.apply_stressed_period_removal(underlying, period)?;
+            }
+            TimelockedAction::ChangeDefaultFundParams { from, to } => {
+                self.apply_default_fund_params_change(from, to)?;
             }
         }
 

@@ -634,18 +634,7 @@ pub fn get_trade_history() -> Vec<Event> {
         let mut filtered: Vec<Event> = events
             .borrow()
             .iter()
-            .filter(|e| {
-                e.user == caller
-                    && matches!(
-                        e.event_type,
-                        EventType::Executed
-                            | EventType::Settled
-                            | EventType::Liquidated
-                            | EventType::Redeemed
-                            | EventType::TransferredOut
-                            | EventType::TransferredIn
-                    )
-            })
+            .filter(|e| e.user == caller && e.event_type.shows_in_account_history())
             .cloned()
             .collect();
         filtered.sort_by(|a, b| {

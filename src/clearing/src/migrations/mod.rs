@@ -14,6 +14,7 @@
 //! past the release that introduced `Series::resolution`. See
 //! `docs/ai/migrations.md` for the convention.
 
+pub mod default_fund;
 pub mod idle_plans;
 pub mod options;
 

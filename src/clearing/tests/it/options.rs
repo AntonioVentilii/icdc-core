@@ -5,9 +5,7 @@
 //! positions, and upgrade without running `pre_upgrade`, so `post_upgrade` restores what they
 //! wrote. Only a test can do that: it takes writing a canister's stable memory.
 
-use std::fs;
-
-use candid::{de::IDLDeserialize, decode_one, encode_args, encode_one, CandidType, Nat, Principal};
+use candid::{Nat, Principal};
 use clearing::{
     api::{
         account::results::GetAccountStateResult,
@@ -24,18 +22,15 @@ use clearing::{
     types::{
         margin::Position,
         novation::{PositionTransferError, TransferLeg, TransferRejection},
-        state::{PositionProof, StableState},
+        state::PositionProof,
         trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
     },
 };
-use pocket_ic::{common::rest::BlobCompression, CanisterInstallMode, ErrorCode, RejectResponse};
-use serde::Serialize;
-use sha2::{Digest as _, Sha256};
 use shared::types::{BalanceDomain, PayoffType, Price, SeriesId, SettlementInput};
 
 use crate::utils::{
     balances::settlement_equity,
-    pic_canister::{PicCanister, PicCanisterTrait as _},
+    pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
 };
@@ -193,97 +188,6 @@ impl Options {
             self.cancel(self.alice, order);
         }
     }
-
-    fn wasm() -> Vec<u8> {
-        fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap()
-    }
-
-    /// Installs code, waiting out the subnet's limit on installs in quick succession: how many
-    /// rounds that takes is the subnet's choice, so it retries a round at a time, with a bound.
-    fn install(&self, attempt: impl Fn() -> Result<(), RejectResponse>) {
-        for _ in 0..200 {
-            match attempt() {
-                Ok(()) => return,
-                Err(e) if e.error_code == ErrorCode::CanisterInstallCodeRateLimited => {
-                    self.env.pic.tick();
-                }
-                Err(e) => panic!("install failed: {e:?}"),
-            }
-        }
-        panic!("install still rate limited");
-    }
-
-    /// An ordinary upgrade: `pre_upgrade` saves the state, `post_upgrade` restores it.
-    fn upgrade(&self) {
-        self.install(|| {
-            self.env.pic.upgrade_canister(
-                self.env.clearing.canister_id(),
-                Self::wasm(),
-                encode_args(()).unwrap(),
-                Some(self.env.controller),
-            )
-        });
-    }
-
-    /// Rewrites the state the canister saved and restores it: an upgrade saves it, `edit` changes
-    /// it, and a second upgrade that skips `pre_upgrade` reads it back.
-    fn rewrite_saved_state(&self, edit: impl FnOnce(&mut StableState)) {
-        let pic = &self.env.pic;
-        let clearing = self.env.clearing.canister_id();
-        let controller = Some(self.env.controller);
-        self.upgrade();
-
-        let saved = pic.get_stable_memory(clearing);
-        // The state is one Candid value at the start of stable memory; the rest of the last
-        // page is padding, so the bytes are not checked to end with the value.
-        let mut state: StableState = IDLDeserialize::new(&saved).unwrap().get_value().unwrap();
-        edit(&mut state);
-        pic.set_stable_memory(
-            clearing,
-            encode_args((state,)).unwrap(),
-            BlobCompression::NoCompression,
-        );
-
-        let wasm = Self::wasm();
-        pic.clear_chunk_store(clearing, controller).unwrap();
-        let chunks = wasm
-            .chunks(1 << 20)
-            .map(|chunk| {
-                pic.upload_chunk(clearing, controller, chunk.to_vec())
-                    .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let digest = Sha256::digest(&wasm).to_vec();
-        self.install(|| {
-            pic.install_chunked_canister(
-                clearing,
-                controller,
-                upgrade_skipping_pre_upgrade(),
-                clearing,
-                chunks.clone(),
-                digest.clone(),
-                encode_args(()).unwrap(),
-            )
-        });
-    }
-}
-
-/// The install mode of an upgrade that does not run `pre_upgrade`. `PocketIC` exports the mode
-/// but not the record inside it, so it is built from its Candid form.
-fn upgrade_skipping_pre_upgrade() -> CanisterInstallMode {
-    #[derive(CandidType, Serialize)]
-    struct Flags {
-        skip_pre_upgrade: Option<bool>,
-    }
-    #[derive(CandidType, Serialize)]
-    enum Mode {
-        #[serde(rename = "upgrade")]
-        Upgrade(Option<Flags>),
-    }
-    let mode = Mode::Upgrade(Some(Flags {
-        skip_pre_upgrade: Some(true),
-    }));
-    decode_one(&encode_one(mode).unwrap()).unwrap()
 }
 
 fn option_position(user: Principal, series: &SeriesId, net_qty: i128, reserved: u128) -> Position {
@@ -366,7 +270,7 @@ fn both_legs_of_an_option_trade_and_settle() {
         ..
     } = &options;
     options.list_both_series();
-    options.rewrite_saved_state(|state| {
+    options.env.rewrite_clearing_state(|state| {
         state.positions.extend([
             option_position(*alice, put, 5, 0),
             option_position(*bob, put, -5, 0),
@@ -549,7 +453,7 @@ fn the_upgrade_closes_options_opened_by_the_earlier_rule() {
 
     // A state as the earlier release wrote it: both legs of the put hold a reserve, and nothing
     // marks the options as moved.
-    options.rewrite_saved_state(|state| {
+    options.env.rewrite_clearing_state(|state| {
         state.positions.extend([
             option_position(*alice, put, 3, 90_000),
             option_position(*bob, put, -3, 3_000_000),
@@ -577,7 +481,7 @@ fn the_upgrade_closes_options_opened_by_the_earlier_rule() {
         state.options_on_margin_model = None;
     });
     // The proof is gone with the positions.
-    options.rewrite_saved_state(|state| {
+    options.env.rewrite_clearing_state(|state| {
         assert!(
             state.frozen_transfers.is_empty(),
             "{:?}",
@@ -594,6 +498,6 @@ fn the_upgrade_closes_options_opened_by_the_earlier_rule() {
         assert_eq!(options.position(*alice, &binary), 10);
         assert_eq!(options.position(*bob, &binary), -10);
         // A later upgrade finds the marker and leaves everything as it is.
-        options.upgrade();
+        options.env.upgrade_clearing();
     }
 }

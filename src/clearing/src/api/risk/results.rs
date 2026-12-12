@@ -2,14 +2,16 @@ use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
 use shared::{
     impl_from_result,
-    types::{AssetId, DecimalValue, SeriesId},
+    types::{AssetId, BalanceDomain, DecimalValue, SeriesId},
 };
 
 use super::{
     errors::{MarkError, RiskError, StressError},
     params::{MoneyMarketRate, SignedDecimalValue},
 };
-use crate::risk::index::IndexAttempt;
+use crate::risk::{
+    default_fund::WaterfallCause, index::IndexAttempt, waterfall::ContributionError,
+};
 
 macro_rules! risk_result {
     ($name:ident, $ok:ty) => {
@@ -158,6 +160,10 @@ pub enum PendingActionKindView {
     RemoveStressedPeriod {
         underlying: String,
         period: StressedPeriodView,
+    },
+    ChangeDefaultFundParams {
+        from: DefaultFundParamsView,
+        to: DefaultFundParamsView,
     },
 }
 
@@ -472,3 +478,73 @@ pub enum StressLossesResult {
     Err(StressError),
 }
 impl_from_result!(StressLossesResult, PortfolioStressView, StressError);
+
+/// The parameters of the default fund, as fractions.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct DefaultFundParamsView {
+    /// Share of every fee paid to the fund while it is at or above its target.
+    pub fee_share: DecimalValue,
+    /// Share while it is below its target, or while the target has no answer.
+    pub fee_share_below_target: DecimalValue,
+    /// Size of the protocol tranche, as a fraction of the target.
+    pub protocol_tranche_ratio: DecimalValue,
+}
+
+/// The default fund of one balance domain, in USD base units.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct DefaultFundView {
+    pub domain: BalanceDomain,
+    /// The account that holds the fund: the clearing canister itself.
+    pub account: Principal,
+    /// What the fund can pay: the equity of its account above what its positions reserve.
+    pub balance_usd: u128,
+    /// What the fund carries of losses nobody else could pay; fee income repays it first.
+    pub deficit_usd: u128,
+    /// The protocol tranche, consumed before the fund.
+    pub protocol_tranche_usd: u128,
+    /// The Cover 2 target of the fund plus the tranche. `None` while it has no answer: the fund
+    /// then counts as below target.
+    pub target_usd: Option<u128>,
+    pub params: DefaultFundParamsView,
+}
+risk_result!(DefaultFundResult, DefaultFundView);
+
+/// What one account paid of a shared loss. The account is named only to itself and to a
+/// controller.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct LossShareView {
+    pub account: Option<Principal>,
+    pub usd: u128,
+}
+
+/// One pass of an account through the default waterfall, in USD base units. The steps add up:
+/// `shortfall_usd = tranche_usd + fund_usd + sum(shared) + deficit_usd`.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct WaterfallRecordView {
+    pub id: u64,
+    pub time_ns: u64,
+    /// The account that was covered, named only to itself and to a controller.
+    pub account: Option<Principal>,
+    pub domain: BalanceDomain,
+    pub cause: WaterfallCause,
+    /// The account's collateral, at its value after the haircut, taken by the fund's account.
+    pub collateral_usd: u128,
+    /// What was left to cover once the collateral was counted.
+    pub shortfall_usd: u128,
+    /// Paid by the protocol tranche.
+    pub tranche_usd: u128,
+    /// Paid by the default fund out of what it held.
+    pub fund_usd: u128,
+    /// Paid by the accounts that were profitable on the day.
+    pub shared: Vec<LossShareView>,
+    /// Carried by the default fund as a deficit.
+    pub deficit_usd: u128,
+}
+
+/// Outcome of a contribution to the default fund.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub enum ContributeToDefaultFundResult {
+    Ok,
+    Err(ContributionError),
+}
+impl_from_result!(ContributeToDefaultFundResult, (), ContributionError);

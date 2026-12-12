@@ -24,6 +24,7 @@ use crate::{
         NEXT_EVENT_ID, OUTGOING_TRANSFERS, POSITIONS, TRANSFER_LOCKS,
     },
     payoffs::{get_required_margin, PayoffError},
+    risk::waterfall::is_default_fund_account,
     trade::{
         rules::{check_deleveraging_only, check_quantity, check_short_option},
         service::{ensure_post_trade_margin, ensure_price_within_payoff_bound},
@@ -145,7 +146,7 @@ fn leg_key(offer: &PositionTransferOffer, user: User) -> PositionKey {
 }
 
 /// Checks the shape of a transfer's legs: some, not too many, each moving something, one per
-/// account, and netting to zero.
+/// account, none of them the default fund's, and netting to zero.
 ///
 /// # Errors
 /// The [`TransferRejection`] of the first rule a leg breaks.
@@ -175,6 +176,9 @@ pub(crate) fn validate_legs(legs: &[TransferLeg]) -> Result<(), TransferRejectio
                 }
             }
         })?;
+        if is_default_fund_account(leg.user) {
+            return Err(TransferRejection::DefaultFundAccount);
+        }
         if !accounts.insert(leg.user) {
             return Err(TransferRejection::DuplicateAccount { user: leg.user });
         }

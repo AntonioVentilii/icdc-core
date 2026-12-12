@@ -12,7 +12,7 @@ use crate::{
         EXECUTED_TRADES, NEXT_EVENT_ID, POSITIONS,
     },
     payoffs::{get_required_margin, get_trade_premium, scale_price, RoundingMode},
-    risk::margin_engine_active,
+    risk::{margin_engine_active, waterfall::is_default_fund_account},
     trade::{
         novation::ensure_position_free,
         rules::{check_deleveraging_only, check_short_option, check_trading_rules},
@@ -61,7 +61,8 @@ pub(crate) async fn internal_execute_trade(params: ExecuteTradeParams) -> Result
 /// Executes a trade: [`apply_trade`], behind the gate on short options
 /// ([`check_short_option`]) and the deleveraging-only gate
 /// (`docs/risk/margin-model.md`, section 5.4), and refused while a position
-/// transfer holds either side's position ([`ensure_position_free`]). The gates
+/// transfer holds either side's position ([`ensure_position_free`]) or when a
+/// party is the default fund's account, which only the clearing itself moves. The gates
 /// run after the checks that answer a replayed trade and refuse a self-trade,
 /// so both keep their answer.
 pub(crate) fn execute_trade_impl(
@@ -71,6 +72,9 @@ pub(crate) fn execute_trade_impl(
     let replay = EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id));
     if !replay && params.buyer != params.seller {
         for user in [params.buyer, params.seller] {
+            if is_default_fund_account(user) {
+                return Err(TradeError::DefaultFundAccount);
+            }
             ensure_position_free(user, &params.series_id, params.outcome_id.as_ref())?;
         }
         let (buyer_before, seller_before) = POSITIONS.with(|positions| {

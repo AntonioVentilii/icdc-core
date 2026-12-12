@@ -133,6 +133,16 @@ pub const STRESS_VOLATILITY_SHOCK_BOUNDS: Bounds = Bounds {
     min: Fixed::ZERO,
     max: Fixed::from_int(3),
 };
+/// The share of a fee paid to the default fund: 5% to all of it.
+pub const DEFAULT_FUND_FEE_SHARE_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(50_000_000_000),
+    max: Fixed::ONE,
+};
+/// The protocol tranche as a fraction of the default fund's target: 5% to 50%.
+pub const PROTOCOL_TRANCHE_RATIO_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(50_000_000_000),
+    max: Fixed::from_raw(500_000_000_000),
+};
 
 /// Parameters of one underlying.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]

@@ -11,10 +11,11 @@ use shared::types::{
 use crate::{
     account::reassignment::ReassignmentMark,
     migrations::{
+        default_fund::move_insurance_fund_to_default_fund,
         idle_plans::drop_plans_that_never_started, into_current,
         options::move_options_to_margin_model, LegacyStableState,
     },
-    risk::state::RiskState,
+    risk::{state::RiskState, waterfall::default_fund_account},
     trade::novation::rebuild_transfer_locks,
     types::{
         event::{Event, EventType, SeriesTradePoint, SeriesVolumeAggregate},
@@ -104,7 +105,6 @@ thread_local! {
     /// in `post_upgrade` via [`rebuild_transfer_locks`].
     pub static TRANSFER_LOCKS: RefCell<BTreeMap<PositionKey, TransferId>> = const { RefCell::new(BTreeMap::new()) };
     pub static SETTLEMENT_PLANS: RefCell<BTreeMap<SeriesId, SettlementPlan>> = const { RefCell::new(BTreeMap::new()) };
-    pub static INSURANCE_FUND: RefCell<BTreeMap<AssetId, u128>> = const { RefCell::new(BTreeMap::new()) };
     pub static TREASURY: RefCell<BTreeMap<AssetId, u128>> = const { RefCell::new(BTreeMap::new()) };
     pub static COLLATERAL_ASSETS: RefCell<BTreeMap<AssetId, CollateralAssetConfig>> = const { RefCell::new(BTreeMap::new()) };
     pub static EVM_ADDRESSES: RefCell<BTreeMap<Principal, String>> = const { RefCell::new(BTreeMap::new()) };
@@ -224,7 +224,6 @@ pub fn save_state() {
     let settlement_plans: BTreeMap<SeriesId, SettlementPlan> =
         SETTLEMENT_PLANS.with(|s| s.borrow().clone());
     let limit_orders: BTreeMap<OrderId, LimitOrder> = LIMIT_ORDERS.with(|l| l.borrow().clone());
-    let insurance_fund: BTreeMap<AssetId, u128> = INSURANCE_FUND.with(|f| f.borrow().clone());
     let treasury: BTreeMap<AssetId, u128> = TREASURY.with(|f| f.borrow().clone());
     let collateral_assets: BTreeMap<AssetId, CollateralAssetConfig> =
         COLLATERAL_ASSETS.with(|f| f.borrow().clone());
@@ -256,7 +255,9 @@ pub fn save_state() {
         frozen_transfers,
         settlement_plans,
         limit_orders,
-        insurance_fund,
+        // The default fund is the cash of its account (`crate::risk::waterfall`); what a state
+        // written before held here was moved there on restore.
+        insurance_fund: BTreeMap::new(),
         treasury,
         collateral_assets,
         evm_addresses,
@@ -298,6 +299,9 @@ pub fn restore_state() {
     };
 
     let state = drop_plans_that_never_started(move_options_to_margin_model(state));
+    // Trapping here rolls the upgrade back, with the insurance fund where it was.
+    let state = move_insurance_fund_to_default_fund(state, default_fund_account())
+        .unwrap_or_else(|_| trap("The insurance fund does not fit the default fund's account"));
 
     let StableState {
         config,
@@ -314,7 +318,7 @@ pub fn restore_state() {
         frozen_transfers,
         settlement_plans,
         limit_orders,
-        insurance_fund,
+        insurance_fund: _,
         treasury,
         collateral_assets,
         evm_addresses,
@@ -359,7 +363,6 @@ pub fn restore_state() {
     rebuild_transfer_locks();
     SETTLEMENT_PLANS.with(|s| *s.borrow_mut() = settlement_plans);
     LIMIT_ORDERS.with(|l| *l.borrow_mut() = limit_orders);
-    INSURANCE_FUND.with(|f| *f.borrow_mut() = insurance_fund);
     TREASURY.with(|f| *f.borrow_mut() = treasury);
     COLLATERAL_ASSETS.with(|f| *f.borrow_mut() = collateral_assets);
     EVM_ADDRESSES.with(|f| *f.borrow_mut() = evm_addresses);

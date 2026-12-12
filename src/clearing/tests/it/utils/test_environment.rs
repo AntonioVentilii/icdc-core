@@ -6,10 +6,14 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use candid::{encode_one, CandidType, Nat, Principal};
-use clearing::types::state::Config;
-use pocket_ic::{PocketIc, PocketIcBuilder, PocketIcState};
-use serde::Deserialize;
+use candid::{de::IDLDeserialize, decode_one, encode_args, encode_one, CandidType, Nat, Principal};
+use clearing::types::state::{Config, StableState};
+use pocket_ic::{
+    common::rest::BlobCompression, CanisterInstallMode, ErrorCode, PocketIc, PocketIcBuilder,
+    PocketIcState, RejectResponse,
+};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
 use shared::types::{
     minter::{Config as MinterConfig, MinterArg},
     Asset, BalanceDomain, CollateralAssetConfig,
@@ -304,6 +308,81 @@ impl TestSetup {
             .expect("starting the ledger failed");
     }
 
+    fn clearing_wasm() -> Vec<u8> {
+        fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap()
+    }
+
+    /// Installs code, waiting out the subnet's limit on installs in quick succession: how many
+    /// rounds that takes is the subnet's choice, so it retries a round at a time, with a bound.
+    fn install(&self, attempt: impl Fn() -> Result<(), RejectResponse>) {
+        for _ in 0..200 {
+            match attempt() {
+                Ok(()) => return,
+                Err(e) if e.error_code == ErrorCode::CanisterInstallCodeRateLimited => {
+                    self.pic.tick();
+                }
+                Err(e) => panic!("install failed: {e:?}"),
+            }
+        }
+        panic!("install still rate limited");
+    }
+
+    /// An ordinary upgrade of the clearing: `pre_upgrade` saves the state, `post_upgrade`
+    /// restores it.
+    pub fn upgrade_clearing(&self) {
+        self.install(|| {
+            self.pic.upgrade_canister(
+                self.clearing.canister_id(),
+                Self::clearing_wasm(),
+                encode_args(()).unwrap(),
+                Some(self.controller),
+            )
+        });
+    }
+
+    /// Rewrites the state the clearing saved and restores it: an upgrade saves it, `edit`
+    /// changes it, and a second upgrade that skips `pre_upgrade` reads it back. This is how a
+    /// test writes a state no call of the canister can produce.
+    pub fn rewrite_clearing_state(&self, edit: impl FnOnce(&mut StableState)) {
+        let pic = &self.pic;
+        let clearing = self.clearing.canister_id();
+        let controller = Some(self.controller);
+        self.upgrade_clearing();
+
+        let saved = pic.get_stable_memory(clearing);
+        // The state is one Candid value at the start of stable memory; the rest of the last
+        // page is padding, so the bytes are not checked to end with the value.
+        let mut state: StableState = IDLDeserialize::new(&saved).unwrap().get_value().unwrap();
+        edit(&mut state);
+        pic.set_stable_memory(
+            clearing,
+            encode_args((state,)).unwrap(),
+            BlobCompression::NoCompression,
+        );
+
+        let wasm = Self::clearing_wasm();
+        pic.clear_chunk_store(clearing, controller).unwrap();
+        let chunks = wasm
+            .chunks(1 << 20)
+            .map(|chunk| {
+                pic.upload_chunk(clearing, controller, chunk.to_vec())
+                    .unwrap()
+            })
+            .collect::<Vec<_>>();
+        let digest = Sha256::digest(&wasm).to_vec();
+        self.install(|| {
+            pic.install_chunked_canister(
+                clearing,
+                controller,
+                upgrade_skipping_pre_upgrade(),
+                clearing,
+                chunks.clone(),
+                digest.clone(),
+                encode_args(()).unwrap(),
+            )
+        });
+    }
+
     /// Records what the clearing knows now, to go back to with
     /// [`Self::forget_since`].
     pub fn remember_clearing(&self) -> ClearingMemory {
@@ -591,4 +670,22 @@ pub fn deploy_ledger_minted_by(env: &TestSetup, minting_account: Principal) -> P
 
 pub fn test_user(id: u8) -> Principal {
     Principal::from_slice(&[id, 1, 1])
+}
+
+/// The install mode of an upgrade that does not run `pre_upgrade`. `PocketIC` exports the mode
+/// but not the record inside it, so it is built from its Candid form.
+fn upgrade_skipping_pre_upgrade() -> CanisterInstallMode {
+    #[derive(CandidType, Serialize)]
+    struct Flags {
+        skip_pre_upgrade: Option<bool>,
+    }
+    #[derive(CandidType, Serialize)]
+    enum Mode {
+        #[serde(rename = "upgrade")]
+        Upgrade(Option<Flags>),
+    }
+    let mode = Mode::Upgrade(Some(Flags {
+        skip_pre_upgrade: Some(true),
+    }));
+    decode_one(&encode_one(mode).unwrap()).unwrap()
 }
