@@ -38,7 +38,10 @@ impl AssetAccount {
     }
 
     /// Creates an `AssetAccount` for an EVM address.
-    #[expect(dead_code)]
+    #[expect(
+        dead_code,
+        reason = "no withdrawal names an EVM destination until external chains are onboarded, see docs/ai/patterns.md"
+    )]
     pub fn external_evm(address: impl Into<String>) -> Self {
         Self::External(ExternalAssetAccount::Evm(address.into()))
     }

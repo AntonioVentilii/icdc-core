@@ -204,7 +204,7 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 
 | Workflow      | Job(s)                      | What it runs                                                                                                                                                                                      |
 | ------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `checks.yml`  | `format`                    | `npm run format`. Fails the job whenever it produces a diff: run `npm run format` locally and push.                                                                                               |
+| `checks.yml`  | `format`                    | `npm run format`. On a PR, commits the diff with the av-automation app (`🤖 Apply formatting changes`); on forks, `main` and the merge queue it fails: run `npm run format` locally and push.     |
 | `checks.yml`  | `lint`                      | `npm run lint`: `prettier --check` + `scripts/lint.sh` (no em dash and no en dash used as a break, workspace dependencies, no generic `Result` names in `.did`, GitHub workflows, clippy, shell). |
 | `checks.yml`  | `did`                       | `npm run did`, then fails on any diff in the committed `.did` files: run `npm run did` locally and commit the result.                                                                             |
 | `checks.yml`  | `breaking-interface`        | On PRs only: `scripts/check.did.compat.sh` verifies each `.did` is still a Candid subtype of the base branch, unless the PR is marked breaking ([§7](#7-after-ci-fails)).                         |
@@ -256,9 +256,9 @@ that improves the code, never raise it.
 
 ## 7. After CI fails
 
-- **`format` failed** → the job runs `npm run format` and fails the
-  build whenever it produces a diff. Run `npm run format` locally and
-  push the result.
+- **`format` failed** → on a same-repository PR the bot commits the
+  diff itself, so the job only fails where it can't: fork PRs, `main` and
+  the merge queue. Run `npm run format` locally and push the result.
 - **`lint` failed** → run `npm run lint:rust` (auto-fixes clippy where
   possible). Clippy runs on every crate of the Cargo workspace, the
   three canisters and `shared`, for the wasm target, the tests, the
