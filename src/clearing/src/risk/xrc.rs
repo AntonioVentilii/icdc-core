@@ -125,7 +125,9 @@ fn apply(underlying: &str, source_generation: u64, rate: Result<IndexValue, Inde
     });
 }
 
-async fn run_round() {
+/// Asks the Exchange Rate Canister for every index once. The timer runs it every interval, and
+/// the heartbeat once more before it liquidates (`docs/risk/margin-model.md`, section 9.5).
+pub(crate) async fn run_round() {
     let (xrc, sources) = RISK_STATE.with(|s| {
         let state = s.borrow();
         (state.price_state().xrc_canister, state.index_sources())

@@ -1,6 +1,6 @@
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-use shared::types::{DecimalValue, SeriesId};
+use shared::types::{BalanceDomain, DecimalValue, SeriesId};
 
 use crate::{
     account::reassignment::ReassignmentConflict,
@@ -9,8 +9,8 @@ use crate::{
         errors::{AmountOverflow, CommonError},
         novation::PositionInTransfer,
         trade::{
-            DeleveragingOnly, OrderId, PostTradeMarginError, QuantityOutOfRange,
-            ShortOptionNeedsMarginEngine, TradingRuleViolation,
+            DeleveragingOnly, OpenInterestCapReached, OrderId, PostTradeMarginError,
+            QuantityOutOfRange, ShortOptionNeedsMarginEngine, TradingRuleViolation,
         },
         user::User,
     },
@@ -135,6 +135,21 @@ pub enum TradeError {
         /// The underlying whose index is stale.
         underlying: String,
     },
+    /// The account is in liquidation in this balance domain: its equity is below its
+    /// maintenance margin, and until it is back at it only the clearing places, fills or
+    /// cancels its orders.
+    AccountInLiquidation {
+        /// The balance domain the account is being liquidated in.
+        domain: BalanceDomain,
+    },
+    /// The trade would raise the Cover 2 requirement of the series' balance domain above the
+    /// default fund plus the protocol tranche (the open interest cap).
+    OpenInterestCapReached {
+        /// The requirement the trade would leave, in USD base units.
+        requirement_usd: u128,
+        /// The default fund plus the protocol tranche, in USD base units.
+        resources_usd: u128,
+    },
     /// The trade or order would open or grow a short `Call` or `Put` position. A seller of
     /// options is margined by liquidation and risk-based initial margin
     /// (`docs/risk/margin-model.md`, phases 5 and 6), which are not active yet: until they are,
@@ -193,6 +208,15 @@ impl From<ShortOptionNeedsMarginEngine> for TradeError {
     fn from(violation: ShortOptionNeedsMarginEngine) -> Self {
         Self::ShortOptionRequiresMarginEngine {
             series_id: violation.series_id,
+        }
+    }
+}
+
+impl From<OpenInterestCapReached> for TradeError {
+    fn from(reached: OpenInterestCapReached) -> Self {
+        Self::OpenInterestCapReached {
+            requirement_usd: reached.requirement_usd,
+            resources_usd: reached.resources_usd,
         }
     }
 }

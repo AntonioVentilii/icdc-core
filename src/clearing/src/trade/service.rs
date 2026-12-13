@@ -12,7 +12,10 @@ use crate::{
         EXECUTED_TRADES, NEXT_EVENT_ID, POSITIONS,
     },
     payoffs::{get_required_margin, get_trade_premium, scale_price, RoundingMode},
-    risk::{margin_engine_active, waterfall::is_default_fund_account},
+    risk::{
+        heartbeat::check_open_interest_cap, margin_engine_active,
+        waterfall::is_default_fund_account,
+    },
     trade::{
         novation::ensure_position_free,
         rules::{check_deleveraging_only, check_short_option, check_trading_rules},
@@ -92,6 +95,14 @@ pub(crate) fn execute_trade_impl(
         ];
         check_short_option(series, &changes, margin_engine_active())?;
         check_deleveraging_only(series, &changes, now_ns())?;
+        check_open_interest_cap(
+            series,
+            &[
+                (params.buyer, changes[0].0, changes[0].1),
+                (params.seller, changes[1].0, changes[1].1),
+            ],
+            now_ns(),
+        )?;
     }
     apply_trade(series, params)
 }
@@ -195,9 +206,23 @@ pub(crate) fn apply_trade_ungated(
     apply_trade(series, params)
 }
 
+/// What a party's side of a trade must satisfy to be accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LegCover {
+    /// The party's equity after the trade covers its reserved margin after the trade: the rule
+    /// of every trade a party asks for.
+    PostTradeMargin,
+    /// The trade only reduces the party's position, towards zero and never past it. This is
+    /// the rule of a closure the clearing itself carries out (a liquidation step, an
+    /// auto-deleveraging): it is accepted whatever the party's equity, since it lowers what the
+    /// party reserves.
+    Reducing,
+}
+
 /// One party's side of a trade.
 struct Leg {
     user: User,
+    cover: LegCover,
     /// What the trade adds to the party's position: positive for the buyer, negative for the
     /// seller.
     qty_delta: i128,
@@ -272,11 +297,23 @@ fn leg_outcome(
     let reserved_usd =
         apply_reserved_delta(account.get_reserved_margin_usd(domain), reserved_delta)?;
 
-    if domain != BalanceDomain::Social {
-        let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-        let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-        let equity = account.calculate_raw_equity_i128(domain, &configs, &metrics)?;
-        ensure_post_trade_margin(leg.user, reserved_usd, sub_signed(equity, cash_delta)?)?;
+    match leg.cover {
+        LegCover::Reducing => {
+            let reduces = net_qty.unsigned_abs() < old_qty.unsigned_abs()
+                && (net_qty == 0 || net_qty.signum() == old_qty.signum());
+            if !reduces {
+                return Err(TradeError::Common(CommonError::Internal(format!(
+                    "a closure must reduce the position: {old_qty} to {net_qty}"
+                ))));
+            }
+        }
+        LegCover::PostTradeMargin if domain != BalanceDomain::Social => {
+            let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
+            let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
+            let equity = account.calculate_raw_equity_i128(domain, &configs, &metrics)?;
+            ensure_post_trade_margin(leg.user, reserved_usd, sub_signed(equity, cash_delta)?)?;
+        }
+        LegCover::PostTradeMargin => {}
     }
 
     Ok(LegOutcome {
@@ -288,6 +325,32 @@ fn leg_outcome(
     })
 }
 
+/// What closing `closed` contracts of `user`'s position at `price` would leave the account
+/// with: its cash balance and its reserved margin in the series' balance domain. `closed` is
+/// signed as the change of the position. Nothing is written.
+///
+/// # Errors
+/// [`TradeError`] when the change does not reduce the position, or a figure does not fit.
+pub(crate) fn preview_closing(
+    series: &Series,
+    outcome_id: Option<&OutcomeId>,
+    price: &Price,
+    user: User,
+    closed: i128,
+) -> Result<(i128, u128), TradeError> {
+    let leg = Leg {
+        user,
+        cover: LegCover::Reducing,
+        qty_delta: closed,
+        premium_paid_usd: signed(get_trade_premium(series, price, closed)?)?
+            .checked_mul(closed.signum())
+            .ok_or(TradeError::Common(CommonError::MathOverflow))?,
+        unblock_usd: 0,
+    };
+    let outcome = leg_outcome(series, &series.series_id, outcome_id, price, &leg)?;
+    Ok((outcome.cash_usd, outcome.reserved_usd))
+}
+
 /// Internal implementation of trade execution.
 ///
 /// 1. Calculates margin requirements and cash flows.
@@ -295,6 +358,24 @@ fn leg_outcome(
 /// 3. Atomically updates account balances and positions.
 /// 4. Emits execution events.
 fn apply_trade(series: &Series, params: ExecuteTradeParams) -> Result<bool, TradeError> {
+    apply_trade_covered(
+        series,
+        params,
+        LegCover::PostTradeMargin,
+        LegCover::PostTradeMargin,
+    )
+}
+
+/// [`apply_trade`] with the rule each side must satisfy named by the caller. A trade a party
+/// asks for goes through [`execute_trade_impl`]; this is for the closures the clearing itself
+/// carries out (`crate::risk::liquidation`), where the side being closed is
+/// [`LegCover::Reducing`].
+pub(crate) fn apply_trade_covered(
+    series: &Series,
+    params: ExecuteTradeParams,
+    buyer_cover: LegCover,
+    seller_cover: LegCover,
+) -> Result<bool, TradeError> {
     if EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id)) {
         return Ok(true);
     }
@@ -328,12 +409,14 @@ fn apply_trade(series: &Series, params: ExecuteTradeParams) -> Result<bool, Trad
     let outcomes = [
         Leg {
             user: buyer,
+            cover: buyer_cover,
             qty_delta: qty,
             premium_paid_usd: premium,
             unblock_usd: buyer_unblock_amount.unwrap_or(0),
         },
         Leg {
             user: seller,
+            cover: seller_cover,
             qty_delta: sub_signed(0, qty)?,
             premium_paid_usd: sub_signed(0, premium)?,
             unblock_usd: seller_unblock_amount.unwrap_or(0),

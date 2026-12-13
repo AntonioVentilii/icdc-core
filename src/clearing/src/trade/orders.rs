@@ -1,6 +1,13 @@
+use shared::types::Series;
+
 use crate::{
     memory::{ACCOUNT_STATES, LIMIT_ORDERS},
-    types::trade::LimitOrder,
+    payoffs::{get_order_reserve, PayoffError},
+    types::{
+        errors::CommonError,
+        trade::{LimitOrder, Side},
+    },
+    utils::amounts::sub_signed,
 };
 
 /// Removes every resting limit order `selects` matches and releases each
@@ -48,6 +55,83 @@ pub(crate) fn cancel_resting_orders(selects: impl Fn(&LimitOrder) -> bool) -> Ve
     });
 
     cancelled
+}
+
+/// What a fill of `qty` contracts leaves of a resting order: computed by [`OrderFill::plan`]
+/// before the trade, written by [`OrderFill::write_book`] after it.
+pub(crate) struct OrderFill {
+    remaining_qty: i128,
+    remaining_blocked_usd: u128,
+    /// The share of the order's reservation the fill releases.
+    pub unblock_usd: u128,
+}
+
+impl OrderFill {
+    /// Plans a fill of `fill_qty` contracts of `order`. Nothing is written.
+    ///
+    /// The remaining reservation is recomputed with the formula used when the order was
+    /// placed, so `blocked - remaining` releases exactly the filled share and what is left of
+    /// the order stays fully reserved.
+    ///
+    /// # Errors
+    /// [`CommonError`] when a figure does not fit, or when the order and its series are out of
+    /// step (the remaining reservation would exceed what the order blocks).
+    pub(crate) fn plan(
+        order: &LimitOrder,
+        series: &Series,
+        fill_qty: i128,
+    ) -> Result<Self, CommonError> {
+        let remaining_qty = sub_signed(order.qty, fill_qty)?;
+        let remaining_blocked_usd = if remaining_qty == 0 {
+            0
+        } else {
+            let margin_qty = if order.side == Side::Sell {
+                sub_signed(0, remaining_qty)?
+            } else {
+                remaining_qty
+            };
+            get_order_reserve(series, &order.price, margin_qty, &order.outcome_id).map_err(
+                |error| match error {
+                    PayoffError::MathError(_) => CommonError::MathOverflow,
+                    other => CommonError::Internal(format!("Payoff calculation failed: {other:?}")),
+                },
+            )?
+        };
+        let unblock_usd = order
+            .blocked_margin_usd
+            .checked_sub(remaining_blocked_usd)
+            .ok_or_else(|| {
+                CommonError::Internal(format!(
+                    "Remaining blocked margin {remaining_blocked_usd} exceeds blocked margin {} \
+                     for order {:?}",
+                    order.blocked_margin_usd, order.order_id
+                ))
+            })?;
+        Ok(Self {
+            remaining_qty,
+            remaining_blocked_usd,
+            unblock_usd,
+        })
+    }
+
+    /// Takes the filled share of `order` off the book, once the trade is applied.
+    pub(crate) fn write_book(self, order: LimitOrder) {
+        LIMIT_ORDERS.with(|orders| {
+            let mut orders = orders.borrow_mut();
+            if self.remaining_qty == 0 {
+                orders.remove(&order.order_id);
+            } else {
+                orders.insert(
+                    order.order_id.clone(),
+                    LimitOrder {
+                        qty: self.remaining_qty,
+                        blocked_margin_usd: self.remaining_blocked_usd,
+                        ..order
+                    },
+                );
+            }
+        });
+    }
 }
 
 #[cfg(test)]

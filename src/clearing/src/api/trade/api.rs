@@ -32,10 +32,10 @@ use crate::{
         SERIES_TRADED_VOLUME, SERIES_TRADE_HISTORY,
     },
     payoffs::{get_order_reserve, scale_price, RoundingMode},
-    risk::margin_engine_active,
+    risk::{heartbeat::ensure_not_in_liquidation, margin_engine_active},
     trade::{
         novation::ensure_position_free,
-        orders::cancel_resting_orders,
+        orders::{cancel_resting_orders, OrderFill},
         rules::{check_deleveraging_only, check_quantity, check_short_option, check_trading_rules},
         service::{check_payoff_bound, execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
@@ -86,6 +86,7 @@ pub async fn submit_limit_order(params: SubmitLimitOrderParams) -> SubmitMatched
         validate_no_arbitrage(&series, &params)?;
 
         reassignment.revalidate()?;
+        ensure_not_in_liquidation(caller, series.balance_domain)?;
         // An order on a position a transfer holds could not fill, and would rest on a position
         // that may be about to leave.
         ensure_position_free(caller, &params.series_id, params.outcome_id.as_ref())?;
@@ -214,6 +215,7 @@ pub async fn submit_market_order(params: SubmitMarketOrderParams) -> SubmitMatch
         check_trading_access(&series, taker.0).await?;
 
         reassignment.revalidate()?;
+        ensure_not_in_liquidation(taker, series.balance_domain)?;
 
         submit_market_order_impl(taker, &order, &trade_id, &series, qty)
     })
@@ -271,8 +273,6 @@ pub(crate) fn submit_market_order_impl(
     // The quantity that trades is checked whichever way it was derived: a resting order may
     // carry more than one request may.
     check_quantity(fill_qty)?;
-    let remaining_qty = sub_signed(order.qty, fill_qty)?;
-
     // The maker passed the rules when the order was placed; the taker opens on
     // the opposite side at the maker's price.
     let taker_side = match order.side {
@@ -302,33 +302,8 @@ pub(crate) fn submit_market_order_impl(
         )?;
     }
 
-    // Remaining blocked margin is recomputed with the same formula used when the limit
-    // order was placed, so `blocked - remaining` releases exactly the filled share and
-    // the leftover order stays fully collateralized.
-    let remaining_blocked_margin_usd = if remaining_qty == 0 {
-        0
-    } else {
-        let margin_qty = if order.side == Side::Sell {
-            -remaining_qty
-        } else {
-            remaining_qty
-        };
-        get_order_reserve(series, &order.price, margin_qty, &order.outcome_id)?
-    };
-    // `get_order_reserve` is linear in `abs(qty)`, so the margin for the remaining
-    // quantity can never exceed what the full order blocked; a violation means the
-    // order and series data are out of sync, and silently unblocking too little would
-    // strand the maker's collateral. Surface it instead; nothing has been mutated yet.
-    let unblock_amount = order
-        .blocked_margin_usd
-        .checked_sub(remaining_blocked_margin_usd)
-        .ok_or_else(|| {
-            TradeError::Common(CommonError::Internal(format!(
-                "Remaining blocked margin {remaining_blocked_margin_usd} exceeds blocked margin \
-                 {} for order {:?}",
-                order.blocked_margin_usd, order.order_id
-            )))
-        })?;
+    let fill = OrderFill::plan(&order, series, fill_qty).map_err(TradeError::Common)?;
+    let unblock_amount = fill.unblock_usd;
 
     let (buyer, seller, b_unblock, s_unblock) = match order.side {
         Side::Buy => (order.creator, taker, Some(unblock_amount), None),
@@ -351,22 +326,7 @@ pub(crate) fn submit_market_order_impl(
     )?;
 
     // Only mutate the book after successful execution.
-    LIMIT_ORDERS.with(|m| {
-        let mut m = m.borrow_mut();
-        if remaining_qty == 0 {
-            m.remove(&order.order_id);
-        } else {
-            let order_id = order.order_id.clone();
-            m.insert(
-                order_id,
-                LimitOrder {
-                    qty: remaining_qty,
-                    blocked_margin_usd: remaining_blocked_margin_usd,
-                    ..order
-                },
-            );
-        }
-    });
+    fill.write_book(order);
 
     Ok(true)
 }
@@ -381,11 +341,15 @@ pub async fn cancel_limit_order(params: CancelLimitOrderParams) -> SubmitMatched
 
         let order_id = params.order_id;
 
-        let creator = LIMIT_ORDERS.with(|m| m.borrow().get(&order_id).map(|o| o.creator));
-        match creator {
+        let resting = LIMIT_ORDERS.with(|m| {
+            m.borrow()
+                .get(&order_id)
+                .map(|o| (o.creator, o.balance_domain))
+        });
+        match resting {
             None => return Err(TradeError::OrderNotFound(order_id)),
-            Some(creator) if creator != caller => return Err(TradeError::NotOrderCreator),
-            Some(_) => {}
+            Some((creator, _)) if creator != caller => return Err(TradeError::NotOrderCreator),
+            Some((_, domain)) => ensure_not_in_liquidation(caller, domain)?,
         }
 
         cancel_resting_orders(|o| o.order_id == order_id);

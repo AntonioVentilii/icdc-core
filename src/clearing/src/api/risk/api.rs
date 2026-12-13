@@ -12,6 +12,7 @@ use shared::types::{AssetId, BalanceDomain, DecimalValue, Series, SeriesId};
 use super::{
     default_fund::default_fund_params_view,
     errors::{MarkError, RiskError, StressError},
+    liquidation::liquidation_params_view,
     params::{
         AddCalendarEventsParams, AddStressScenarioParams, AddStressedPeriodParams,
         AppendHistoryChunkParams, BeginHistoryUploadParams, GetHistoryUploadPointsParams,
@@ -592,6 +593,12 @@ fn pending_kind_view(action: &TimelockedAction) -> Result<PendingActionKindView,
             PendingActionKindView::ChangeDefaultFundParams {
                 from: default_fund_params_view(from)?,
                 to: default_fund_params_view(to)?,
+            }
+        }
+        TimelockedAction::ChangeLiquidationParams { from, to } => {
+            PendingActionKindView::ChangeLiquidationParams {
+                from: liquidation_params_view(from)?,
+                to: liquidation_params_view(to)?,
             }
         }
     })

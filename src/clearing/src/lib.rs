@@ -49,18 +49,19 @@ use crate::{
                 ListRiskAuditParams, ListWaterfallRecordsParams, MoneyMarketRate,
                 PendingActionParams, ProposeHistoryRemovalParams, RemoveCalendarEventParams,
                 RiskAdminParams, SealHistoryUploadParams, SetDefaultFundParamsParams,
-                SetGlobalRiskMultiplierParams, SetIndexParamsParams, SetMarkParamsParams,
-                SetRiskMultiplierParams, SetStaleMultiplierParams, SetTimelockDurationParams,
-                SetUnderlyingRiskParamsParams, SetXrcCanisterParams, SetXrcIndexIntervalParams,
-                StressEntryParams, UnderlyingParams,
+                SetGlobalRiskMultiplierParams, SetIndexParamsParams, SetLiquidationParamsParams,
+                SetMarkParamsParams, SetRiskMultiplierParams, SetStaleMultiplierParams,
+                SetTimelockDurationParams, SetUnderlyingRiskParamsParams, SetXrcCanisterParams,
+                SetXrcIndexIntervalParams, StressEntryParams, UnderlyingParams,
             },
             results::{
-                CalendarEventsResult, ContributeToDefaultFundResult, DefaultFundResult,
-                HistoryUploadView, IndexResult, IndicesResult, MarkSettingsResult, MarksResult,
-                PendingActionsResult, PriceHistoryResult, PriceParamsResult, RiskAuditEntryView,
-                RiskChangeResult, RiskCountResult, RiskGovernanceResult, RiskIdResult,
-                RiskIdsResult, RiskUnitResult, StressLibraryResult, StressLossesResult,
-                UnderlyingRiskParamsResult, VolatilityResult, WaterfallRecordView,
+                AccountMarginResult, CalendarEventsResult, ContributeToDefaultFundResult,
+                DefaultFundResult, HistoryUploadView, IndexResult, IndicesResult,
+                LiquidationStatusResult, MarkSettingsResult, MarksResult, PendingActionsResult,
+                PriceHistoryResult, PriceParamsResult, RiskAuditEntryView, RiskChangeResult,
+                RiskCountResult, RiskGovernanceResult, RiskIdResult, RiskIdsResult, RiskUnitResult,
+                StressLibraryResult, StressLossesResult, UnderlyingRiskParamsResult,
+                VolatilityResult, WaterfallRecordView,
             },
         },
         settlement::{
@@ -121,6 +122,7 @@ fn init(config: Config) {
     });
     api::settlement::api::start_settlement_heartbeat();
     risk::xrc::start_index_timer();
+    risk::heartbeat::start_heartbeat();
     api::admin::api::start_withdrawal_heartbeat();
     api::trade::transfers::start_transfer_heartbeat();
 }
@@ -141,6 +143,7 @@ fn post_upgrade() {
     // that recovers any settlement whose self-resumption chain later breaks.
     api::settlement::api::start_settlement_heartbeat();
     risk::xrc::start_index_timer();
+    risk::heartbeat::start_heartbeat();
     // The same holds for withdrawals whose transfer was in flight: resend them
     // now, and keep sweeping for the ones that fail again.
     api::admin::api::resume_due_withdrawals();

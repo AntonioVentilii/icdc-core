@@ -13,6 +13,7 @@ use crate::risk::{
     default_fund::DefaultFundParams,
     fixed::Fixed,
     index::IndexParams,
+    liquidation::LiquidationParams,
     marks::MarkParams,
     stress::{StressScenario, StressedPeriod},
 };
@@ -89,6 +90,12 @@ pub enum TimelockedAction {
         from: DefaultFundParams,
         to: DefaultFundParams,
     },
+    /// Change the parameters of re-margining and liquidation in a way that does more than add
+    /// protection.
+    ChangeLiquidationParams {
+        from: LiquidationParams,
+        to: LiquidationParams,
+    },
 }
 
 /// What a pending action applies to. At most one action per key waits at a time: a new proposal
@@ -108,6 +115,7 @@ pub enum ActionKey {
     StressScenario(u64),
     StressedPeriod(u64),
     DefaultFundParams,
+    LiquidationParams,
 }
 
 impl TimelockedAction {
@@ -136,6 +144,7 @@ impl TimelockedAction {
             Self::RemoveStressScenario { scenario, .. } => ActionKey::StressScenario(scenario.id),
             Self::RemoveStressedPeriod { period, .. } => ActionKey::StressedPeriod(period.id),
             Self::ChangeDefaultFundParams { .. } => ActionKey::DefaultFundParams,
+            Self::ChangeLiquidationParams { .. } => ActionKey::LiquidationParams,
         }
     }
 

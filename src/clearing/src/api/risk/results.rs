@@ -10,7 +10,8 @@ use super::{
     params::{MoneyMarketRate, SignedDecimalValue},
 };
 use crate::risk::{
-    default_fund::WaterfallCause, index::IndexAttempt, waterfall::ContributionError,
+    default_fund::WaterfallCause, index::IndexAttempt, liquidation::BeatReport,
+    waterfall::ContributionError,
 };
 
 macro_rules! risk_result {
@@ -164,6 +165,10 @@ pub enum PendingActionKindView {
     ChangeDefaultFundParams {
         from: DefaultFundParamsView,
         to: DefaultFundParamsView,
+    },
+    ChangeLiquidationParams {
+        from: LiquidationParamsView,
+        to: LiquidationParamsView,
     },
 }
 
@@ -548,3 +553,55 @@ pub enum ContributeToDefaultFundResult {
     Err(ContributionError),
 }
 impl_from_result!(ContributeToDefaultFundResult, (), ContributionError);
+
+/// The parameters of re-margining and liquidation; the ratios as fractions.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct LiquidationParamsView {
+    pub mm_ratio: DecimalValue,
+    pub heartbeat_interval_ns: u64,
+    pub liquidation_fee: DecimalValue,
+    pub liquidation_slippage: DecimalValue,
+    pub liquidation_discount: DecimalValue,
+    pub liquidation_step: DecimalValue,
+    pub adl_price_adjustment: DecimalValue,
+}
+
+/// The Cover 2 requirement of one balance domain as the pass in progress and the last complete
+/// one see it, in USD base units.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct DomainRequirementView {
+    pub domain: BalanceDomain,
+    /// The sum of the two largest uncovered losses of the last complete pass.
+    pub requirement_usd: u128,
+    /// Accounts in liquidation in the domain.
+    pub accounts_in_liquidation: u32,
+}
+
+/// The liquidation engine: its parameters, what the last beat did and where each balance
+/// domain stands. No account is named.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct LiquidationStatusView {
+    pub params: LiquidationParamsView,
+    /// What the last beat did; `None` before the first one.
+    pub last_beat: Option<BeatReport>,
+    /// Whether a pass over the accounts is under way.
+    pub pass_in_progress: bool,
+    pub domains: Vec<DomainRequirementView>,
+}
+risk_result!(LiquidationStatusResult, LiquidationStatusView);
+
+/// The margin of the caller's account in one balance domain, on the current margin, in USD
+/// base units.
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct AccountMarginView {
+    pub domain: BalanceDomain,
+    /// Cash plus collateral after haircut.
+    pub equity_usd: i128,
+    /// Initial margin: what the account's positions and resting orders reserve.
+    pub initial_margin_usd: u128,
+    /// Maintenance margin: the equity below which the account is liquidated.
+    pub maintenance_margin_usd: u128,
+    /// Whether the account is in liquidation in the domain.
+    pub in_liquidation: bool,
+}
+risk_result!(AccountMarginResult, AccountMarginView);

@@ -282,3 +282,22 @@ pub struct ContributeToDefaultFundParams {
     /// The contribution, in USD base units.
     pub amount_usd: u128,
 }
+
+#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
+pub struct SetLiquidationParamsParams {
+    /// Maintenance margin as a fraction of initial margin: `0.8` is 80%.
+    pub mm_ratio: DecimalValue,
+    /// Time between two beats of re-margining and liquidation.
+    pub heartbeat_interval_ns: u64,
+    /// Fee on the notional a liquidation step closes, as a fraction.
+    pub liquidation_fee: DecimalValue,
+    /// How far from the mark a resting order may be priced and still take a step, as a fraction.
+    pub liquidation_slippage: DecimalValue,
+    /// The discount to the mark at which the default fund takes a step over, as a fraction.
+    pub liquidation_discount: DecimalValue,
+    /// The share of a position one step closes, as a fraction.
+    pub liquidation_step: DecimalValue,
+    /// How far the mark moves in favour of the positions an auto-deleveraging reduces, as a
+    /// fraction.
+    pub adl_price_adjustment: DecimalValue,
+}
