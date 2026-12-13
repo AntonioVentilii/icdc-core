@@ -57,7 +57,7 @@ When the price index of an underlying has had a value and is stale (`RiskState::
 
 The mark of a series is its price for margin, profit and loss, and liquidation (`Marker` in `src/clearing/src/risk/marks.rs`, read through `get_marks`). It is computed when asked and never stored. `Linear`: the carry-adjusted forward `F = S x (1 + (r_USD - r_base) x T)`, or the mid of the book within `mark_band` of it once the book is liquid; its liquidation mark is `F x (1 + the average of the observed basis)`. `Call` and `Put`: Black-76 on `F`, discounted at the USD rate, with the floored volatility over volatility time, or with the volatility the book implies when both quotes lie within `iv_band` of it. Binary and Categorical series have no mark. Every mark says whether it comes from the model or from the book.
 
-**Nothing consumes a mark yet.** Equity is still cash plus collateral, margin is still full collateral, and settlement still uses the oracle fixing. Do not read a mark into equity, margin or a withdrawal before the phase that is planned for it (liquidation: phase 5, margin: phase 6, with section 5.3 of the design, which keeps gains on a model mark from being withdrawn). Design: section 5.2 of [`docs/risk/margin-model.md`](../risk/margin-model.md); plan: [`docs/plans/margin-phase-3-implementation.md`](../plans/margin-phase-3-implementation.md).
+**Only liquidation and the stressed loss consume a mark.** A liquidation step is priced from the liquidation mark, and the Cover 2 target from the stressed loss of marked positions (section 5e). Equity is still cash plus collateral, margin is still full collateral, and settlement still uses the oracle fixing. Do not read a mark into equity, margin or a withdrawal before the phase that is planned for it (liquidation: phase 5, margin: phase 6, with section 5.3 of the design, which keeps gains on a model mark from being withdrawn). Design: section 5.2 of [`docs/risk/margin-model.md`](../risk/margin-model.md); plan: [`docs/plans/margin-phase-3-implementation.md`](../plans/margin-phase-3-implementation.md).
 
 ## 5c. Options
 
@@ -80,7 +80,19 @@ Design: section 10.5 of [`docs/risk/margin-model.md`](../risk/margin-model.md); 
 - **Every pass is recorded and public** (`WaterfallRecord`, `list_waterfall_records`, `DefaultCovered` and `LossShared` events); a record names an account only to itself and to a controller.
 - **The waterfall moves value and never changes it.** The cash of the accounts, the tranches and the Treasury add up to the same figure before and after.
 - **Anyone contributes, one way** (`contribute_to_default_fund`): cash moves to the fund's account under the check of a withdrawal.
-- **Liquidation is not built yet.** An account with negative equity that still holds positions waits for the settlement of its last one. Re-margining, liquidation, auto-deleveraging, the Cover 2 target and the open interest cap are the second half of the phase (section 4 of the plan).
+- **An account that still holds positions is closed by liquidation first** (section 5e); the waterfall takes it when it holds none.
+
+## 5e. Margin, liquidation and the open interest cap
+
+Design: sections 3, 10.3 to 10.5 of [`docs/risk/margin-model.md`](../risk/margin-model.md); plan: section 10 of [`docs/plans/margin-liquidation-implementation.md`](../plans/margin-liquidation-implementation.md). Rules in `src/clearing/src/risk/liquidation.rs`, applied by `src/clearing/src/risk/heartbeat.rs`.
+
+- **On the current margin** the initial margin of an account in a balance domain is what its positions and resting orders reserve, its maintenance margin is `mm_ratio` of it, and its equity is cash plus collateral after haircut (`account_margin`). Unrealised profit does not enter equity before phase 6.
+- **A heartbeat re-margins the accounts in batches** (`remargin_batch`) and, when a pass over all of them completes, publishes the Cover 2 target of each balance domain: the sum of the two largest uncovered stressed losses, or no answer when one had none.
+- **An account whose equity is below its maintenance margin is in liquidation.** Its resting orders in the domain are cancelled, and it places, fills and cancels none (`ensure_not_in_liquidation`, `TradeError::AccountInLiquidation`) until it is back at maintenance.
+- **One step a beat** (`liquidation_step`): part of the position that reserves most among those with a liquidation mark, offered to the book within `liquidation_slippage` of the mark, then to the default fund's account at the mark less `liquidation_discount`, then closed against the opposite positions of the series (auto-deleveraging, never past flat). The liquidation fee goes to the fund. `Binary` and `Categorical` positions have no mark and are not closed by the engine.
+- **Only the clearing closes a position without the margin check**, and only towards zero (`LegCover::Reducing`, `apply_trade_covered`). Every trade a party asks for goes through `execute_trade_impl` and its gates.
+- **The open interest cap** (`check_open_interest_cap`, a gate of `execute_trade_impl`): a trade that would raise the Cover 2 requirement of its balance domain above the default fund plus the protocol tranche is refused with `TradeError::OpenInterestCapReached`.
+- **The mark is read for liquidation, and for nothing else yet** (section 5b).
 
 ## 6. Invariants
 

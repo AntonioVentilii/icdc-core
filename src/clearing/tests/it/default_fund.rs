@@ -568,10 +568,14 @@ fn the_fund_s_parameters_rise_at_once_and_fall_through_the_timelock() {
     assert!(matches!(risk.execute(admin, action_id), RiskUnitResult::Ok));
     assert_eq!(shares(&scene.fund()), [20, 60, 10]);
 
-    // The share in force is the one a settlement uses: 60% of 0.015 USD, rounded down.
+    // The share in force is the one a settlement uses. The heartbeat has published a target by
+    // now, zero since every account covers its stressed loss, so the fund is at target: 20% of
+    // 0.015 USD, and the protocol's part goes to the Treasury, the tranche having no size.
     scene.settle_at_zero();
     let fund = scene.fund();
-    assert_eq!((fund.balance_usd, fund.protocol_tranche_usd), (90, 60));
+    assert_eq!(fund.target_usd, Some(0));
+    assert_eq!((fund.balance_usd, fund.protocol_tranche_usd), (30, 0));
+    assert_eq!(scene.treasury(), 120);
 }
 
 #[test]

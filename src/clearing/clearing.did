@@ -6,6 +6,20 @@ type AcceptPositionTransferResult = variant {
 	// Nothing was decided; the caller may ask again.
 	Err : PositionTransferError
 };
+type AccountMarginResult = variant { Ok : AccountMarginView; Err : RiskError };
+// The margin of the caller's account in one balance domain, on the current margin, in USD
+// base units.
+type AccountMarginView = record {
+	// Maintenance margin: the equity below which the account is liquidated.
+	maintenance_margin_usd : nat;
+	domain : BalanceDomain;
+	// Initial margin: what the account's positions and resting orders reserve.
+	initial_margin_usd : nat;
+	// Cash plus collateral after haircut.
+	equity_usd : int;
+	// Whether the account is in liquidation in the domain.
+	in_liquidation : bool
+};
 // Represents a user's account state in the clearing system.
 type AccountState = record {
 	// The owner of the account.
@@ -286,6 +300,16 @@ type BalanceDomain = variant {
 	Settlement
 };
 type BalanceDomainParams = record { domain : BalanceDomain };
+// What one beat did.
+type BeatReport = record {
+	// Accounts re-margined.
+	remargined : nat32;
+	// Instructions the beat's two messages used, re-margining and liquidation.
+	instructions : nat64;
+	// Liquidation steps run.
+	steps : nat32;
+	time_ns : nat64
+};
 type BeginHistoryUploadParams = record {
 	// Where the data comes from, for example `FRED` or `Coinbase`.
 	source : text;
@@ -506,6 +530,15 @@ type DomainPolicy = record {
 	// Optional override for the insurance fund fee ratio (bps).
 	// When `None`, the global `Config` value is used.
 	insurance_fund_fee_ratio_override : opt nat16
+};
+// The Cover 2 requirement of one balance domain as the pass in progress and the last complete
+// one see it, in USD base units.
+type DomainRequirementView = record {
+	domain : BalanceDomain;
+	// The sum of the two largest uncovered losses of the last complete pass.
+	requirement_usd : nat;
+	// Accounts in liquidation in the domain.
+	accounts_in_liquidation : nat32
 };
 // Represents an ERC-20 token on a specific EVM chain.
 type ErcToken = record {
@@ -842,6 +875,30 @@ type LimitOrder = record {
 	// The balance domain this order belongs to.
 	balance_domain : BalanceDomain
 };
+// The parameters of re-margining and liquidation; the ratios as fractions.
+type LiquidationParamsView = record {
+	liquidation_step : DecimalValue;
+	adl_price_adjustment : DecimalValue;
+	liquidation_slippage : DecimalValue;
+	heartbeat_interval_ns : nat64;
+	liquidation_fee : DecimalValue;
+	liquidation_discount : DecimalValue;
+	mm_ratio : DecimalValue
+};
+type LiquidationStatusResult = variant {
+	Ok : LiquidationStatusView;
+	Err : RiskError
+};
+// The liquidation engine: its parameters, what the last beat did and where each balance
+// domain stands. No account is named.
+type LiquidationStatusView = record {
+	// Whether a pass over the accounts is under way.
+	pass_in_progress : bool;
+	domains : vec DomainRequirementView;
+	// What the last beat did; `None` before the first one.
+	last_beat : opt BeatReport;
+	params : LiquidationParamsView
+};
 // Input parameters for [`list_leaderboard`](super::list_leaderboard).
 type ListLeaderboardParams = record {
 	// When set, rank **only** within this set of principals (a league /
@@ -1172,6 +1229,10 @@ type PendingActionKindView = variant {
 		to : IndexParamsView;
 		from : IndexParamsView;
 		underlying : text
+	};
+	ChangeLiquidationParams : record {
+		to : LiquidationParamsView;
+		from : LiquidationParamsView
 	};
 	LowerGlobalRiskMultiplier : record { to : DecimalValue; from : DecimalValue };
 	AddRiskAdmin : RiskAdminParams;
@@ -2129,6 +2190,14 @@ type TradeError = variant {
 	// The trade names the default fund's account as a party. Only the clearing itself moves
 	// that account.
 	DefaultFundAccount;
+	// The trade would raise the Cover 2 requirement of the series' balance domain above the
+	// default fund plus the protocol tranche (the open interest cap).
+	OpenInterestCapReached : record {
+		// The default fund plus the protocol tranche, in USD base units.
+		resources_usd : nat;
+		// The requirement the trade would leave, in USD base units.
+		requirement_usd : nat
+	};
 	// The specified order was not found.
 	OrderNotFound : text;
 	// The trade or order would open or grow a short `Call` or `Put` position. A seller of
@@ -2219,6 +2288,10 @@ type TradeError = variant {
 	// `[min, max]` and be less than one share above the notional. All three
 	// bounds are in whole units of the series' payout.
 	OrderSizeOutOfBounds : OrderSizeRule;
+	// The account is in liquidation in this balance domain: its equity is below its
+	// maintenance margin, and until it is back at it only the clearing places, fills or
+	// cancels its orders.
+	AccountInLiquidation : BalanceDomainParams;
 	// The specified series was not found in the registry.
 	SeriesNotFound : text;
 	// The series has an active or finalised settlement plan, so no new
@@ -2540,6 +2613,11 @@ type VolatilityView = record {
 };
 // Why an account went through the waterfall.
 type WaterfallCause = variant {
+	// Re-margining found the account with negative equity and no position.
+	Remargining;
+	// A liquidation step on this series closed the account's last position and left its
+	// equity negative.
+	Liquidation : text;
 	// The settlement of this series left the account with negative equity and no position.
 	Settlement : text
 };
@@ -2901,6 +2979,9 @@ service : (Config) -> {
 	// controllers, so execution happens when the people who can still cancel are watching. The action
 	// is re-validated against the current state.
 	execute_pending_action : (PendingActionParams) -> (RiskUnitResult);
+	// The margin of the caller's account in a balance domain: equity, initial and maintenance
+	// margin, and whether it is in liquidation.
+	get_account_margin : (BalanceDomainParams) -> (AccountMarginResult) query;
 	// Retrieves the current user's account state, optionally refreshing balances.
 	//
 	// # Arguments
@@ -2939,6 +3020,9 @@ service : (Config) -> {
 	) query;
 	// The price index of an underlying: value, status, pending jump and last attempt.
 	get_index : (UnderlyingParams) -> (IndexResult) query;
+	// The liquidation engine: its parameters, what the last beat did, and per balance domain the
+	// Cover 2 requirement of the last complete pass and the number of accounts in liquidation.
+	get_liquidation_status : () -> (LiquidationStatusResult) query;
 	// The money-market rate of every currency that has one and the mark parameters in force for
 	// every underlying.
 	get_mark_params : () -> (MarkSettingsResult) query;
@@ -3223,6 +3307,10 @@ service : (Config) -> {
 	// configuration and a change that only tightens it apply at once; a loosening, or a change of
 	// symbol, waits behind the timelock.
 	set_index_params : (SetIndexParamsParams) -> (RiskChangeResult);
+	// Sets the parameters of re-margining and liquidation. A higher maintenance margin or a
+	// shorter heartbeat, with nothing else changed, applies at once; any other change waits behind
+	// the timelock.
+	set_liquidation_params : (LiquidationParamsView) -> (RiskChangeResult);
 	// Sets how the book of an underlying's series may move their marks. A change that only tightens
 	// the parameters in force applies at once; any loosening waits behind the timelock.
 	set_mark_params : (SetMarkParamsParams) -> (RiskChangeResult);

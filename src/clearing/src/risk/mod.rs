@@ -3,7 +3,8 @@
 //! it. Phase 3: marks, with the option maths behind them (the normal distribution, Black-76 and
 //! the implied-volatility solver). Phase 4: the stress library, the scenarios and stressed
 //! periods of each underlying and the loss of a portfolio under them. Phase 5: the default fund
-//! and the default waterfall, which settlement runs through.
+//! and the default waterfall, which settlement runs through, and re-margining, liquidation and
+//! the open interest cap on a heartbeat.
 //!
 //! Margin is still the current one ([`margin_engine_active`]); see
 //! `docs/plans/margin-phase-1-implementation.md`, `docs/plans/margin-phase-2-implementation.md`,
