@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.3.1](https://github.com/AntonioVentilii/icdc-core/compare/v0.3.0...v0.3.1) (2026-12-13)
+
+
+### Bug Fixes
+
+* **scripts:** extract the text of a calendar page as a browser reads it ([#219](https://github.com/AntonioVentilii/icdc-core/issues/219)) ([32112ba](https://github.com/AntonioVentilii/icdc-core/commit/32112baafe6eb974bb54db7fe14274d1c0f8d5c0))
+
+
+### Code Refactoring
+
+* **clearing:** say why the unused EVM pieces are kept ([#218](https://github.com/AntonioVentilii/icdc-core/issues/218)) ([b8eaf70](https://github.com/AntonioVentilii/icdc-core/commit/b8eaf70a2d19c52e8edc75d10f1d817b24ded83a))
+* **clearing:** write the payoff bound of a price once ([#220](https://github.com/AntonioVentilii/icdc-core/issues/220)) ([48a553f](https://github.com/AntonioVentilii/icdc-core/commit/48a553ff327c99964e354f22630f0a82c33e13a0))
+
+
+### Documentation
+
+* **ai:** point to each ratchet's baseline in place of repeating it ([#221](https://github.com/AntonioVentilii/icdc-core/issues/221)) ([e74d910](https://github.com/AntonioVentilii/icdc-core/commit/e74d91051a4e00b2251df26cc769ca763a05e49b))
+* **ai:** say that an en dash range passes the dash lint ([#222](https://github.com/AntonioVentilii/icdc-core/issues/222)) ([777815a](https://github.com/AntonioVentilii/icdc-core/commit/777815a8143ab1823c987e78ee6e4af815daf0ea))
+
+
+### Build System
+
+* **index:** poll the ledger every 60 seconds ([#213](https://github.com/AntonioVentilii/icdc-core/issues/213)) ([390aa23](https://github.com/AntonioVentilii/icdc-core/commit/390aa23d4f8bbaac57cc6b6a5d9877d6b816b863))
+
+
+### Continuous Integration
+
+* **checks:** commit formatting fixes in the format job ([#211](https://github.com/AntonioVentilii/icdc-core/issues/211)) ([b144b6e](https://github.com/AntonioVentilii/icdc-core/commit/b144b6e68afc234fb3ec09a87f06c5ba9c62c19d))
+
+
+### Miscellaneous Chores
+
+* **cargo-deps:** bump the ic-cdk-kit group with 2 updates ([#215](https://github.com/AntonioVentilii/icdc-core/issues/215)) ([1226843](https://github.com/AntonioVentilii/icdc-core/commit/1226843bb6c66a848b08b4c4d5875f95275fb5f0))
+* **npm-deps-dev:** bump jscpd from 5.4.2 to 5.4.3 ([#217](https://github.com/AntonioVentilii/icdc-core/issues/217)) ([5ffd8a5](https://github.com/AntonioVentilii/icdc-core/commit/5ffd8a5ffbdb8cf9c71c0be95c383ebffcbc34e5))
+* **npm-deps-dev:** bump prettier from 3.9.10 to 3.10.1 ([#216](https://github.com/AntonioVentilii/icdc-core/issues/216)) ([a5cec31](https://github.com/AntonioVentilii/icdc-core/commit/a5cec3180e3f7b70b78261a32df3bb6e96d31d29))
+
 ## [0.3.0](https://github.com/AntonioVentilii/icdc-core/compare/v0.2.0...v0.3.0) (2026-12-09)
 
 
