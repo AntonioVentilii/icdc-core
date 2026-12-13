@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.4.0](https://github.com/AntonioVentilii/icdc-core/compare/v0.3.1...v0.4.0) (2026-12-13)
+
+
+### ⚠ BREAKING CHANGES
+
+* **clearing:** `SettlementError` loses `SolvencyViolation` and gains `PositionWithoutAccount` and `SeriesNotFound`; `get_funds` returns the Treasury only; `TradeError`, `ReassignAccountError` and `TransferRejection` gain `DefaultFundAccount`; `EventType` gains `DefaultCovered` and `LossShared`; the pending actions gain `ChangeDefaultFundParams`; `SettlementPlan` gains two optional fields.
+
+### Features
+
+* **clearing:** settlement goes through the default waterfall, on a default fund held as a clearing account ([#209](https://github.com/AntonioVentilii/icdc-core/issues/209)) ([c6b7b86](https://github.com/AntonioVentilii/icdc-core/commit/c6b7b863a07e2f92fe611ea95a8a9715a843b3bb))
+
+
+### Continuous Integration
+
+* **checks:** key the cargo caches on every Cargo.toml too ([#228](https://github.com/AntonioVentilii/icdc-core/issues/228)) ([5691385](https://github.com/AntonioVentilii/icdc-core/commit/569138541c9fcd88b996d88439e24db89fb19f07))
+* **checks:** run the format job with a read-only token ([#226](https://github.com/AntonioVentilii/icdc-core/issues/226)) ([f879e5d](https://github.com/AntonioVentilii/icdc-core/commit/f879e5dedf493ebb42c5e4cc47445d9a0a77d092))
+
 ## [0.3.1](https://github.com/AntonioVentilii/icdc-core/compare/v0.3.0...v0.3.1) (2026-12-13)
 
 
