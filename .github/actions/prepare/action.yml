@@ -35,6 +35,10 @@ runs:
       if: inputs.lint-tools == 'true'
       shell: bash
       run: scripts/setup cargo-binstall
+      env:
+        # Installing binstall goes through cargo-binstall too: without a token it shares the
+        # runners' anonymous GitHub API limit, gets 403 and retries every 2 minutes, hanging Prepare.
+        GITHUB_TOKEN: ${{ github.token }}
 
     - name: Install cargo dependency sorter
       if: inputs.lint-tools == 'true'
