@@ -78,6 +78,16 @@ pub struct DeleveragingOnly {
     pub underlying: String,
 }
 
+/// A trade that would raise the Cover 2 requirement of its balance domain above what stands
+/// behind it (the open interest cap, `docs/risk/margin-model.md` section 10.5).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OpenInterestCapReached {
+    /// The requirement the trade would leave, in USD base units.
+    pub requirement_usd: u128,
+    /// The default fund plus the protocol tranche, in USD base units.
+    pub resources_usd: u128,
+}
+
 /// A change of position that would open or grow a short `Call` or `Put` while the margin engine
 /// is not running (`docs/risk/margin-model.md`, section 15: a seller is margined by liquidation
 /// and risk-based initial margin, phases 5 and 6).

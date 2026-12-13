@@ -104,13 +104,28 @@ pub async fn ensure_series_registered(
 
     // Checked on the single exit rather than in each branch, so a future path
     // through this function cannot acquire a series without passing the gates.
-    let now = now_ns();
-    assert_series_started(&series, now)?;
-    if access == SeriesAccess::OpenExposure {
-        assert_series_not_expired(&series, now)?;
-    }
+    ensure_series_window(&series, access, now_ns())?;
 
     Ok(series)
+}
+
+/// The trading window of a series already known, as [`ensure_series_registered`] enforces it
+/// on its exit: not started yet, and for [`SeriesAccess::OpenExposure`] expired, are refused.
+/// A path that has the series in hand and cannot await (a liquidation step filling a resting
+/// order) asks this directly.
+///
+/// # Errors
+/// [`TradeError::SeriesNotStarted`] or [`TradeError::SeriesExpired`].
+pub fn ensure_series_window(
+    series: &Series,
+    access: SeriesAccess,
+    now: u64,
+) -> Result<(), TradeError> {
+    assert_series_started(series, now)?;
+    if access == SeriesAccess::OpenExposure {
+        assert_series_not_expired(series, now)?;
+    }
+    Ok(())
 }
 
 /// Rejects a series that does not pay out in USD: the payoffs and the settlement accounting of

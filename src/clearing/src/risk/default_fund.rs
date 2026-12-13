@@ -24,6 +24,13 @@ use crate::{
     utils::amounts::{add, fraction, sum},
 };
 
+/// The balance domains that move cash, and so have a default fund, margin and liquidation.
+pub const FUNDED_DOMAINS: [BalanceDomain; 3] = [
+    BalanceDomain::Playground,
+    BalanceDomain::Settlement,
+    BalanceDomain::ViciXp,
+];
+
 /// How fees are shared with the default fund and how large the protocol tranche is.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct DefaultFundParams {
@@ -78,14 +85,21 @@ impl DefaultFundParams {
 pub enum WaterfallCause {
     /// The settlement of this series left the account with negative equity and no position.
     Settlement(SeriesId),
+    /// A liquidation step on this series closed the account's last position and left its
+    /// equity negative.
+    Liquidation(SeriesId),
+    /// Re-margining found the account with negative equity and no position.
+    Remargining,
 }
 
 impl WaterfallCause {
-    /// The series the events of this waterfall are recorded under.
+    /// The series the events of this waterfall are recorded under: none, an empty id, when
+    /// re-margining found the account, since no series caused it.
     #[must_use]
-    pub fn series_id(&self) -> &SeriesId {
+    pub fn series_id(&self) -> SeriesId {
         match self {
-            Self::Settlement(series_id) => series_id,
+            Self::Settlement(series_id) | Self::Liquidation(series_id) => series_id.clone(),
+            Self::Remargining => SeriesId::from(String::new()),
         }
     }
 }

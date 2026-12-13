@@ -498,7 +498,7 @@ pub fn resolve_default(
     let event = |user, qty, event_type| Event {
         event_id: next_event_id(),
         clearing_id: canister_id(),
-        series_id: cause.series_id().clone(),
+        series_id: cause.series_id(),
         user,
         qty,
         price: Price::new(1, 0),

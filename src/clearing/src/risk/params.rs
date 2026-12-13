@@ -144,6 +144,39 @@ pub const PROTOCOL_TRANCHE_RATIO_BOUNDS: Bounds = Bounds {
     max: Fixed::from_raw(500_000_000_000),
 };
 
+/// Maintenance margin as a fraction of initial margin: 50% to all of it.
+pub const MM_RATIO_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(500_000_000_000),
+    max: Fixed::ONE,
+};
+pub const HEARTBEAT_INTERVAL_MIN_NS: u64 = 10 * 1_000_000_000;
+pub const HEARTBEAT_INTERVAL_MAX_NS: u64 = 10 * MINUTE_NS;
+/// The liquidation fee, as a fraction of the notional closed: none to 5%.
+pub const LIQUIDATION_FEE_BOUNDS: Bounds = Bounds {
+    min: Fixed::ZERO,
+    max: Fixed::from_raw(50_000_000_000),
+};
+/// How far from the mark a resting order may take a liquidation step: 0.1% to 10%.
+pub const LIQUIDATION_SLIPPAGE_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(1_000_000_000),
+    max: Fixed::from_raw(100_000_000_000),
+};
+/// The discount to the mark at which the default fund takes a step over: none to 10%.
+pub const LIQUIDATION_DISCOUNT_BOUNDS: Bounds = Bounds {
+    min: Fixed::ZERO,
+    max: Fixed::from_raw(100_000_000_000),
+};
+/// The share of a position one liquidation step closes: 5% to all of it.
+pub const LIQUIDATION_STEP_BOUNDS: Bounds = Bounds {
+    min: Fixed::from_raw(50_000_000_000),
+    max: Fixed::ONE,
+};
+/// How far the mark moves in favour of the positions an auto-deleveraging reduces: none to 1%.
+pub const ADL_PRICE_ADJUSTMENT_BOUNDS: Bounds = Bounds {
+    min: Fixed::ZERO,
+    max: Fixed::from_raw(10_000_000_000),
+};
+
 /// Parameters of one underlying.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct UnderlyingRiskParams {

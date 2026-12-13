@@ -22,6 +22,7 @@ use crate::{
             MAX_PENDING_UPLOADS, MAX_PROVENANCE_LEN,
         },
         index::PriceState,
+        liquidation::LiquidationState,
         marks::MarkState,
         params::{
             canonical_underlying, check_mpor_days, check_timelock_duration, GlobalRiskParams,
@@ -119,6 +120,9 @@ pub struct RiskState {
     /// The default fund's parameters, tranches, targets and waterfall records (phase 5).
     /// Optional so a phase-4 blob still decodes.
     pub default_fund: Option<DefaultFundState>,
+    /// The liquidation engine's parameters, flags and sweep (phase 5). Optional so an earlier
+    /// blob still decodes.
+    pub liquidation: Option<LiquidationState>,
 }
 
 fn no_longer_valid(reason: impl Into<String>) -> RiskError {
@@ -912,6 +916,9 @@ impl RiskState {
             }
             TimelockedAction::ChangeDefaultFundParams { from, to } => {
                 self.apply_default_fund_params_change(from, to)?;
+            }
+            TimelockedAction::ChangeLiquidationParams { from, to } => {
+                self.apply_liquidation_params_change(from, to)?;
             }
         }
 

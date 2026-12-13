@@ -2,7 +2,7 @@ use core::time::Duration;
 
 use candid::Principal;
 #[cfg(all(target_family = "wasm", target_os = "unknown"))]
-use ic_cdk::api::{canister_self, time};
+use ic_cdk::api::{canister_self, instruction_counter, time};
 
 /// Gap between the timers that re-drive several durable plans after an upgrade
 /// or on a heartbeat, so a burst of callbacks does not spike work and cycles.
@@ -38,5 +38,21 @@ pub fn canister_id() -> Principal {
     #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
     {
         Principal::anonymous()
+    }
+}
+
+/// Returns the instructions the current message has used.
+///
+/// On the IC, this uses `ic_cdk::api::instruction_counter()`.
+/// Off-chain (for tests / host builds), it returns 0.
+pub fn instructions_used() -> u64 {
+    #[cfg(all(target_family = "wasm", target_os = "unknown"))]
+    {
+        instruction_counter()
+    }
+
+    #[cfg(not(all(target_family = "wasm", target_os = "unknown")))]
+    {
+        0
     }
 }
