@@ -10,7 +10,7 @@
 use core::{cmp::Reverse, mem, ops::Bound, time::Duration};
 use std::collections::BTreeMap;
 
-use ic_cdk_timers::set_timer;
+use ic_cdk_timers::{clear_timer, set_timer};
 use shared::{
     constants::USD_DECIMALS,
     types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SeriesId},
@@ -19,8 +19,8 @@ use shared::{
 use crate::{
     api::trade::errors::TradeError,
     memory::{
-        ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS, LIMIT_ORDERS, NEXT_EVENT_ID,
-        POSITIONS, RISK_STATE, SERIES,
+        ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, EVENTS, HEARTBEAT_TIMER, LIMIT_ORDERS,
+        NEXT_EVENT_ID, POSITIONS, RISK_STATE, SERIES,
     },
     payoffs::{get_required_margin, scale_price, RoundingMode},
     risk::{
@@ -35,13 +35,18 @@ use crate::{
         marks::{MarkDetail, Marker},
         state::RiskState,
         stress::Stresser,
-        waterfall::{default_fund_account, fund_reading, is_default_fund_account, resolve_default},
+        waterfall::{
+            default_fund_account, fund_reading, is_default_fund_account, resolve_default,
+            Resolution,
+        },
         xrc::run_round,
     },
     trade::{
         novation::ensure_position_free,
-        orders::{cancel_resting_orders, OrderFill},
-        service::{apply_trade_covered, preview_closing, LegCover},
+        orders::{cancel_resting_orders, check_maker_rules, OrderFill},
+        service::{
+            apply_trade_covered, check_trade_gates, position_change, preview_closing, LegCover,
+        },
         types::ExecuteTradeParams,
     },
     types::{
@@ -53,6 +58,8 @@ use crate::{
     },
     utils::{
         amounts::{add, add_signed, notional, signed, sub_signed},
+        operation_guard::{OperationGuard, OperationKey},
+        series::{ensure_series_window, SeriesAccess},
         system::{canister_id, instructions_used, now_ns},
     },
 };
@@ -159,7 +166,9 @@ fn stressed_holdings(
 }
 
 /// What `holdings` could lose under the stress scenarios beyond `equity_usd`, in USD base units,
-/// rounded up; `None` when the stressed loss has no answer.
+/// rounded up; `None` when the stressed loss has no answer or the figure does not fit. An
+/// account with negative equity already owes that much, so its debt counts on top of its
+/// stressed loss.
 fn uncovered_loss(
     stresser: &mut Stresser<'_>,
     series: &BTreeMap<SeriesId, Series>,
@@ -167,17 +176,19 @@ fn uncovered_loss(
     holdings: &[(SeriesId, i128)],
     equity_usd: i128,
 ) -> Option<u128> {
-    if holdings.is_empty() {
-        return Some(0);
-    }
-    let loss = stresser
-        .portfolio(series, domain, holdings)
-        .ok()?
-        .loss()
-        .ok()?;
-    let unit = SCALE.unsigned_abs() / 10_u128.pow(u32::from(USD_DECIMALS));
-    let loss_usd = u128::try_from(loss.raw()).ok()?.div_ceil(unit);
-    Some(loss_usd.saturating_sub(equity_usd.max(0).unsigned_abs()))
+    let loss_usd = if holdings.is_empty() {
+        0
+    } else {
+        let loss = stresser
+            .portfolio(series, domain, holdings)
+            .ok()?
+            .loss()
+            .ok()?;
+        let unit = SCALE.unsigned_abs() / 10_u128.pow(u32::from(USD_DECIMALS));
+        u128::try_from(loss.raw()).ok()?.div_ceil(unit)
+    };
+    let uncovered = sub_signed(signed(loss_usd).ok()?, equity_usd).ok()?;
+    Some(uncovered.max(0).unsigned_abs())
 }
 
 /// Runs `read` with a [`Stresser`] at `now`, the positions and the series.
@@ -243,7 +254,7 @@ pub(crate) fn remargin_batch(now: u64) -> u32 {
             .collect()
     });
 
-    let readings: Vec<Reading> = with_stresser(now, |stresser, positions, series| {
+    let mut readings: Vec<Reading> = with_stresser(now, |stresser, positions, series| {
         let mut readings = Vec::with_capacity(accounts.len() * FUNDED_DOMAINS.len());
         for account in &accounts {
             for domain in FUNDED_DOMAINS {
@@ -268,7 +279,7 @@ pub(crate) fn remargin_batch(now: u64) -> u32 {
         readings
     });
 
-    for reading in &readings {
+    for reading in &mut readings {
         let Reading { user, domain, .. } = *reading;
         if reading.margin.below_maintenance() {
             if RISK_STATE.with(|state| flag(&mut state.borrow_mut(), user, domain)) {
@@ -281,8 +292,13 @@ pub(crate) fn remargin_batch(now: u64) -> u32 {
         }
         if reading.margin.equity_usd < 0 {
             // An account that still holds a position is left to liquidation; a figure that
-            // does not fit leaves it for the next pass.
-            let _ = resolve_default(user, domain, &WaterfallCause::Remargining, now);
+            // does not fit leaves it for the next pass. One the waterfall took ends flat, with
+            // no debt left to count in the target.
+            if let Ok(Resolution::Covered(_)) =
+                resolve_default(user, domain, &WaterfallCause::Remargining, now)
+            {
+                reading.uncovered_usd = Some(0);
+            }
         }
     }
 
@@ -491,8 +507,30 @@ impl Step<'_> {
         orders.into_iter().map(|(_, order)| order).collect()
     }
 
+    /// Whether a fill of `fill` contracts of `order` passes the gates any fill of it passes: the
+    /// series is open to new exposure, the maker's trading rules, and [`check_trade_gates`] for
+    /// the maker and the account closed with it, the open interest cap included.
+    fn fill_passes_gates(&self, order: &LimitOrder, fill: i128) -> Result<(), TradeError> {
+        let series = &self.target.series;
+        let outcome_id = self.target.outcome_id.as_ref();
+        ensure_series_window(series, SeriesAccess::OpenExposure, self.now)?;
+        check_maker_rules(series, order, fill)?;
+        // The maker buys what the account sells, and sells what it buys.
+        let (maker_delta, own_delta) = if self.sells() {
+            (fill, sub_signed(0, fill)?)
+        } else {
+            (sub_signed(0, fill)?, fill)
+        };
+        let parties = [
+            position_change(series, outcome_id, order.creator, maker_delta)?,
+            position_change(series, outcome_id, self.user, own_delta)?,
+        ];
+        check_trade_gates(series, outcome_id, &parties, self.now)
+    }
+
     /// Closes up to `qty` contracts against the book and returns what it closed. An order whose
-    /// maker cannot carry the fill is passed over.
+    /// maker cannot carry the fill, or that a gate of any fill refuses
+    /// ([`Self::fill_passes_gates`]), is passed over and stays on the book.
     fn through_the_book(&mut self, qty: u128) -> u128 {
         let mut closed = 0;
         for order in self.resting_orders() {
@@ -500,10 +538,10 @@ impl Step<'_> {
             if fill == 0 {
                 break;
             }
-            let Some(plan) = signed(fill)
-                .ok()
-                .and_then(|fill| OrderFill::plan(&order, &self.target.series, fill).ok())
-            else {
+            let Some(plan) = signed(fill).ok().and_then(|fill| {
+                self.fill_passes_gates(&order, fill).ok()?;
+                OrderFill::plan(&order, &self.target.series, fill).ok()
+            }) else {
                 continue;
             };
             let filled = self.close(
@@ -796,6 +834,12 @@ pub(crate) fn liquidation_step(
     Ok(report)
 }
 
+/// Whether a beat whose message has used `used` instructions may start another liquidation
+/// step: only below [`BEAT_INSTRUCTION_BUDGET`], so none starts at the budget itself.
+fn may_start_step(used: u64) -> bool {
+    used < BEAT_INSTRUCTION_BUDGET
+}
+
 /// Runs one liquidation step for at most [`LIQUIDATIONS_PER_BEAT`] accounts in liquidation,
 /// the furthest below their maintenance margin first, and returns how many it ran. It starts
 /// no new step once the message has used [`BEAT_INSTRUCTION_BUDGET`] instructions.
@@ -813,7 +857,7 @@ pub(crate) fn run_liquidations(now: u64) -> u32 {
     below.sort_by_key(|entry| Reverse(*entry));
     let mut steps = 0;
     for (_, user, domain) in below.into_iter().take(LIQUIDATIONS_PER_BEAT) {
-        if instructions_used() > BEAT_INSTRUCTION_BUDGET {
+        if !may_start_step(instructions_used()) {
             break;
         }
         // A step that stops on a figure that does not fit leaves the account flagged for the
@@ -824,9 +868,31 @@ pub(crate) fn run_liquidations(now: u64) -> u32 {
     steps
 }
 
+/// Takes [`OperationKey::Heartbeat`] for one beat, held until the returned guard is dropped.
+/// `None` when the beat before still holds it: the beat that came due is skipped, and recorded
+/// in [`LiquidationState::skipped_beats`](crate::risk::liquidation::LiquidationState).
+fn begin_beat() -> Option<OperationGuard> {
+    let Ok(running) = OperationGuard::acquire(OperationKey::Heartbeat) else {
+        RISK_STATE.with(|state| {
+            let mut state = state.borrow_mut();
+            let liquidation = state.liquidation_mut();
+            liquidation.skipped_beats = liquidation.skipped_beats.saturating_add(1);
+        });
+        return None;
+    };
+    Some(running)
+}
+
 /// One beat: re-margin a batch, then, when an account is in liquidation, ask the Exchange Rate
 /// Canister for every index once more and run the liquidation steps on the marks that gives.
+///
+/// Two beats never run at once: a beat holds [`OperationKey::Heartbeat`] across its await, and
+/// one that comes due while it is held is skipped and recorded ([`begin_beat`]). The key is
+/// released when the beat ends, also when it traps after the await.
 async fn beat() {
+    let Some(_running) = begin_beat() else {
+        return;
+    };
     let time_ns = now_ns();
     let remargined = remargin_batch(time_ns);
     let mut instructions = instructions_used();
@@ -850,13 +916,36 @@ async fn beat() {
 }
 
 /// Schedules the next beat after the current interval. Called from `init` and `post_upgrade`,
-/// since timers do not survive an upgrade, and by every beat for the next one.
+/// since timers do not survive an upgrade, and by every beat for the next one. The next beat is
+/// armed before the current one runs, so a beat that traps does not stop the heartbeat.
 pub(crate) fn start_heartbeat() {
     let interval_ns = params().heartbeat_interval_ns;
-    set_timer(Duration::from_nanos(interval_ns), async {
+    let due_ns = now_ns().saturating_add(interval_ns);
+    let timer = set_timer(Duration::from_nanos(interval_ns), async {
         start_heartbeat();
         beat().await;
     });
+    HEARTBEAT_TIMER.with(|armed| *armed.borrow_mut() = Some((timer, due_ns)));
+}
+
+/// Follows a change of the heartbeat interval from `before_ns`: when the interval in force is
+/// shorter and the beat already armed would come later than one new interval from now, that
+/// beat is cancelled and the next one armed at the new interval, so a shorter heartbeat
+/// applies at once. A longer interval applies from the beat after the one already armed.
+pub(crate) fn follow_heartbeat_interval(before_ns: u64) {
+    let interval_ns = params().heartbeat_interval_ns;
+    if interval_ns >= before_ns {
+        return;
+    }
+    let sooner = now_ns().saturating_add(interval_ns);
+    let armed = HEARTBEAT_TIMER.with(|armed| *armed.borrow());
+    if let Some((timer, due_ns)) = armed {
+        if due_ns <= sooner {
+            return;
+        }
+        clear_timer(timer);
+    }
+    start_heartbeat();
 }
 
 /// The open interest cap (`docs/risk/margin-model.md`, section 10.5): refuses a trade that
@@ -864,10 +953,11 @@ pub(crate) fn start_heartbeat() {
 /// it, the default fund plus the protocol tranche.
 ///
 /// `parties` are the accounts of the trade with their position on the series before and after
-/// it. Only a party whose position grows is looked at, on a `Linear`, `Call` or `Put` series.
-/// Its uncovered stressed loss is computed with the position as it is and as the trade would
-/// leave it, against the equity it has now; when it rises, the requirement is recomputed from
-/// the largest uncovered losses of the last pass with the party's new figure. A party whose
+/// it, on a `Linear`, `Call` or `Put` series. For each party whose position changes, its
+/// uncovered stressed loss is computed with the position as it is and as the trade would leave
+/// it, against the equity it has now. When it rises for any of them, the requirement is
+/// recomputed from the largest uncovered losses of the last pass with the new figure of every
+/// party, so a party whose figure falls no longer counts with its old one. A party whose
 /// stressed loss has no answer is not shown to raise anything, and is left to the target,
 /// which then has no answer either.
 ///
@@ -886,9 +976,9 @@ pub(crate) fn check_open_interest_cap(
     if !capped {
         return Ok(());
     }
-    let raised: Vec<Uncovered> = parties
+    let changes: Vec<(Uncovered, bool)> = parties
         .iter()
-        .filter(|(_, before, after)| after.unsigned_abs() > before.unsigned_abs())
+        .filter(|(_, before, after)| after != before)
         .filter_map(|(user, _, after)| {
             let equity = account_margin(*user, domain).ok()?.equity_usd;
             with_stresser(now, |stresser, positions, all| {
@@ -898,16 +988,20 @@ pub(crate) fn check_open_interest_cap(
                 };
                 let before = uncovered(None)?;
                 let after = uncovered(Some((&series.series_id, *after)))?;
-                (after > before).then_some(Uncovered {
-                    account: *user,
-                    usd: after,
-                })
+                Some((
+                    Uncovered {
+                        account: *user,
+                        usd: after,
+                    },
+                    after > before,
+                ))
             })
         })
         .collect();
-    if raised.is_empty() {
+    if !changes.iter().any(|(_, rises)| *rises) {
         return Ok(());
     }
+    let changed: Vec<Uncovered> = changes.into_iter().map(|(change, _)| change).collect();
     let largest = RISK_STATE.with(|state| {
         state
             .borrow()
@@ -922,7 +1016,7 @@ pub(crate) fn check_open_interest_cap(
         resources_usd,
     };
     let requirement_usd =
-        requirement_after(&largest, &raised).map_err(|_| reached(u128::MAX, 0))?;
+        requirement_after(&largest, &changed).map_err(|_| reached(u128::MAX, 0))?;
     let resources_usd = fund_reading(domain)
         .and_then(|fund| add(fund.balance_usd, fund.tranche_usd))
         .map_err(|_| reached(requirement_usd, 0))?;
@@ -938,15 +1032,15 @@ mod tests {
     use shared::types::{BalanceDomain, PayoffType, Price, Series};
 
     use super::{
-        account_margin, check_open_interest_cap, ensure_not_in_liquidation, liquidation_step,
-        remargin_batch, run_liquidations, StepReport,
+        account_margin, begin_beat, check_open_interest_cap, ensure_not_in_liquidation,
+        liquidation_step, may_start_step, remargin_batch, run_liquidations, StepReport,
     };
     use crate::{
         api::trade::errors::TradeError,
         memory::{ACCOUNT_STATES, EVENTS, LIMIT_ORDERS, POSITIONS, RISK_STATE, SERIES},
         risk::{
             default_fund::WaterfallCause,
-            liquidation::REMARGIN_BATCH,
+            liquidation::{BEAT_INSTRUCTION_BUDGET, REMARGIN_BATCH},
             marks::tests::{admin, percent, series, state, NOW},
             stress::NewStressScenario,
             waterfall::{
@@ -968,6 +1062,8 @@ mod tests {
     /// What one contract reserves at 100,000 USD, for a long and, under a cap of 200,000, for
     /// a short.
     const PER_CONTRACT: i128 = 100_000 * USD;
+    /// An hour, in nanoseconds: four times what the fixture's index waits before it is stale.
+    const HOUR: u64 = 3_600 * 1_000_000_000;
 
     fn user(id: u8) -> User {
         User(Principal::from_slice(&[id]))
@@ -1273,6 +1369,116 @@ mod tests {
         assert_eq!(cash(alice), 7 * PER_CONTRACT);
     }
 
+    #[test]
+    fn a_resting_order_the_deleveraging_only_gate_refuses_is_passed_over() {
+        let (forward, alice, _) = scene();
+        // The forward now expires in two hours, and the step runs an hour from now: the index
+        // has not moved since, so the underlying is in deleveraging-only mode.
+        let later = NOW + HOUR;
+        SERIES.with(|all| {
+            all.borrow_mut().insert(
+                forward.series_id.clone(),
+                Series {
+                    expiry_ns: NOW + 2 * HOUR,
+                    ..forward.clone()
+                },
+            );
+        });
+        let carol = user(3);
+        set_account(carol, 10 * PER_CONTRACT, 0);
+        set_account(default_fund_account(), 2 * PER_CONTRACT, 0);
+        rest("near", carol, &forward, Side::Buy, 1, 99_500);
+        set_cash(alice, 7 * PER_CONTRACT);
+        remargin_batch(later);
+
+        let report = liquidation_step(alice, DOMAIN, later).unwrap();
+
+        // Carol's bid would grow her position on a stale underlying, as no fill of it may: it
+        // stays on the book, and the fund takes the whole step.
+        assert_eq!((report.book, report.fund), (0, 2));
+        assert_eq!(position(carol, &forward).0, 0);
+        let resting: Vec<i128> =
+            LIMIT_ORDERS.with(|orders| orders.borrow().values().map(|o| o.qty).collect());
+        assert_eq!(resting, [1]);
+    }
+
+    /// A forward capped at 110,000 USD, where a short reserves 10,000 USD a contract and the
+    /// scenario of 40% up loses 40,000. `dave` is long 10 contracts bought from `erin`, who holds
+    /// 70,000 USD against the 80,000 of her maintenance margin and is flagged. `carol`, with
+    /// 20,000 USD, offers 1 contract at 100,500, within 1% of the mark; the fund holds
+    /// `fund_usd`.
+    fn tight_scene(fund_usd: i128) -> (Series, User, User) {
+        scene();
+        let tight = Series {
+            settlement_cap: Some(Price::new(110_000, 0)),
+            ..series("tight", PayoffType::Linear, None, NOW + 1)
+        };
+        SERIES.with(|all| {
+            all.borrow_mut()
+                .insert(tight.series_id.clone(), tight.clone());
+        });
+        let (carol, dave, erin) = (user(3), user(5), user(6));
+        set_account(dave, 10 * PER_CONTRACT, 0);
+        set_account(erin, 100_000 * USD, 0);
+        // Trade ids are remembered across scenes, so each scene opens under its own.
+        trade(&tight, &format!("tight-{fund_usd}"), dave, erin, 10);
+        with_scenario();
+        set_cash(erin, 70_000 * USD);
+        remargin_batch(NOW);
+        assert!(flagged(erin));
+        set_account(carol, 20_000 * USD, 0);
+        rest("ask", carol, &tight, Side::Sell, 1, 100_500);
+        set_account(default_fund_account(), fund_usd, 0);
+        (tight, erin, carol)
+    }
+
+    #[test]
+    fn a_resting_order_the_open_interest_cap_refuses_is_passed_over() {
+        // The pass found erin 330,000 USD uncovered. Selling 1 contract leaves carol 20,000 USD
+        // uncovered, and erin 290,000 once she buys it back: 310,000 with nothing behind it.
+        let (tight, erin, carol) = tight_scene(0);
+
+        let report = liquidation_step(erin, DOMAIN, NOW).unwrap();
+
+        // The ask stays on the book; the fund cannot carry a short, so the 2 contracts of the
+        // step are closed against dave.
+        assert_eq!((report.book, report.fund, report.deleveraged), (0, 0, 2));
+        assert_eq!(position(carol, &tight).0, 0);
+        let resting: Vec<i128> =
+            LIMIT_ORDERS.with(|orders| orders.borrow().values().map(|o| o.qty).collect());
+        assert_eq!(resting, [1]);
+
+        // With the fund standing behind the 310,000 USD, the same ask takes its contract.
+        let (tight, erin, carol) = tight_scene(310_000 * USD);
+        let report = liquidation_step(erin, DOMAIN, NOW).unwrap();
+        assert_eq!((report.book, report.fund), (1, 1));
+        assert_eq!(position(carol, &tight).0, -1);
+    }
+
+    #[test]
+    fn a_beat_that_comes_due_while_one_runs_is_skipped_and_recorded() {
+        reset();
+        let skipped = || RISK_STATE.with(|s| s.borrow().liquidation().skipped_beats);
+        let running = begin_beat().expect("no beat is running");
+
+        assert!(begin_beat().is_none());
+        assert!(begin_beat().is_none());
+        assert_eq!(skipped(), 2);
+
+        // Once the beat ends, the next one runs.
+        drop(running);
+        assert!(begin_beat().is_some());
+        assert_eq!(skipped(), 2);
+    }
+
+    #[test]
+    fn no_step_starts_at_the_instruction_budget() {
+        assert!(may_start_step(0));
+        assert!(may_start_step(BEAT_INSTRUCTION_BUDGET - 1));
+        assert!(!may_start_step(BEAT_INSTRUCTION_BUDGET));
+        assert!(!may_start_step(BEAT_INSTRUCTION_BUDGET + 1));
+    }
+
     fn with_scenario() {
         RISK_STATE.with(|s| {
             s.borrow_mut()
@@ -1406,6 +1612,53 @@ mod tests {
         assert_eq!(
             check_open_interest_cap(&forward, &[(alice, 10, 20), (bob, -10, -20)], NOW),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn an_account_under_water_counts_its_debt_on_top_of_its_stressed_loss() {
+        let (forward, alice, bob) = scene();
+        with_scenario();
+        // Alice's 10 contracts could lose 400,000 USD and she already owes 100,000.
+        set_cash(alice, -100_000 * USD);
+
+        remargin_batch(NOW);
+
+        // Bob covers his own; alice leaves 500,000 USD uncovered, not 400,000.
+        assert_eq!(target(), Some((500_000 * USD).unsigned_abs()));
+        // The cap reads the same figure: one more contract leaves her 540,000 uncovered.
+        assert_eq!(
+            check_open_interest_cap(&forward, &[(alice, 10, 11), (bob, -10, -11)], NOW),
+            Err(OpenInterestCapReached {
+                requirement_usd: (540_000 * USD).unsigned_abs(),
+                resources_usd: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn the_cap_counts_a_party_whose_uncovered_loss_falls_at_its_new_figure() {
+        let (forward, alice, bob) = scene();
+        with_scenario();
+        // The pass finds alice 100,000 USD uncovered and bob 50,000: a requirement of 150,000.
+        set_cash(alice, 300_000 * USD);
+        set_cash(bob, 350_000 * USD);
+        remargin_batch(NOW);
+        assert_eq!(target(), Some((150_000 * USD).unsigned_abs()));
+        let dave = user(5);
+        set_account(dave, 150_000 * USD, 0);
+        // Alice sells 5 contracts to dave: her stressed loss of 200,000 is covered, and dave's
+        // leaves 50,000 uncovered. Bob and dave make 100,000, not alice's old 100,000 and 50,000.
+        let sells = [(dave, 0, 5), (alice, 10, 5)];
+        set_account(default_fund_account(), 100_000 * USD, 0);
+        assert_eq!(check_open_interest_cap(&forward, &sells, NOW), Ok(()));
+        set_account(default_fund_account(), 100_000 * USD - 1, 0);
+        assert_eq!(
+            check_open_interest_cap(&forward, &sells, NOW),
+            Err(OpenInterestCapReached {
+                requirement_usd: (100_000 * USD).unsigned_abs(),
+                resources_usd: (100_000 * USD - 1).unsigned_abs(),
+            })
         );
     }
 }

@@ -12,7 +12,7 @@ use clearing::{
         risk::{
             params::{
                 AddStressScenarioParams, BalanceDomainParams, ContributeToDefaultFundParams,
-                MoneyMarketRate, SignedDecimalValue,
+                MoneyMarketRate, SetLiquidationParamsParams, SignedDecimalValue,
             },
             results::{
                 AccountMarginResult, AccountMarginView, ContributeToDefaultFundResult,
@@ -253,6 +253,34 @@ impl<'a> Scene<'a> {
         );
     }
 
+    /// Sets the heartbeat interval to `seconds`, the other parameters as they are: a shorter
+    /// interval applies at once.
+    fn set_heartbeat(&self, seconds: u64) {
+        let params = self.status().params;
+        let set: RiskChangeResult = self.prices.risk.update(
+            self.prices.admin,
+            "set_liquidation_params",
+            SetLiquidationParamsParams {
+                mm_ratio: params.mm_ratio,
+                heartbeat_interval_ns: seconds * 1_000_000_000,
+                liquidation_fee: params.liquidation_fee,
+                liquidation_slippage: params.liquidation_slippage,
+                liquidation_discount: params.liquidation_discount,
+                liquidation_step: params.liquidation_step,
+                adl_price_adjustment: params.adl_price_adjustment,
+            },
+        );
+        assert!(
+            matches!(set, RiskChangeResult::Ok(RiskChangeView::Applied)),
+            "{set:?}"
+        );
+    }
+
+    /// When the last beat ran, in nanoseconds.
+    fn last_beat_ns(&self) -> u64 {
+        self.status().last_beat.expect("a beat ran").time_ns
+    }
+
     /// The quantities of the `Liquidated` events `user` reads in its own history.
     fn liquidated(&self, user: Principal) -> Vec<i128> {
         let events: Vec<Event> = self
@@ -409,6 +437,54 @@ fn the_open_interest_cap_refuses_a_trade_the_fund_cannot_stand_behind() {
     assert_eq!(scene.status().domains[1].requirement_usd, 2_530_000);
 }
 
+#[test]
+fn a_resting_order_the_open_interest_cap_refuses_takes_no_part_in_a_liquidation() {
+    let env = TestSetup::with_icp();
+    let scene = Scene::new(&env);
+    // A forward capped at 11 USD: a short reserves 1 USD a contract, and the scenario of 40%
+    // up loses 4 USD a contract.
+    let tight = env.add_linear_series("BTC", 11_000_000, DOMAIN);
+    let (grace, erin, frank) = (test_user(56), test_user(57), test_user(58));
+    env.deposit_collateral(erin, "ICP", Nat::from(8 * ONE_ICP), Some(DOMAIN));
+    env.deposit_collateral(frank, "ICP", Nat::from(200 * ONE_ICP), Some(DOMAIN));
+    env.deposit_collateral(grace, "ICP", Nat::from(7 * ONE_ICP / 10), Some(DOMAIN));
+    // Erin's 8 ICP count for 117.60 USD: 282.40 short of the 400 USD her short could lose,
+    // which the 300 USD of the fund stand behind.
+    scene.contribute(scene.bob, 300);
+    assert!(accepted(&scene.trade("short", &tight, frank, erin)));
+    // Grace offers 2 contracts at 10.05, within 1% of the mark.
+    let ask = env.submit_limit_order(grace, "ask", tight.clone(), Side::Sell, 2, 10_050_000);
+    assert!(accepted(&ask));
+
+    // ICP falls to 10 USD: erin's equity is 78.40 USD, below the 80 USD of her maintenance;
+    // grace holds 6.86 USD.
+    scene.price_icp(1_000);
+    scene.beat();
+
+    // The step buys back the 2 contracts that restore erin's maintenance. Selling them would
+    // leave grace 1.14 USD uncovered, and erin 313.60 on 98 contracts: 314.74 USD, more than the
+    // 300 of the fund. The ask stays on the book, still reserving 1.90 USD, and the fund takes
+    // the step over.
+    let position = |user: Principal| -> i128 {
+        let held: Option<Position> = env
+            .clearing
+            .query(
+                user,
+                "get_position",
+                (GetPositionParams {
+                    series_id: tight.clone(),
+                    outcome_id: None,
+                },),
+            )
+            .unwrap();
+        held.map_or(0, |held| held.net_qty)
+    };
+    assert_eq!(position(erin), -98);
+    assert_eq!(position(grace), 0);
+    assert_eq!(position(env.clearing.canister_id()), -2);
+    assert_eq!(scene.margin(grace).initial_margin_usd, 19_000);
+}
+
 /// One beat at the decided limits: a batch of 200 accounts re-margined, each with a position
 /// to stress, and 20 liquidation steps, each taken over by the fund. The state is written where
 /// an upgrade reads it, since 200 deposits would say nothing more.
@@ -465,4 +541,24 @@ fn a_beat_at_its_limits_stays_within_its_instruction_budget() {
         "{} instructions",
         beat.instructions
     );
+}
+
+#[test]
+fn a_shorter_heartbeat_applies_at_once() {
+    let env = TestSetup::with_icp();
+    let scene = Scene::new(&env);
+    scene.beat();
+    let first = scene.last_beat_ns();
+
+    // The next beat was armed a minute after the first; at 10 seconds it comes 10 seconds
+    // after the change instead.
+    scene.set_heartbeat(10);
+    env.pic.advance_time(Duration::from_secs(11));
+    for _ in 0..5 {
+        env.pic.tick();
+    }
+
+    let second = scene.last_beat_ns();
+    assert!(second > first, "no beat since {first}");
+    assert!(second - first < 30_000_000_000, "{first} then {second}");
 }

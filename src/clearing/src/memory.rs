@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use candid::Principal;
 use ic_cdk::{storage, trap};
+use ic_cdk_timers::TimerId;
 use shared::types::{
     Asset, AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig, DomainPolicy, Series,
     SeriesId,
@@ -126,6 +127,10 @@ thread_local! {
     /// of a call still in flight. **Not** persisted: an upgrade discards every
     /// suspended call, and the guards they held with them.
     pub(crate) static IN_FLIGHT_OPERATIONS: RefCell<BTreeSet<OperationKey>> = const { RefCell::new(BTreeSet::new()) };
+    /// The heartbeat timer armed for the next beat of the risk engine, with the time it is due
+    /// (`crate::risk::heartbeat`), so a shorter interval can re-arm it at once. **Not**
+    /// persisted: timers do not survive an upgrade, and `post_upgrade` arms a new one.
+    pub(crate) static HEARTBEAT_TIMER: RefCell<Option<(TimerId, u64)>> = const { RefCell::new(None) };
     /// Principals allowed to read other principals' equity through
     /// [`aggregate_total_equity`](crate::api::account::aggregate_total_equity),
     /// set by a controller. Persisted with the rest of the state.

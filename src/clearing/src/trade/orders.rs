@@ -3,9 +3,10 @@ use shared::types::Series;
 use crate::{
     memory::{ACCOUNT_STATES, LIMIT_ORDERS},
     payoffs::{get_order_reserve, PayoffError},
+    trade::rules::check_trading_rules,
     types::{
         errors::CommonError,
-        trade::{LimitOrder, Side},
+        trade::{LimitOrder, Side, TradingRuleViolation},
     },
     utils::amounts::sub_signed,
 };
@@ -55,6 +56,31 @@ pub(crate) fn cancel_resting_orders(selects: impl Fn(&LimitOrder) -> bool) -> Ve
     });
 
     cancelled
+}
+
+/// Checks a fill of `fill_qty` contracts of `order` against the series' trading rules for its
+/// maker. An order admitted without the rules (it only reduced the maker's position then) may
+/// open exposure now that the position has moved, so its fill is checked against the maker's
+/// current position; an order that passed them when it was placed is not checked again.
+///
+/// # Errors
+/// The [`TradingRuleViolation`] the fill commits; the order stays as it is.
+pub(crate) fn check_maker_rules(
+    series: &Series,
+    order: &LimitOrder,
+    fill_qty: i128,
+) -> Result<(), TradingRuleViolation> {
+    if order.vetted_by_rules != Some(true) {
+        check_trading_rules(
+            series,
+            order.creator,
+            order.outcome_id.as_ref(),
+            order.side,
+            fill_qty,
+            &order.price,
+        )?;
+    }
+    Ok(())
 }
 
 /// What a fill of `qty` contracts leaves of a resting order: computed by [`OrderFill::plan`]

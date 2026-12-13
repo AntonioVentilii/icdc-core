@@ -18,7 +18,7 @@ use crate::{
     memory::RISK_STATE,
     risk::{
         default_fund::FUNDED_DOMAINS,
-        heartbeat::account_margin,
+        heartbeat::{account_margin, follow_heartbeat_interval},
         liquidation::{requirement, LiquidationParams},
         state::RiskState,
     },
@@ -41,8 +41,8 @@ pub(super) fn liquidation_params_view(
 }
 
 /// Sets the parameters of re-margining and liquidation. A higher maintenance margin or a
-/// shorter heartbeat, with nothing else changed, applies at once; any other change waits behind
-/// the timelock.
+/// shorter heartbeat, with nothing else changed, applies at once, and a shorter heartbeat
+/// re-arms the beat already waiting; any other change waits behind the timelock.
 #[update(guard = "caller_is_risk_admin")]
 #[must_use]
 pub fn set_liquidation_params(params: SetLiquidationParamsParams) -> RiskChangeResult {
@@ -66,15 +66,16 @@ pub fn set_liquidation_params(params: SetLiquidationParamsParams) -> RiskChangeR
             adl_price_adjustment: fixed("adl_price_adjustment", &adl_price_adjustment)?,
         })
     };
-    parsed()
-        .and_then(|params| {
-            RISK_STATE.with(|s| {
-                s.borrow_mut()
-                    .set_liquidation_params(params, msg_caller(), now_ns())
-            })
+    let interval_before_ns =
+        RISK_STATE.with(|s| s.borrow().liquidation_params().heartbeat_interval_ns);
+    let outcome = parsed().and_then(|params| {
+        RISK_STATE.with(|s| {
+            s.borrow_mut()
+                .set_liquidation_params(params, msg_caller(), now_ns())
         })
-        .map(change_view)
-        .into()
+    });
+    follow_heartbeat_interval(interval_before_ns);
+    outcome.map(change_view).into()
 }
 
 fn status_view(state: &RiskState) -> Result<LiquidationStatusView, RiskError> {
@@ -104,6 +105,7 @@ fn status_view(state: &RiskState) -> Result<LiquidationStatusView, RiskError> {
     Ok(LiquidationStatusView {
         params: liquidation_params_view(&state.liquidation_params())?,
         last_beat: liquidation.last_beat,
+        skipped_beats: liquidation.skipped_beats,
         pass_in_progress: liquidation.sweep.cursor.is_some(),
         domains,
     })

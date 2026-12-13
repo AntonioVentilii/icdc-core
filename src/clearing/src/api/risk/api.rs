@@ -47,6 +47,7 @@ use crate::{
     memory::{LIMIT_ORDERS, POSITIONS, RISK_STATE, SERIES},
     risk::{
         fixed::{Fixed, DECIMALS},
+        heartbeat::follow_heartbeat_interval,
         history::{PricePoint, UploadStatus},
         index::{IndexParams, IndexStatus, IndexValue, UnderlyingIndex},
         marks::{Mark, MarkDetail, MarkParams, MarkSource, Marker},
@@ -429,12 +430,15 @@ pub fn cancel_pending_action(params: PendingActionParams) -> RiskUnitResult {
 #[must_use]
 pub fn execute_pending_action(params: PendingActionParams) -> RiskUnitResult {
     let PendingActionParams { action_id } = params;
-    RISK_STATE
-        .with(|s| {
-            s.borrow_mut()
-                .execute_action(action_id, &is_controller, msg_caller(), now_ns())
-        })
-        .into()
+    let interval_before_ns =
+        RISK_STATE.with(|s| s.borrow().liquidation_params().heartbeat_interval_ns);
+    let executed = RISK_STATE.with(|s| {
+        s.borrow_mut()
+            .execute_action(action_id, &is_controller, msg_caller(), now_ns())
+    });
+    // A change of the liquidation parameters can shorten the heartbeat.
+    follow_heartbeat_interval(interval_before_ns);
+    executed.into()
 }
 
 // ----- Queries -----

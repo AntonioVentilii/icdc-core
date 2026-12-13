@@ -29,6 +29,9 @@ pub enum OperationKey {
         /// The id of the transfer.
         transfer_id: TransferId,
     },
+    /// The beat of the risk engine (`crate::risk::heartbeat`): a beat awaits the Exchange Rate
+    /// Canister between its two messages, and the next one never starts while it does.
+    Heartbeat,
 }
 
 /// Another call holding the same [`OperationKey`] is still in flight.

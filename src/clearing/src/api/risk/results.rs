@@ -584,6 +584,8 @@ pub struct LiquidationStatusView {
     pub params: LiquidationParamsView,
     /// What the last beat did; `None` before the first one.
     pub last_beat: Option<BeatReport>,
+    /// Beats that came due while the one before was still running, and were skipped.
+    pub skipped_beats: u64,
     /// Whether a pass over the accounts is under way.
     pub pass_in_progress: bool,
     pub domains: Vec<DomainRequirementView>,

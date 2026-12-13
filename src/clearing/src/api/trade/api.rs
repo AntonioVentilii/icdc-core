@@ -35,7 +35,7 @@ use crate::{
     risk::{heartbeat::ensure_not_in_liquidation, margin_engine_active},
     trade::{
         novation::ensure_position_free,
-        orders::{cancel_resting_orders, OrderFill},
+        orders::{cancel_resting_orders, check_maker_rules, OrderFill},
         rules::{check_deleveraging_only, check_quantity, check_short_option, check_trading_rules},
         service::{check_payoff_bound, execute_trade_impl, internal_execute_trade},
         types::ExecuteTradeParams,
@@ -287,20 +287,7 @@ pub(crate) fn submit_market_order_impl(
         fill_qty,
         &order.price,
     )?;
-    // An order admitted without the rules (it only reduced the maker's position
-    // then) may open exposure now that the position has moved: check this fill
-    // against the maker's current position, leaving the order as it is if it
-    // breaks them.
-    if order.vetted_by_rules != Some(true) {
-        check_trading_rules(
-            series,
-            order.creator,
-            order.outcome_id.as_ref(),
-            order.side,
-            fill_qty,
-            &order.price,
-        )?;
-    }
+    check_maker_rules(series, &order, fill_qty)?;
 
     let fill = OrderFill::plan(&order, series, fill_qty).map_err(TradeError::Common)?;
     let unblock_amount = fill.unblock_usd;

@@ -158,6 +158,8 @@ pub struct LiquidationState {
     /// target was computed from.
     pub largest_uncovered: BTreeMap<BalanceDomain, Vec<Uncovered>>,
     pub last_beat: Option<BeatReport>,
+    /// Beats that came due while the one before was still running, and were skipped.
+    pub skipped_beats: u64,
 }
 
 /// `mm_ratio x initial margin`, rounded down.

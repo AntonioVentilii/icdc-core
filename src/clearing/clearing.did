@@ -894,6 +894,8 @@ type LiquidationStatusResult = variant {
 type LiquidationStatusView = record {
 	// Whether a pass over the accounts is under way.
 	pass_in_progress : bool;
+	// Beats that came due while the one before was still running, and were skipped.
+	skipped_beats : nat64;
 	domains : vec DomainRequirementView;
 	// What the last beat did; `None` before the first one.
 	last_beat : opt BeatReport;
@@ -3308,8 +3310,8 @@ service : (Config) -> {
 	// symbol, waits behind the timelock.
 	set_index_params : (SetIndexParamsParams) -> (RiskChangeResult);
 	// Sets the parameters of re-margining and liquidation. A higher maintenance margin or a
-	// shorter heartbeat, with nothing else changed, applies at once; any other change waits behind
-	// the timelock.
+	// shorter heartbeat, with nothing else changed, applies at once, and a shorter heartbeat
+	// re-arms the beat already waiting; any other change waits behind the timelock.
 	set_liquidation_params : (LiquidationParamsView) -> (RiskChangeResult);
 	// Sets how the book of an underlying's series may move their marks. A change that only tightens
 	// the parameters in force applies at once; any loosening waits behind the timelock.

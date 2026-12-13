@@ -61,50 +61,83 @@ pub(crate) async fn internal_execute_trade(params: ExecuteTradeParams) -> Result
     execute_trade_impl(&series, params)
 }
 
-/// Executes a trade: [`apply_trade`], behind the gate on short options
-/// ([`check_short_option`]) and the deleveraging-only gate
-/// (`docs/risk/margin-model.md`, section 5.4), and refused while a position
-/// transfer holds either side's position ([`ensure_position_free`]) or when a
-/// party is the default fund's account, which only the clearing itself moves. The gates
-/// run after the checks that answer a replayed trade and refuse a self-trade,
-/// so both keep their answer.
+/// Executes a trade: [`apply_trade`], behind the gates of [`check_trade_gates`] for both
+/// parties. The gates run after the checks that answer a replayed trade and refuse a
+/// self-trade, so both keep their answer.
 pub(crate) fn execute_trade_impl(
     series: &Series,
     params: ExecuteTradeParams,
 ) -> Result<bool, TradeError> {
     let replay = EXECUTED_TRADES.with(|m| m.borrow().contains_key(&params.trade_id));
     if !replay && params.buyer != params.seller {
-        for user in [params.buyer, params.seller] {
-            if is_default_fund_account(user) {
-                return Err(TradeError::DefaultFundAccount);
-            }
-            ensure_position_free(user, &params.series_id, params.outcome_id.as_ref())?;
-        }
-        let (buyer_before, seller_before) = POSITIONS.with(|positions| {
-            let positions = positions.borrow();
-            let net_qty = |user| {
-                positions
-                    .get(&(user, params.series_id.clone(), params.outcome_id.clone()))
-                    .map_or(0, |p| p.net_qty)
-            };
-            (net_qty(params.buyer), net_qty(params.seller))
-        });
-        let changes = [
-            (buyer_before, add_signed(buyer_before, params.qty)?),
-            (seller_before, sub_signed(seller_before, params.qty)?),
+        let outcome_id = params.outcome_id.as_ref();
+        let parties = [
+            position_change(series, outcome_id, params.buyer, params.qty)?,
+            position_change(
+                series,
+                outcome_id,
+                params.seller,
+                sub_signed(0, params.qty)?,
+            )?,
         ];
-        check_short_option(series, &changes, margin_engine_active())?;
-        check_deleveraging_only(series, &changes, now_ns())?;
-        check_open_interest_cap(
-            series,
-            &[
-                (params.buyer, changes[0].0, changes[0].1),
-                (params.seller, changes[1].0, changes[1].1),
-            ],
-            now_ns(),
-        )?;
+        check_trade_gates(series, outcome_id, &parties, now_ns())?;
     }
     apply_trade(series, params)
+}
+
+/// `user`'s position on the series before a trade that adds `delta` to it, and after:
+/// `(user, before, after)`, as [`check_trade_gates`] reads a party.
+///
+/// # Errors
+/// [`CommonError::MathOverflow`] when the position after the trade does not fit.
+pub(crate) fn position_change(
+    series: &Series,
+    outcome_id: Option<&OutcomeId>,
+    user: User,
+    delta: i128,
+) -> Result<(User, i128, i128), TradeError> {
+    let before = POSITIONS.with(|positions| {
+        positions
+            .borrow()
+            .get(&(user, series.series_id.clone(), outcome_id.cloned()))
+            .map_or(0, |p| p.net_qty)
+    });
+    Ok((user, before, add_signed(before, delta)?))
+}
+
+/// The gates a trade passes for `parties`, each with its position on the series before and
+/// after the trade ([`position_change`]): no party is the default fund's account, which only
+/// the clearing itself moves, nor has its position held by a position transfer
+/// ([`ensure_position_free`]); then the gate on short options ([`check_short_option`]), the
+/// deleveraging-only gate (`docs/risk/margin-model.md`, section 5.4) and the open interest cap
+/// ([`check_open_interest_cap`]).
+///
+/// Every trade a party asks for passes them for both sides ([`execute_trade_impl`]). A
+/// liquidation step passes them for the resting order it fills
+/// (`crate::risk::heartbeat`), so a maker is held to what any fill of its order holds it to.
+///
+/// # Errors
+/// The [`TradeError`] of the first gate that refuses.
+pub(crate) fn check_trade_gates(
+    series: &Series,
+    outcome_id: Option<&OutcomeId>,
+    parties: &[(User, i128, i128)],
+    now: u64,
+) -> Result<(), TradeError> {
+    for (user, _, _) in parties {
+        if is_default_fund_account(*user) {
+            return Err(TradeError::DefaultFundAccount);
+        }
+        ensure_position_free(*user, &series.series_id, outcome_id)?;
+    }
+    let changes: Vec<(i128, i128)> = parties
+        .iter()
+        .map(|(_, before, after)| (*before, *after))
+        .collect();
+    check_short_option(series, &changes, margin_engine_active())?;
+    check_deleveraging_only(series, &changes, now)?;
+    check_open_interest_cap(series, parties, now)?;
+    Ok(())
 }
 
 /// Checks that an account can carry the reserved margin a trade leaves it with.
