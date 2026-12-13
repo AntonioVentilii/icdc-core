@@ -222,10 +222,14 @@ toolchain. Touch [`dev-tools.json`](../../dev-tools.json) when you need
 to add or upgrade one of these.
 
 Cargo caches (`~/.cargo/registry`, `~/.cargo/git`, `target`) are keyed
-on their inputs only (`Cargo.lock`, `rust-toolchain.toml`, plus the
-build/download scripts for integration), never on `github.sha`, and
+on their inputs only (`Cargo.lock`, every `Cargo.toml`,
+`rust-toolchain.toml`, plus the build/download scripts for
+integration), never on `github.sha`, and
 are saved from `main` only. Branches restore `main`'s entry; saving
 per commit or per branch fills the 10 GB repo quota and evicts it.
+The manifests are in the key because a change there (a feature, a
+profile) changes what gets built while `Cargo.lock` can stay the same,
+and a restored exact hit is never saved again.
 
 The `tests.yml` jobs cancel a run on any branch but `main` when a newer
 push to the same branch starts, so only the latest commit spends a

@@ -38,8 +38,8 @@ jobs:
           lint-tools: 'false'
 
       # Unit tests don't depend on built wasms or downloaded canister
-      # binaries. The key is derived from the lockfile and toolchain only,
-      # and the cache is saved from `main` only: branches can read `main`'s
+      # binaries. The key is derived from the lockfile, the manifests and the
+      # toolchain only, and the cache is saved from `main` only: branches can read `main`'s
       # caches but not each other's, so saving per commit or per branch just
       # evicts the useful entries from the 10 GB repo quota.
       - name: Restore cargo cache
@@ -51,7 +51,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-test-unit-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-cargo-test-unit-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-test-unit-
 
@@ -116,7 +116,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-test-integration-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'scripts/build.sh', 'scripts/download.ledger.sh', 'scripts/download.icp.sh', 'scripts/download.xrc_mock.sh', 'scripts/download-immutable.sh') }}
+          key: ${{ runner.os }}-cargo-test-integration-${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', 'scripts/build.sh', 'scripts/download.ledger.sh', 'scripts/download.icp.sh', 'scripts/download.xrc_mock.sh', 'scripts/download-immutable.sh') }}
           restore-keys: |
             ${{ runner.os }}-cargo-test-integration-
 
