@@ -1,6 +1,6 @@
 # Testing
 
-Where tests live in `icdc-core`, how they are written and how to run them. Every new feature and every bug fix comes with tests, and existing tests pass before and after the change. The invariants they protect are in [`domain.md`](domain.md#6-invariants).   
+Where tests live in `icdc-core`, how they are written and how to run them. Every new feature and every bug fix comes with tests, and existing tests pass before and after the change. The invariants they protect are in [`domain.md`](domain.md#6-invariants).
 
 ## Two layers
 
