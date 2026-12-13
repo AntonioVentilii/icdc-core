@@ -65,7 +65,9 @@ jobs:
       group: checks-format-${{ github.ref }}
       cancel-in-progress: false
     permissions:
-      contents: write # Required to push formatting/lint fixes back to the repo (add-and-commit).
+      # Read is enough: the formatting commit is pushed with the av-automation
+      # app token (checkout and add-and-commit both get it), never with this job's token.
+      contents: read
 
     steps:
       - name: Create GitHub App Token
