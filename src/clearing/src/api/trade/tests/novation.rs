@@ -742,7 +742,9 @@ fn the_held_positions_are_rebuilt_from_the_transfers_still_prepared() {
 /// what it took in, and every account ends with what it would have had if nothing had moved.
 #[test]
 fn both_books_settle_to_zero_at_any_valuation_price() {
-    let users: Vec<User> = (1..=4).map(create_test_user).collect();
+    // Not user 4: its principal is the anonymous one, which off-chain stands for the clearing
+    // canister and so for the default fund's account.
+    let users: Vec<User> = [1, 2, 3, 5].map(create_test_user).to_vec();
     let [a, b, c, d] = [users[0], users[1], users[2], users[3]];
     let series = series(PayoffType::Binary);
     let initial = 4 * FUNDS.cast_signed();

@@ -285,6 +285,7 @@ type BalanceDomain = variant {
 	// Real collateralized trading (e.g., using ckUSDC, ICP).
 	Settlement
 };
+type BalanceDomainParams = record { domain : BalanceDomain };
 type BeginHistoryUploadParams = record {
 	// Where the data comes from, for example `FRED` or `Coinbase`.
 	source : text;
@@ -379,6 +380,25 @@ type Config = record {
 	// The global protocol fee ratio (Treasury) in basis points.
 	protocol_fee_ratio : nat16
 };
+type ContributeToDefaultFundParams = record {
+	// The balance domain whose fund receives the contribution, and whose cash pays it.
+	domain : BalanceDomain;
+	// The contribution, in USD base units.
+	amount_usd : nat
+};
+// Outcome of a contribution to the default fund.
+type ContributeToDefaultFundResult = variant { Ok; Err : ContributionError };
+// Why a contribution to the default fund was refused.
+type ContributionError = variant {
+	// The contributor's equity after the contribution would not cover its reserved margin.
+	InsufficientExcessMargin : record { requested : nat; available : nat };
+	// The amount is zero.
+	ZeroAmount;
+	// The balance domain moves no cash, so it has no default fund.
+	DomainWithoutFund : BalanceDomain;
+	// A balance with the contribution does not fit.
+	MathOverflow
+};
 // A generic representation of a decimal value with fixed precision.
 // This decouples numeric logic from domain-specific types like Price or Quantity.
 type DecimalValue = record {
@@ -386,6 +406,32 @@ type DecimalValue = record {
 	decimals : nat8;
 	// The numeric value (mantissa).
 	value : nat
+};
+// The parameters of the default fund, as fractions.
+type DefaultFundParamsView = record {
+	// Share while it is below its target, or while the target has no answer.
+	fee_share_below_target : DecimalValue;
+	// Size of the protocol tranche, as a fraction of the target.
+	protocol_tranche_ratio : DecimalValue;
+	// Share of every fee paid to the fund while it is at or above its target.
+	fee_share : DecimalValue
+};
+type DefaultFundResult = variant { Ok : DefaultFundView; Err : RiskError };
+// The default fund of one balance domain, in USD base units.
+type DefaultFundView = record {
+	// The protocol tranche, consumed before the fund.
+	protocol_tranche_usd : nat;
+	domain : BalanceDomain;
+	// The account that holds the fund: the clearing canister itself.
+	account : principal;
+	// The Cover 2 target of the fund plus the tranche. `None` while it has no answer: the fund
+	// then counts as below target.
+	target_usd : opt nat;
+	// What the fund can pay: the equity of its account above what its positions reserve.
+	balance_usd : nat;
+	// What the fund carries of losses nobody else could pay; fee income repays it first.
+	deficit_usd : nat;
+	params : DefaultFundParamsView
 };
 // Errors occurring during collateral deposit.
 type DepositCollateralError = variant {
@@ -498,8 +544,14 @@ type EventType = variant {
 	// before settlement. Like a `Settled` event, its `qty` is the signed cash
 	// the redemption realised.
 	Redeemed;
+	// The account shared a loss in the last step of the default waterfall, as one of the
+	// accounts profitable on the day: `qty` is the signed cash it paid, negative.
+	LossShared;
 	// A new order was recorded.
 	OrderPlaced;
+	// The account went through the default waterfall: `qty` is what the waterfall paid to
+	// bring its equity back to zero, once its collateral was counted.
+	DefaultCovered;
 	// A trade was matched and executed.
 	Executed;
 	// A position was liquidated due to insufficient margin.
@@ -512,7 +564,12 @@ type EventType = variant {
 };
 type FiatUnit = variant { Chf; Eur; Gbp; Usd };
 // The fund an administrative withdrawal draws on.
-type FundType = variant { Insurance; Treasury };
+type FundType = variant {
+	// The fund the default fund took the place of. It is never withdrawn; the variant stays
+	// for the plans a saved state may hold.
+	Insurance;
+	Treasury
+};
 // A plan for processing an admin fund withdrawal in the background.
 type FundWithdrawalPlan = record {
 	to : principal;
@@ -553,10 +610,7 @@ type GetAccountStateResult = variant {
 	// Failed to retrieve the account state.
 	Err : AccountStateError
 };
-type GetFundsResult = record {
-	insurance_fund : vec record { text; nat };
-	treasury : vec record { text; nat }
-};
+type GetFundsResult = record { treasury : vec record { text; nat } };
 type GetHistoryUploadPointsParams = record {
 	// First date to return (inclusive). Defaults to the start of the upload.
 	from_date : opt nat32;
@@ -604,10 +658,6 @@ type GetSeriesPriceHistoryParams = record {
 	// Inclusive lower bound on a trade's timestamp (ns). `None` starts from the
 	// series' earliest trade.
 	start_time : opt nat64
-};
-type GetStressLossesParams = record {
-	// The balance domain whose positions are stressed.
-	domain : BalanceDomain
 };
 // Identifies one history upload.
 type HistoryUploadParams = record { upload_id : nat64 };
@@ -890,6 +940,15 @@ type ListSettledSeriesParams = record {
 	// response to the relevant subset.
 	balance_domain : opt BalanceDomain
 };
+type ListWaterfallRecordsParams = record {
+	// Id of the first record to return (inclusive). Defaults to 0.
+	from_id : opt nat64;
+	// Maximum number of records. Defaults to 100, capped at 1,000.
+	limit : opt nat32
+};
+// What one account paid of a shared loss. The account is named only to itself and to a
+// controller.
+type LossShareView = record { usd : nat; account : opt principal };
 // What a mark carries beyond its price, by payoff.
 type MarkDetailView = variant {
 	Linear : record {
@@ -1141,6 +1200,10 @@ type PendingActionKindView = variant {
 		to_date : nat32;
 		underlying : text;
 		expected_sha256 : text
+	};
+	ChangeDefaultFundParams : record {
+		to : DefaultFundParamsView;
+		from : DefaultFundParamsView
 	}
 };
 // Identifies one pending action.
@@ -1340,6 +1403,9 @@ type ProposeHistoryRemovalParams = record {
 	underlying : text
 };
 type ReassignAccountError = variant {
+	// One of the two principals is the default fund's account, which belongs to the clearing
+	// canister and is never reassigned.
+	DefaultFundAccount;
 	// `old_owner` has no clearing account to reassign.
 	AccountNotFound;
 	// `new_owner` already has clearing state; this primitive reassigns, it never merges.
@@ -1800,19 +1866,20 @@ type SettlementError = variant {
 		requested : SettlementInput;
 		existing : SettlementInput
 	};
+	// A position of the series belongs to an account the clearing does not hold. Every
+	// position has an account, so nothing is settled until this is looked at: no plan is
+	// built, or the plan stops on that position.
+	PositionWithoutAccount : principal;
 	// Overflow during settlement calculation.
 	MathOverflow;
-	// Total net payoffs (post-fee) exceed global system equity (system insolvency).
-	SolvencyViolation : record {
-		total_net_payoff : nat;
-		total_collateral_usd : nat
-	};
 	// A position of the series is held by a position transfer to another clearing that waits
 	// for its answer. Settling now would settle a position that may already live on the other
 	// clearing; the series can settle as soon as the transfer commits or aborts.
 	PositionTransferPending : text;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
+	// Neither the clearing nor the registry knows the series.
+	SeriesNotFound : text;
 	// A common error occurred.
 	Common : CommonError
 };
@@ -1827,6 +1894,10 @@ type SettlementInput = variant {
 type SettlementPlan = record {
 	// Current execution status of the plan.
 	status : PlanStatus;
+	// `Some(true)` once the plan's fees are shared between the default fund, the protocol
+	// tranche and the Treasury. `None` before, and on plans saved before the field existed,
+	// whose fees were credited in the message that completed their accounting.
+	fees_credited : opt bool;
 	// Base idempotency key in nanoseconds.
 	idempotency_ns : PaymentIdempotency;
 	// The unique identifier of the derivative series.
@@ -1835,6 +1906,10 @@ type SettlementPlan = record {
 	fee_usd : nat;
 	// Tracks progress through accounting updates.
 	accounting_cursor : nat64;
+	// Tracks progress through the pass that takes the plan's accounts left with negative
+	// equity through the default waterfall, as an index into `positions`. `None` before the
+	// pass starts, and on plans saved before it existed.
+	defaults_cursor : opt nat64;
 	// The insurance fee (in USD units).
 	insurance_fee_usd : nat;
 	// Detailed position snapshots and accounting updates.
@@ -2051,6 +2126,9 @@ type TradeError = variant {
 		// The largest quantity accepted, in contracts.
 		max : int
 	};
+	// The trade names the default fund's account as a party. Only the clearing itself moves
+	// that account.
+	DefaultFundAccount;
 	// The specified order was not found.
 	OrderNotFound : text;
 	// The trade or order would open or grow a short `Call` or `Put` position. A seller of
@@ -2252,6 +2330,8 @@ type TransferRejection = variant {
 		// The account of that leg.
 		user : principal
 	};
+	// A leg names the default fund's account, which only the clearing itself moves.
+	DefaultFundAccount;
 	// The transfer names no leg.
 	NoLegs;
 	// A leg would open or grow a short `Call` or `Put` while the margin engine is not running
@@ -2457,6 +2537,33 @@ type VolatilityView = record {
 	k_effective : DecimalValue;
 	last_date : nat32;
 	returns : nat32
+};
+// Why an account went through the waterfall.
+type WaterfallCause = variant {
+	// The settlement of this series left the account with negative equity and no position.
+	Settlement : text
+};
+// One pass of an account through the default waterfall, in USD base units. The steps add up:
+// `shortfall_usd = tranche_usd + fund_usd + sum(shared) + deficit_usd`.
+type WaterfallRecordView = record {
+	id : nat64;
+	// Paid by the accounts that were profitable on the day.
+	shared : vec LossShareView;
+	domain : BalanceDomain;
+	cause : WaterfallCause;
+	// What was left to cover once the collateral was counted.
+	shortfall_usd : nat;
+	// The account's collateral, at its value after the haircut, taken by the fund's account.
+	collateral_usd : nat;
+	// Paid by the protocol tranche.
+	tranche_usd : nat;
+	// Paid by the default fund out of what it held.
+	fund_usd : nat;
+	// The account that was covered, named only to itself and to a controller.
+	account : opt principal;
+	// Carried by the default fund as a deficit.
+	deficit_usd : nat;
+	time_ns : nat64
 };
 // Errors occurring during collateral withdrawal.
 type WithdrawCollateralError = variant {
@@ -2778,6 +2885,11 @@ service : (Config) -> {
 	cancel_position_transfer : (text) -> (AcceptPositionTransferResult);
 	// Returns the current global configuration of the Clearing canister.
 	config : () -> (Config) query;
+	// Moves cash of the caller's account to the default fund of a balance domain, one way. Checked
+	// like a withdrawal: the equity left must cover the caller's reserved margin.
+	contribute_to_default_fund : (ContributeToDefaultFundParams) -> (
+		ContributeToDefaultFundResult
+	);
 	// Deposits collateral into the user's account state.
 	//
 	// This is a multi-phase operation:
@@ -2798,6 +2910,9 @@ service : (Config) -> {
 	//
 	// This does not refresh balances from external ledgers.
 	get_account_state_query : () -> (GetAccountStateResult) query;
+	// The default fund of a balance domain: what it can pay, the deficit it carries, the protocol
+	// tranche, the target and the parameters in force.
+	get_default_fund : (BalanceDomainParams) -> (DefaultFundResult) query;
 	// Returns the current domain policies for all configured domains.
 	//
 	// This method is gated to canister controllers.
@@ -2809,7 +2924,8 @@ service : (Config) -> {
 	//
 	// This method is gated to canister controllers.
 	get_equity_readers : () -> (vec principal) query;
-	// Returns the current balances of the Insurance Fund and Treasury.
+	// Returns the current balances of the Treasury. The default fund is read through
+	// `get_default_fund`.
 	//
 	// This method is gated to canister controllers.
 	get_funds : () -> (GetFundsResult) query;
@@ -2887,7 +3003,7 @@ service : (Config) -> {
 	// scenarios, revalued from their marks, and the loss of the worst case. An underlying with a
 	// position that cannot be revalued answers with the reason and the total is then absent.
 	// Published and not yet consumed: it changes no margin and no balance.
-	get_stress_losses : (GetStressLossesParams) -> (StressLossesResult) query;
+	get_stress_losses : (BalanceDomainParams) -> (StressLossesResult) query;
 	// Retrieves the trade history for the caller. Returns events that move the
 	// user's economic position: executed trades, settlements, liquidations and
 	// redemptions of complete sets.
@@ -3021,6 +3137,11 @@ service : (Config) -> {
 	list_stalled_withdrawals : () -> (StalledWithdrawals) query;
 	// Parameters of every configured underlying.
 	list_underlying_risk_params : () -> (UnderlyingRiskParamsResult) query;
+	// A page of the passes of accounts through the default waterfall, oldest first. The figures
+	// are public; an account is named only to itself and to a controller.
+	list_waterfall_records : (ListWaterfallRecordsParams) -> (
+		vec WaterfallRecordView
+	) query;
 	// Exports internal state as Prometheus metrics.
 	//
 	// This method is gated to canister controllers.
@@ -3085,6 +3206,9 @@ service : (Config) -> {
 	// Verifies the declared SHA-256 of an upload and proposes its activation through the timelock.
 	// Returns the pending action id.
 	seal_history_upload : (SealHistoryUploadParams) -> (RiskIdResult);
+	// Sets how fees are shared with the default fund and the size of the protocol tranche. A change
+	// that lowers none of the three applies at once; any other waits behind the timelock.
+	set_default_fund_params : (DefaultFundParamsView) -> (RiskChangeResult);
 	// Replaces the principals allowed to call `aggregate_total_equity`, which reads
 	// other principals' equity. An empty list leaves it to the controllers alone.
 	//
@@ -3236,9 +3360,9 @@ service : (Config) -> {
 	);
 	// Withdraws assets from the Treasury to an external wallet.
 	//
-	// The Insurance Fund backs the default waterfall and cannot be withdrawn:
-	// requests for it are rejected before any plan is created, and a plan left
-	// over from before this rule can only be cancelled (which refunds the fund).
+	// The default fund, which took the place of the Insurance Fund, backs the default waterfall
+	// and cannot be withdrawn: requests for it are rejected before any plan is created, and a plan
+	// left over from before this rule can only be cancelled (which credits the Treasury).
 	//
 	// This method is gated to canister controllers.
 	withdraw_fund : (WithdrawFundParams) -> (WithdrawFundResult)

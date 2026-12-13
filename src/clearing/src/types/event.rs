@@ -28,6 +28,12 @@ pub enum EventType {
     /// before settlement. Like a `Settled` event, its `qty` is the signed cash
     /// the redemption realised.
     Redeemed,
+    /// The account went through the default waterfall: `qty` is what the waterfall paid to
+    /// bring its equity back to zero, once its collateral was counted.
+    DefaultCovered,
+    /// The account shared a loss in the last step of the default waterfall, as one of the
+    /// accounts profitable on the day: `qty` is the signed cash it paid, negative.
+    LossShared,
 }
 
 impl EventType {
@@ -36,6 +42,32 @@ impl EventType {
     #[must_use]
     pub fn realises_cash(&self) -> bool {
         matches!(self, Self::Settled | Self::Redeemed)
+    }
+
+    /// Whether the event belongs in the history an account reads of itself
+    /// (`get_trade_history`): everything that changed its positions or its cash. A recorded
+    /// order did neither.
+    #[must_use]
+    pub fn shows_in_account_history(&self) -> bool {
+        match self {
+            Self::Executed
+            | Self::Settled
+            | Self::Liquidated
+            | Self::TransferredOut
+            | Self::TransferredIn
+            | Self::Redeemed
+            | Self::DefaultCovered
+            | Self::LossShared => true,
+            Self::OrderPlaced => false,
+        }
+    }
+
+    /// Whether the `qty` of the event is signed cash that entered or left the account's
+    /// balance: the kinds that realise cash, and a share of a loss. The profit of a day, which
+    /// the default waterfall reads, is the sum of these.
+    #[must_use]
+    pub fn carries_cash(&self) -> bool {
+        self.realises_cash() || matches!(self, Self::LossShared)
     }
 }
 
@@ -122,5 +154,36 @@ impl SeriesVolumeAggregate {
     pub fn record(&mut self, notional_usd: i128) {
         self.notional_usd = self.notional_usd.saturating_add(notional_usd);
         self.trade_count = self.trade_count.saturating_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::EventType;
+
+    #[test]
+    fn an_account_reads_everything_that_changed_its_positions_or_its_cash() {
+        for shown in [
+            EventType::Executed,
+            EventType::Settled,
+            EventType::Liquidated,
+            EventType::TransferredOut,
+            EventType::TransferredIn,
+            EventType::Redeemed,
+            EventType::DefaultCovered,
+            EventType::LossShared,
+        ] {
+            assert!(shown.shows_in_account_history(), "{shown:?}");
+        }
+        assert!(!EventType::OrderPlaced.shows_in_account_history());
+    }
+
+    #[test]
+    fn a_share_of_a_loss_carries_cash_and_realises_none() {
+        assert!(EventType::LossShared.carries_cash());
+        assert!(!EventType::LossShared.realises_cash());
+        assert!(EventType::Settled.carries_cash() && EventType::Redeemed.carries_cash());
+        assert!(!EventType::DefaultCovered.carries_cash());
+        assert!(!EventType::Executed.carries_cash());
     }
 }

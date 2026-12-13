@@ -152,7 +152,6 @@ fn get_funds_empty() {
         (),
     ));
 
-    assert!(funds.insurance_fund.is_empty());
     assert!(funds.treasury.is_empty());
 }
 

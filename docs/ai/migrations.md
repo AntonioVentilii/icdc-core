@@ -97,6 +97,22 @@ type keeping its shape. The pattern:
   changes nothing, a state with the marker left alone, and a blob without the
   field that decodes with `None`.
 
+## A value that moves to another place: the insurance fund
+
+When the default fund took the place of the insurance fund, what
+`StableState::insurance_fund` held had to move to the cash of the fund's account, by balance
+domain. No type changes shape, and no marker is needed: the step empties the field it reads.
+
+- `clearing::migrations::default_fund::move_insurance_fund_to_default_fund` runs on every
+  restore. It takes everything out of the field, credits the fund's account in the domain of
+  each settlement plan that paid in, and sends what no plan accounts for to the Treasury.
+  `save_state` writes the field empty, so a second run finds nothing to move.
+- It returns an error when a balance does not fit, and `restore_state` traps on it: the
+  upgrade rolls back with the amounts where they were, instead of saving a state without them.
+- Tests: the split by domain, the cap at what the fund held, a second run that changes
+  nothing, and the integration test that upgrades a canister whose saved state was edited to
+  hold an insurance fund.
+
 ## A field nothing reads any more
 
 Candid skips a field of a record that the type does not name, so a field can be

@@ -46,6 +46,7 @@ use crate::{
         LIMIT_ORDERS, MIGRATION_PLANS, POSITIONS, REASSIGNMENT_MARKS, REASSIGNMENT_PLANS,
         SETTLEMENT_PLANS, WITHDRAWAL_PLANS,
     },
+    risk::waterfall::is_default_fund_account,
     trade::novation::has_position_in_transfer,
     types::{
         account::AssetAccount,
@@ -192,6 +193,10 @@ fn validate_principals(old_owner: User, new_owner: User) -> Result<(), ReassignA
         || new_owner.principal() == Principal::anonymous()
     {
         return Err(ReassignAccountError::AnonymousOwner);
+    }
+
+    if is_default_fund_account(old_owner) || is_default_fund_account(new_owner) {
+        return Err(ReassignAccountError::DefaultFundAccount);
     }
 
     Ok(())
@@ -674,6 +679,8 @@ mod tests {
                     status,
                     idempotency_ns: PaymentIdempotency::IcrcCreatedAtTimeNs(0),
                     balance_domain: BalanceDomain::Settlement,
+                    defaults_cursor: None,
+                    fees_credited: None,
                 },
             );
         });

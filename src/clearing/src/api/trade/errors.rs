@@ -47,6 +47,9 @@ pub enum TradeError {
     },
     /// A user tried to trade with themselves.
     SelfTradingNotAllowed,
+    /// The trade names the default fund's account as a party. Only the clearing itself moves
+    /// that account.
+    DefaultFundAccount,
     /// The caller is not authorized to trade on this restricted series.
     ///
     /// Returned when a series carries `TradingAccess::Restricted` policies

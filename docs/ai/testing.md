@@ -22,6 +22,7 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
   - the limits of the integer range (`i128::MAX`, `u128::MAX`, `MAX_ORDER_QTY`): the largest figure that fits is exact, the next one is refused with the typed error and changes nothing (`src/clearing/src/api/trade/tests/checked_amounts.rs`, `src/clearing/src/utils/amounts.rs`);
   - the edge cases of margin, settlement and transfers. Use property-style loops over inputs where they fit, as `settlement_exhaustive.rs` does.
 - `now_ns()` returns `0` off-chain, so pass explicit `now` values to time-dependent cores.
+- `canister_id()` returns the anonymous principal off-chain, so in a unit test the default fund's account (`default_fund_account`) is the account of the anonymous principal, which `create_test_user(4)` also is (its one byte is the anonymous principal's). Do not use user 4 as a party to a trade or a transfer.
 
 ## Integration tests
 
@@ -35,7 +36,7 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
 - To test a ledger call whose outcome the clearing does not know, use the fixture, not a mock ledger: `TestSetup::stop_ledger` makes a call fail in transit with nothing executed; `remember_clearing` before a call and `forget_since` after it leave the transfer on the ledger and the clearing as it was before the answer, which is a lost answer (`lost_answer_is_found_in_the_ledger_history` in `collateral.rs`). Advance the clock by more than a day to put a transfer outside the ledger's deduplication window. A test that needs a ledger of its own (the ICP ledger wasm, or a ledger that archives after a few blocks) deploys it next to the fixture and registers it as an asset, as `Fixture::new` in `ledger_history.rs` does.
 - Cover the end-to-end flow a change touches: deposit, trade, settlement, withdrawal. Check final balances against expected values, and that a failed step changed nothing (`atomicity.rs`).
 - Significant changes to an API or to state logic need an integration test, not only unit tests. So do cross-canister changes.
-- A state no call of the canister can produce (one written by an earlier release, or a position a gate does not let through yet) is written where an upgrade reads it, never through an endpoint added for the test: upgrade so the canister saves its state, decode `StableState` from stable memory, change it, write it back, and upgrade again without running `pre_upgrade` (`Options::rewrite_saved_state` in `src/clearing/tests/it/options.rs`). Two installs in a row hit the subnet's rate limit: retry a round at a time, with a bound (`Options::install`).
+- A state no call of the canister can produce (one written by an earlier release, or a position a gate does not let through yet) is written where an upgrade reads it, never through an endpoint added for the test: upgrade so the canister saves its state, decode `StableState` from stable memory, change it, write it back, and upgrade again without running `pre_upgrade` (`TestSetup::rewrite_clearing_state` in `src/clearing/tests/it/utils/test_environment.rs`, which the option and default-fund tests use). Two installs in a row hit the subnet's rate limit: the fixture retries a round at a time, with a bound; an ordinary upgrade is `TestSetup::upgrade_clearing`.
 
 ## Naming
 

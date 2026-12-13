@@ -95,6 +95,8 @@ pub enum TransferRejection {
         /// The largest quantity accepted, in contracts.
         max: i128,
     },
+    /// A leg names the default fund's account, which only the clearing itself moves.
+    DefaultFundAccount,
     /// Two legs name the same account.
     DuplicateAccount {
         /// The account named twice.

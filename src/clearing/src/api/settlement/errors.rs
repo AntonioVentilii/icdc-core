@@ -1,12 +1,13 @@
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-use shared::types::{asset::errors::AssetError, SettlementInput};
+use shared::types::{asset::errors::AssetError, SeriesId, SettlementInput};
 
 use crate::{
     payoffs::PayoffError,
     types::{
         errors::{AmountOverflow, CommonError},
         trade::TransferId,
+        user::User,
     },
 };
 
@@ -19,11 +20,12 @@ pub enum SettlementError {
     Asset(AssetError),
     /// Overflow during settlement calculation.
     MathOverflow,
-    /// Total net payoffs (post-fee) exceed global system equity (system insolvency).
-    SolvencyViolation {
-        total_net_payoff: u128,
-        total_collateral_usd: u128,
-    },
+    /// A position of the series belongs to an account the clearing does not hold. Every
+    /// position has an account, so nothing is settled until this is looked at: no plan is
+    /// built, or the plan stops on that position.
+    PositionWithoutAccount(User),
+    /// Neither the clearing nor the registry knows the series.
+    SeriesNotFound(SeriesId),
     /// A second `settle_series` call arrived with a `SettlementInput` that does
     /// not match the one already locked in by the in-flight plan.
     ///

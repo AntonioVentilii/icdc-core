@@ -125,6 +125,9 @@ pub enum ReassignAccountError {
     /// and withdrawal API rejects the anonymous caller, so an account assigned to
     /// it would be permanently unreachable.
     AnonymousOwner,
+    /// One of the two principals is the default fund's account, which belongs to the clearing
+    /// canister and is never reassigned.
+    DefaultFundAccount,
     /// Another reassignment touching one of the two principals has not finalised.
     /// Replay that one's `reassignment_id` to resume it.
     ReassignmentInProgress,

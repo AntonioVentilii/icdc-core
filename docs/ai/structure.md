@@ -33,6 +33,7 @@ api/            one folder per domain: account, admin, collateral, general, lead
     results.rs  <Action>Result (Ok/Err enums), response records
     errors.rs   <Domain>Error
     transfers.rs (trade only) the endpoints of position transfers between clearings
+    default_fund.rs (risk only) the endpoints of the default fund
     tests/      (trade only) in-crate unit tests split by scenario
 account/        AccountService (account-state response) and reassignment (re-keying a user)
 trade/          execute_trade_impl and its params: the core trade mutation; order cancellation;
@@ -41,7 +42,7 @@ payoffs/        payoff, settlement value and required margin per PayoffType; fee
 risk/           margin-model risk engine: fixed point, price history, volatility, calendar,
                 parameters with bounds, roles and the timelock, price indices fed by the
                 Exchange Rate Canister, the normal distribution and Black-76 option pricing,
-                marks, the stress library
+                marks, the stress library, the default fund and the default waterfall
                 (docs/risk/margin-model.md)
 assets/         AssetHandler and the ICRC / EVM handlers that talk to ledgers
 types/          clearing-only domain types: margin, plans, events, leaderboard, user, state,

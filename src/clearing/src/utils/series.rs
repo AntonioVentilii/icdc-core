@@ -89,13 +89,7 @@ pub async fn ensure_series_registered(
 
         let series = series_opt.ok_or_else(|| TradeError::SeriesNotFound(series_id.clone()))?;
 
-        // Only USD-payout contracts are supported by this clearing canister version.
-        if series.payout_unit != PayoutUnit::usd() {
-            return Err(TradeError::Common(CommonError::Internal(format!(
-                "Unsupported payout unit in series: {:?}. Only USD is supported.",
-                series.payout_unit
-            ))));
-        }
+        ensure_usd_payout(&series).map_err(TradeError::Common)?;
 
         // Cached even when the window has not opened yet: the series is a valid,
         // registered contract either way, and caching it here means a scheduled
@@ -117,6 +111,22 @@ pub async fn ensure_series_registered(
     }
 
     Ok(series)
+}
+
+/// Rejects a series that does not pay out in USD: the payoffs and the settlement accounting of
+/// this clearing are in USD only. Every path that takes a series from the registry asks this
+/// before it caches or settles it.
+///
+/// # Errors
+/// [`CommonError::Internal`] naming the payout unit.
+pub fn ensure_usd_payout(series: &Series) -> Result<(), CommonError> {
+    if series.payout_unit != PayoutUnit::usd() {
+        return Err(CommonError::Internal(format!(
+            "Unsupported payout unit in series: {:?}. Only USD is supported.",
+            series.payout_unit
+        )));
+    }
+    Ok(())
 }
 
 /// Rejects trading paths on a scheduled series whose trading window has not

@@ -2,7 +2,7 @@
 
 use candid::{utils::ArgumentEncoder, Principal};
 use ic_cdk::call::Call;
-use shared::types::SeriesId;
+use shared::types::{Series, SeriesId};
 
 use crate::types::errors::CommonError;
 
@@ -71,4 +71,23 @@ pub(crate) async fn is_clearing(
     principal: Principal,
 ) -> Result<bool, CommonError> {
     ask_registry(registry, "is_clearing", (principal,)).await
+}
+
+/// Calls the registry's `get_series` query (bounded wait): the series, or `None` when the
+/// registry does not know it. Transport and Candid decode failures are
+/// [`CommonError::Internal`].
+pub(crate) async fn get_series(
+    registry: Principal,
+    series_id: SeriesId,
+) -> Result<Option<Series>, CommonError> {
+    let response = Call::bounded_wait(registry, "get_series")
+        .with_args(&(series_id,))
+        .await
+        .map_err(|e| CommonError::Internal(format!("Registry call failed: {e}")))?;
+
+    let (series,) = response
+        .candid_tuple::<(Option<Series>,)>()
+        .map_err(|e| CommonError::Internal(format!("Registry response decode failed: {e}")))?;
+
+    Ok(series)
 }

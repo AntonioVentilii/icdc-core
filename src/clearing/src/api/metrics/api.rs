@@ -82,6 +82,8 @@ pub fn stats() -> Stats {
                 EventType::TransferredOut => "transferred_out",
                 EventType::TransferredIn => "transferred_in",
                 EventType::Redeemed => "redeemed",
+                EventType::DefaultCovered => "default_covered",
+                EventType::LossShared => "loss_shared",
             };
             *counts.entry(label.to_owned()).or_insert(0_u64) += 1;
         }
