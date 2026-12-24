@@ -3,22 +3,22 @@ use std::collections::BTreeSet;
 use candid::Principal;
 use ic_cdk::api::{is_controller, msg_caller, time};
 use ic_cdk_macros::{query, update};
-use shared::types::{
-    groups::{
-        CreateGroupParams, CreateGroupResult, Group, GroupError, GroupId, GroupResult,
-        UpdateGroupAdminsParams, UpdateGroupMembersParams, UpdateGroupParams,
-        UpdateTradingAccessParams,
+use shared::{
+    constants::MAX_GROUP_NAME_LEN,
+    types::{
+        groups::{
+            CreateGroupParams, CreateGroupResult, Group, GroupError, GroupId, GroupResult,
+            UpdateGroupAdminsParams, UpdateGroupMembersParams, UpdateGroupParams,
+            UpdateTradingAccessParams,
+        },
+        Series, SeriesId, TradingAccess,
     },
-    Series, SeriesId, TradingAccess,
 };
 
 use crate::{
     guards::caller_is_not_anonymous,
     memory::{GROUPS_STORE, NEXT_GROUP_ID, SERIES_STORE},
 };
-
-/// Maximum number of characters allowed in a group name.
-const MAX_GROUP_NAME_LEN: usize = 128;
 
 /// Returns `true` if the caller has administrative privileges on the group.
 ///

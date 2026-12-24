@@ -51,7 +51,7 @@ impl GroupId {
 pub struct Group {
     /// The unique identifier assigned at creation.
     pub group_id: GroupId,
-    /// A human-readable display name for the group (max 128 chars).
+    /// A human-readable display name for the group (at most `MAX_GROUP_NAME_LEN` characters).
     pub name: String,
     /// An optional longer description of the group's purpose.
     pub description: Option<String>,
@@ -123,7 +123,7 @@ pub enum TradingAccess {
 /// added as the first member, and treated as an implicit admin.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct CreateGroupParams {
-    /// A human-readable name for the group. Must not exceed 128 characters.
+    /// A human-readable name for the group. At most `MAX_GROUP_NAME_LEN` characters.
     pub name: String,
     /// An optional longer description of the group's purpose.
     pub description: Option<String>,
@@ -198,7 +198,7 @@ pub enum GroupError {
     /// Typically means the caller is neither a group admin, the creator,
     /// nor a canister controller.
     Unauthorized,
-    /// The provided group name exceeds the maximum allowed length (128 chars).
+    /// The provided group name exceeds `MAX_GROUP_NAME_LEN` characters.
     NameTooLong,
     /// A group with this name already exists for this creator.
     GroupAlreadyExists,

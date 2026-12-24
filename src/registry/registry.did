@@ -100,7 +100,7 @@ type BalanceDomain = variant {
 // The caller's principal is automatically recorded as the group creator,
 // added as the first member, and treated as an implicit admin.
 type CreateGroupParams = record {
-	// A human-readable name for the group. Must not exceed 128 characters.
+	// A human-readable name for the group. At most `MAX_GROUP_NAME_LEN` characters.
 	name : text;
 	// An optional longer description of the group's purpose.
 	description : opt text;
@@ -282,7 +282,7 @@ type Group = record {
 	// The set of principals who are members of this group.
 	// Members are authorized to trade on any series restricted to this group.
 	members : vec principal;
-	// A human-readable display name for the group (max 128 chars).
+	// A human-readable display name for the group (at most `MAX_GROUP_NAME_LEN` characters).
 	name : text;
 	// An optional longer description of the group's purpose.
 	description : opt text;
@@ -315,7 +315,7 @@ type GroupError = variant {
 	Unauthorized;
 	// A group with this name already exists for this creator.
 	GroupAlreadyExists;
-	// The provided group name exceeds the maximum allowed length (128 chars).
+	// The provided group name exceeds `MAX_GROUP_NAME_LEN` characters.
 	NameTooLong;
 	// The referenced series ID does not exist in the registry.
 	// Returned by `update_trading_access` when the target series is missing.
