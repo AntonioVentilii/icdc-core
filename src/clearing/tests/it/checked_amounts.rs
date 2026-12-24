@@ -4,13 +4,10 @@
 
 use candid::{Nat, Principal};
 use clearing::{
-    api::{
-        account::results::GetAccountStateResult,
-        trade::{
-            errors::TradeError,
-            params::{SubmitLimitOrderParams, SubmitMatchedTradeParams},
-            results::SubmitMatchedTradeResult,
-        },
+    api::trade::{
+        errors::TradeError,
+        params::{SubmitLimitOrderParams, SubmitMatchedTradeParams},
+        results::SubmitMatchedTradeResult,
     },
     types::{
         errors::CommonError,
@@ -22,7 +19,7 @@ use clearing::{
 use shared::types::{BalanceDomain, Price, SeriesId};
 
 use crate::utils::{
-    balances::settlement_equity,
+    balances::cash_and_reserved,
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
@@ -87,21 +84,6 @@ fn complete_set(
 
 fn positions(env: &TestSetup, user: Principal) -> Vec<Position> {
     env.clearing.query(user, "get_positions", ()).unwrap()
-}
-
-/// `user`'s cash and reserved margin in the Settlement domain.
-fn cash_and_reserved(env: &TestSetup, user: Principal) -> (i128, u128) {
-    match settlement_equity(env, user) {
-        GetAccountStateResult::Ok(response) => (
-            response
-                .state
-                .get_cash_balance_usd(BalanceDomain::Settlement),
-            response
-                .state
-                .get_reserved_margin_usd(BalanceDomain::Settlement),
-        ),
-        GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
-    }
 }
 
 /// The invariant of `docs/ai/domain.md`: the account reserves the sum of what its positions

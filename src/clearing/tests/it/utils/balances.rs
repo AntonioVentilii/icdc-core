@@ -31,6 +31,21 @@ pub fn settlement_balance(env: &TestSetup, caller: Principal, asset_id: &str) ->
     }
 }
 
+/// `caller`'s cash and reserved margin in the Settlement domain, in USD base units.
+pub fn cash_and_reserved(env: &TestSetup, caller: Principal) -> (i128, u128) {
+    match settlement_equity(env, caller) {
+        GetAccountStateResult::Ok(response) => (
+            response
+                .state
+                .get_cash_balance_usd(BalanceDomain::Settlement),
+            response
+                .state
+                .get_reserved_margin_usd(BalanceDomain::Settlement),
+        ),
+        GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
+    }
+}
+
 /// The balance of `account` on the ledger of `asset_id`.
 pub fn ledger_balance(env: &TestSetup, asset_id: &str, account: Account) -> u128 {
     let balance: Nat = env

@@ -8,7 +8,6 @@
 use candid::{Nat, Principal};
 use clearing::{
     api::{
-        account::results::GetAccountStateResult,
         settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
         trade::{
             errors::TradeError,
@@ -29,7 +28,7 @@ use clearing::{
 use shared::types::{BalanceDomain, PayoffType, Price, SeriesId, SettlementInput};
 
 use crate::utils::{
-    balances::settlement_equity,
+    balances::cash_and_reserved,
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
@@ -69,13 +68,7 @@ impl Options {
 
     /// `(cash, reserved margin)` of `user`, in USD base units.
     fn account(&self, user: Principal) -> (i128, u128) {
-        match settlement_equity(&self.env, user) {
-            GetAccountStateResult::Ok(response) => (
-                response.state.get_cash_balance_usd(DOMAIN),
-                response.state.get_reserved_margin_usd(DOMAIN),
-            ),
-            GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
-        }
+        cash_and_reserved(&self.env, user)
     }
 
     fn position(&self, user: Principal, series: &SeriesId) -> i128 {

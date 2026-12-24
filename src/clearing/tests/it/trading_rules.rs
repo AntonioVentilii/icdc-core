@@ -15,7 +15,7 @@ use shared::types::{
     engine::{
         Engine, EngineError, EngineId, EngineResult, EngineRole, SetEngineTradingRulesParams,
     },
-    series::{AddSeriesParams, AddSeriesResult},
+    series::AddSeriesParams,
     BalanceDomain, DecimalValue, Description, OrderSizeRule, PayoffType, PayoutUnit, Price,
     Resolution, SeriesId, TradingRules, TradingRulesError,
 };
@@ -23,7 +23,7 @@ use shared::types::{
 use crate::utils::{
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
-    trade_helper::{TradeHelperTrait as _, DEFAULT_TEST_EXPIRY_NS},
+    trade_helper::{register_series, TradeHelperTrait as _, DEFAULT_TEST_EXPIRY_NS},
 };
 
 /// The rules engine `eng_0` sets: sizes 10 to 200 in steps of 10, share cost
@@ -58,38 +58,30 @@ fn set_rules(
 }
 
 fn add_engine_series(env: &TestSetup, engine_id: &EngineId) -> SeriesId {
-    let result: AddSeriesResult = env
-        .registry
-        .update(
-            env.controller,
-            "add_series",
-            (AddSeriesParams {
-                resolution: Resolution::new("Resolved per oracle at expiry"),
-                underlying: "RULES".to_owned(),
-                balance_domain: BalanceDomain::Settlement,
-                expiry_ns: DEFAULT_TEST_EXPIRY_NS,
-                start_ns: None,
-                payoff_type: PayoffType::Binary,
-                strike: None,
-                settlement_cap: None,
-                price_precision: 6,
-                payout_unit: PayoutUnit::usd(),
-                oracle_source: "Chainlink".to_owned(),
-                title: "Rules Binary".to_owned(),
-                description: Description::plain("Test"),
-                outcomes: None,
-                icon_url: None,
-                banner_url: None,
-                trading_access: vec![],
-                engine_id: Some(engine_id.clone()),
-                locale: None,
-            },),
-        )
-        .unwrap();
-    match result {
-        AddSeriesResult::Ok(id) => id,
-        AddSeriesResult::Err(e) => panic!("add_series failed: {e:?}"),
-    }
+    register_series(
+        env,
+        AddSeriesParams {
+            resolution: Resolution::new("Resolved per oracle at expiry"),
+            underlying: "RULES".to_owned(),
+            balance_domain: BalanceDomain::Settlement,
+            expiry_ns: DEFAULT_TEST_EXPIRY_NS,
+            start_ns: None,
+            payoff_type: PayoffType::Binary,
+            strike: None,
+            settlement_cap: None,
+            price_precision: 6,
+            payout_unit: PayoutUnit::usd(),
+            oracle_source: "Chainlink".to_owned(),
+            title: "Rules Binary".to_owned(),
+            description: Description::plain("Test"),
+            outcomes: None,
+            icon_url: None,
+            banner_url: None,
+            trading_access: vec![],
+            engine_id: Some(engine_id.clone()),
+            locale: None,
+        },
+    )
 }
 
 fn is_size_refusal(result: &SubmitMatchedTradeResult) -> bool {
