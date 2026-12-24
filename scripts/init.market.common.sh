@@ -160,6 +160,8 @@ BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
 }
 '
 
+  # A series spans several records, and each one repeats its line: count it once.
+  sort -u -o "$TMP_SCALAR" "$TMP_SCALAR"
   NUM_SCALAR=$(wc -l <"$TMP_SCALAR" | tr -d '[:space:]')
   NUM_CATEGORICAL_OUTCOMES=$(wc -l <"$TMP_CAT_INFO" | tr -d '[:space:]')
   TOTAL_UNITS=$((NUM_SCALAR + NUM_CATEGORICAL_OUTCOMES))
@@ -172,7 +174,7 @@ BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
 
   echo "Found $NUM_SCALAR scalar markets and $NUM_CATEGORICAL_OUTCOMES categorical outcomes."
 
-  SCALAR_MARKETS=$(sort -u "$TMP_SCALAR" 2>/dev/null || true)
+  SCALAR_MARKETS=$(cat "$TMP_SCALAR")
   CAT_SERIES_IDS=$(awk '{print $1}' <"$TMP_CAT_INFO" | sort -u)
 }
 
