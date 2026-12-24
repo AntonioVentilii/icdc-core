@@ -12,7 +12,7 @@ use shared::types::{
         CreateGroupParams, CreateGroupResult, GroupError, GroupId, GroupResult,
         UpdateGroupAdminsParams, UpdateGroupMembersParams, UpdateTradingAccessParams,
     },
-    series::{AddSeriesResult, SocialLimits},
+    series::{AddSeriesResult, PaginationParams, SeriesPage, SocialLimits},
     BalanceDomain, SeriesId, TradingAccess,
 };
 
@@ -232,4 +232,48 @@ fn only_a_group_admin_changes_its_members() {
 
     assert_group_unauthorized(&joined);
     assert_not_authorized(&circle.order(outsider, "self_invited"));
+}
+
+/// The registry lists a restricted series to its creator, to the members of its groups and to a
+/// controller. The creator here is not a controller, so each of them is seen on its own.
+#[test]
+fn a_restricted_series_is_listed_only_to_who_may_see_it() {
+    let circle = Circle::new();
+    let env = &circle.env;
+    let (creator, member, outsider) = (test_user(91), test_user(92), test_user(93));
+    let engine_id = env.register_engine("Listing engine", vec![EngineRole::Creator]);
+    env.grant_engine_role(&engine_id, creator, EngineRole::Creator);
+    let added = circle.change_members(circle.owner, "add_group_members", member);
+    assert!(matches!(added, GroupResult::Ok(true)), "got {added:?}");
+    let source_id = env.add_binary_series("ETH", 1_000_000, BalanceDomain::Settlement);
+    let forked = env.fork_binary_series(
+        creator,
+        &source_id,
+        vec![TradingAccess::Restricted {
+            groups: vec![circle.group_id.clone()],
+        }],
+        Some(engine_id),
+    );
+    let AddSeriesResult::Ok(series_id) = forked else {
+        panic!("the restricted series was not registered: {forked:?}");
+    };
+
+    let is_listed_to = |caller: Principal| {
+        let page: SeriesPage = assert_ok_value(env.registry.query(
+            caller,
+            "list_series",
+            (PaginationParams {
+                limit: None,
+                cursor: None,
+            },),
+        ));
+        page.items
+            .iter()
+            .any(|series| series.series_id == series_id)
+    };
+
+    assert!(is_listed_to(creator));
+    assert!(is_listed_to(member));
+    assert!(is_listed_to(env.controller));
+    assert!(!is_listed_to(outsider));
 }
