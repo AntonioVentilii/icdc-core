@@ -11,9 +11,12 @@
 use shared::types::{asset::errors::AssetError, Asset};
 
 use crate::{
-    assets::asset::{
-        handler::{get_handler, AssetHandler},
-        params::PlannedTransfer,
+    assets::{
+        asset::{
+            handler::{get_handler, AssetHandler},
+            params::PlannedTransfer,
+        },
+        icrc::handler::transfer_method,
     },
     memory::ledger_tip,
     types::{
@@ -148,7 +151,7 @@ async fn search_history<P: TransferPlan>(
     // ledger's clock does not go back: no later block can hold it.
     expired.then(|| {
         TransferOutcome::NotExecuted(AssetError::TransferExpired {
-            method: "icrc3_get_blocks".to_owned(),
+            method: transfer_method(transfer.spender.as_ref()).to_owned(),
         })
     })
 }

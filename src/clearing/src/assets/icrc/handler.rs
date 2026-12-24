@@ -428,6 +428,14 @@ pub struct IcrcMetadata {
     pub fee: u128,
 }
 
+/// The ledger method that executes a transfer: a `transfer_from` when an allowance is spent.
+pub(crate) fn transfer_method(spender: Option<&AssetAccount>) -> &'static str {
+    match spender {
+        Some(_) => ICRC2_TRANSFER_FROM,
+        None => ICRC1_TRANSFER,
+    }
+}
+
 /// Resolves a [`AssetAccount`] into a concrete [`Account`].
 fn resolve_account(account: &AssetAccount) -> Result<Account, AssetError> {
     match account {
