@@ -41,7 +41,8 @@ function generate_did() {
 
   cargo build --target wasm32-unknown-unknown --release --package "$canister" </dev/null
 
-  candid-extractor "target/wasm32-unknown-unknown/release/$canister.wasm" >"$did_file"
+  # Cargo names the artifact after the crate, with `_` where the package has `-`.
+  candid-extractor "target/wasm32-unknown-unknown/release/${canister//-/_}.wasm" >"$did_file"
 }
 
 require_candid_extractor

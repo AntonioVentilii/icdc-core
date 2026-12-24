@@ -8,7 +8,9 @@ canisters="$(scripts/list.did.sh)"
 
 while IFS=$'\t' read -r canister _; do
   cargo build --locked --target wasm32-unknown-unknown --release -p "$canister" </dev/null
-  gzip -c "$RELEASE_DIR/$canister.wasm" >"$RELEASE_DIR/$canister.wasm.gz"
+  # Cargo names the artifact after the crate, with `_` where the package has `-`.
+  wasm="$RELEASE_DIR/${canister//-/_}.wasm"
+  gzip -c "$wasm" >"$wasm.gz"
 done <<<"$canisters"
 
 # Download dependencies for integration tests
