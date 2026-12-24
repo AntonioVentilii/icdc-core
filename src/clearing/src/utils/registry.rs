@@ -1,25 +1,26 @@
 //! Inter-canister helpers for the Series Registry.
 
-use candid::{utils::ArgumentEncoder, Principal};
+use candid::{utils::ArgumentEncoder, CandidType, Principal};
 use ic_cdk::call::Call;
+use serde::de::DeserializeOwned;
 use shared::types::{Series, SeriesId};
 
 use crate::types::errors::CommonError;
 
-/// Calls a registry method that answers yes or no (bounded wait). Transport and Candid decode
+/// Calls a registry method and decodes its one answer (bounded wait). Transport and Candid decode
 /// failures are [`CommonError::Internal`].
-async fn ask_registry<A: ArgumentEncoder>(
+async fn ask_registry<A: ArgumentEncoder, T: CandidType + DeserializeOwned>(
     registry: Principal,
     method: &str,
     args: A,
-) -> Result<bool, CommonError> {
+) -> Result<T, CommonError> {
     let response = Call::bounded_wait(registry, method)
         .with_args(&args)
         .await
         .map_err(|e| CommonError::Internal(format!("Registry call failed: {e}")))?;
 
     let (answer,) = response
-        .candid_tuple::<(bool,)>()
+        .candid_tuple::<(T,)>()
         .map_err(|e| CommonError::Internal(format!("Registry response decode failed: {e}")))?;
 
     Ok(answer)
@@ -80,14 +81,5 @@ pub(crate) async fn get_series(
     registry: Principal,
     series_id: SeriesId,
 ) -> Result<Option<Series>, CommonError> {
-    let response = Call::bounded_wait(registry, "get_series")
-        .with_args(&(series_id,))
-        .await
-        .map_err(|e| CommonError::Internal(format!("Registry call failed: {e}")))?;
-
-    let (series,) = response
-        .candid_tuple::<(Option<Series>,)>()
-        .map_err(|e| CommonError::Internal(format!("Registry response decode failed: {e}")))?;
-
-    Ok(series)
+    ask_registry(registry, "get_series", (series_id,)).await
 }
