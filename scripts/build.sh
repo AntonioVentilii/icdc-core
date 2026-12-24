@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-cargo build --locked --target wasm32-unknown-unknown --release -p clearing
+RELEASE_DIR=target/wasm32-unknown-unknown/release
 
-gzip -c target/wasm32-unknown-unknown/release/clearing.wasm >target/wasm32-unknown-unknown/release/clearing.wasm.gz
+# Read first, so a failure stops the script instead of building nothing.
+canisters="$(scripts/list.did.sh)"
 
-cargo build --locked --target wasm32-unknown-unknown --release -p registry
-
-gzip -c target/wasm32-unknown-unknown/release/registry.wasm >target/wasm32-unknown-unknown/release/registry.wasm.gz
-
-cargo build --locked --target wasm32-unknown-unknown --release -p minter
-
-gzip -c target/wasm32-unknown-unknown/release/minter.wasm >target/wasm32-unknown-unknown/release/minter.wasm.gz
+while IFS=$'\t' read -r canister _; do
+  cargo build --locked --target wasm32-unknown-unknown --release -p "$canister" </dev/null
+  # Cargo names the artifact after the crate, with `_` where the package has `-`.
+  wasm="$RELEASE_DIR/${canister//-/_}.wasm"
+  gzip -c "$wasm" >"$wasm.gz"
+done <<<"$canisters"
 
 # Download dependencies for integration tests
 ./scripts/download.ledger.sh

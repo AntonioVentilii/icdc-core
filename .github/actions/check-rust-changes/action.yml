@@ -32,6 +32,7 @@ runs:
             - 'clippy.toml'
             - 'scripts/build.sh'
             - 'scripts/build.*.sh'
+            - 'scripts/list.did.sh'
             - 'scripts/download.*.sh'
             - 'scripts/download-immutable.sh'
             - 'scripts/test.*.sh'
