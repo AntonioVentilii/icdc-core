@@ -19,14 +19,6 @@ impl PaymentIdempotency {
             PaymentIdempotency::IcrcCreatedAtTimeNs(time) => *time,
         }
     }
-
-    /// Converts the idempotency key to an optional timestamp in nanoseconds.
-    #[must_use]
-    pub fn to_created_at_time_ns(&self) -> Option<u64> {
-        match self {
-            PaymentIdempotency::IcrcCreatedAtTimeNs(time) => Some(*time),
-        }
-    }
 }
 impl From<u64> for PaymentIdempotency {
     fn from(value: u64) -> Self {

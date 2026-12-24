@@ -24,6 +24,7 @@ mod prices;
 mod reassign;
 mod risk;
 mod settlement;
+mod settlement_batches;
 mod settlement_exhaustive;
 mod setup;
 mod stress;

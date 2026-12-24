@@ -1,6 +1,6 @@
 use candid::{CandidType, Deserialize};
 use serde::Serialize;
-use shared::{impl_from_result, types::SeriesId};
+use shared::types::SeriesId;
 
 use super::errors::SettlementError;
 use crate::types::plans::SettlementStatusView;
@@ -10,26 +10,12 @@ use crate::types::plans::SettlementStatusView;
 pub enum SettleSeriesResult {
     /// Settlement plan was successfully created and all processing is complete.
     Ok,
-    /// The settlement is in progress but incomplete due to processing limits.
-    /// The caller should call `settle_series` again to continue.
+    /// The settlement is in progress but incomplete due to processing limits. It
+    /// carries on by itself; call `settle_series` again to see whether it is done.
     Processing,
     /// Failed to initiate settlement.
     Err(SettlementError),
 }
-
-impl SettleSeriesResult {
-    #[must_use]
-    pub fn ok() -> Self {
-        SettleSeriesResult::Ok
-    }
-
-    #[must_use]
-    pub fn processing() -> Self {
-        SettleSeriesResult::Processing
-    }
-}
-
-impl_from_result!(SettleSeriesResult, (), SettlementError);
 
 /// Outcome of one chunk of the settlement-event backfill.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default)]
