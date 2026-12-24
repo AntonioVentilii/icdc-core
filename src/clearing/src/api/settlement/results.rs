@@ -17,18 +17,6 @@ pub enum SettleSeriesResult {
     Err(SettlementError),
 }
 
-impl SettleSeriesResult {
-    #[must_use]
-    pub fn ok() -> Self {
-        SettleSeriesResult::Ok
-    }
-
-    #[must_use]
-    pub fn processing() -> Self {
-        SettleSeriesResult::Processing
-    }
-}
-
 /// Outcome of one chunk of the settlement-event backfill.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default)]
 pub struct BackfillSettlementEventsResult {

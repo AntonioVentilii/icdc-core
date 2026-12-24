@@ -359,7 +359,7 @@ pub(crate) fn start_settlement_heartbeat() {
 /// background processing does not re-enter the IC update guard.
 pub(crate) fn settle_series_inner(params: SettleSeriesParams) -> SettleSeriesResult {
     match advance_settlement(&params) {
-        Ok(true) => SettleSeriesResult::ok(),
+        Ok(true) => SettleSeriesResult::Ok,
         Ok(false) => {
             // The next batch runs from a timer, which has no caller to pass the update guard:
             // the call that started the settlement was already authorized.
@@ -367,7 +367,7 @@ pub(crate) fn settle_series_inner(params: SettleSeriesParams) -> SettleSeriesRes
                 settle_series_inner(params);
             });
 
-            SettleSeriesResult::processing()
+            SettleSeriesResult::Processing
         }
         Err(e) => SettleSeriesResult::Err(e),
     }
@@ -611,11 +611,8 @@ pub(crate) fn apply_settlement_accounting_logic(
 
     outcome?;
 
-    let newly_applied = plan.accounting_cursor == plan.positions.len() && !plan.accounting_applied;
-    if newly_applied {
-        plan.accounting_applied = true;
-    }
-    Ok(newly_applied)
+    plan.accounting_applied = plan.accounting_cursor == plan.positions.len();
+    Ok(plan.accounting_applied)
 }
 
 /// The `Settled` event of one position of `plan`, which the trade-history query surfaces: `qty`
