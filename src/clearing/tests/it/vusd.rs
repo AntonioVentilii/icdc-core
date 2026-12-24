@@ -2,12 +2,9 @@ use candid::Nat;
 use clearing::{
     api::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
-        admin::{
-            errors::RegisterIcrcAssetError, params::RegisterIcrcAssetParams,
-            results::RegisterIcrcAssetResult,
-        },
+        admin::{errors::RegisterIcrcAssetError, params::*, results::*},
         collateral::{params::DepositCollateralParams, results::DepositCollateralResult},
-        trade::{params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult},
+        trade::{params::SubmitMatchedTradeParams, results::*},
     },
     types::user::{self, DepositId},
 };
