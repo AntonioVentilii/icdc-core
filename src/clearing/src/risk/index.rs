@@ -102,7 +102,7 @@ pub enum IndexAttemptOutcome {
     JumpPending,
     /// Fewer exchanges answered than `min_sources`.
     TooFewSources { received: u32, required: u32 },
-    /// The rate is not later than the current index.
+    /// The rate is not later than the current index, or than the jump that waits for confirmation.
     NotNewer,
     /// The answer could not be used (an error from the source, a malformed rate).
     Rejected(String),
