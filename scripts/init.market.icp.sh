@@ -5,7 +5,7 @@ source "$(dirname "$0")/init.common.sh"
 source "$(dirname "$0")/init.market.common.sh"
 
 # Seeds ICP / TESTICP / TICRC1 (Settlement or Playground domain) liquidity on
-# every active market with a RANDOM mid. Token is chosen via the TOKEN env var.
+# the active Binary and Categorical markets of that domain with a RANDOM mid. Token is chosen via the TOKEN env var.
 # Shared logic lives in init.market.common.sh.
 
 resolve_maker_identity

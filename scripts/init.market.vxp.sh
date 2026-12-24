@@ -4,11 +4,14 @@ source "$(dirname "$0")/utils.sh" "$@"
 source "$(dirname "$0")/init.common.sh"
 source "$(dirname "$0")/init.market.common.sh"
 
-# Seeds VXP (ViciXp domain) liquidity on every active market with a RANDOM mid.
+# Seeds VXP (ViciXp domain) liquidity on the active Binary and Categorical markets
+# of that domain with a RANDOM mid.
 # For consensus-driven mids (e.g. the Vici World Cup deck) see
 # init.market.vxp.worldcup.sh. Shared logic lives in init.market.common.sh.
 
 resolve_maker_identity
+
+TARGET_DOMAIN="opt variant { ViciXp }"
 
 # --- 1. FETCH + PARSE ACTIVE MARKETS ---
 fetch_and_parse_markets || exit 0
@@ -30,7 +33,7 @@ fi
 echo "Balance sufficient ($CUR_BAL_BASE base units)."
 
 # --- 4. DEPOSIT COLLATERAL ---
-deposit_all_collateral "$VICI_XP_SYMBOL" "$VICI_XP_LEDGER" "$VICI_XP_TRANSFER_FEE" "opt variant { ViciXp }" "$CUR_BAL_BASE"
+deposit_all_collateral "$VICI_XP_SYMBOL" "$VICI_XP_LEDGER" "$VICI_XP_TRANSFER_FEE" "$TARGET_DOMAIN" "$CUR_BAL_BASE"
 
 # --- 5. PLACE ORDERS (random mid) ---
 place_scalar_orders_random

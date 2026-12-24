@@ -36,7 +36,7 @@ resolve_maker_identity() {
 
 # Place a ladder of NUM_ORDERS_PER_SIDE buy + sell limit orders around MID_VAL.
 # Usage: place_outcome_orders SERIES_ID OUTCOME_ID MID_VAL SPREAD_VAL
-#   OUTCOME_ID is "null" for scalar (Binary/Call/Put) markets, else the id.
+#   OUTCOME_ID is "null" for scalar (Binary) markets, else the id.
 #   MID_VAL / SPREAD_VAL are in USD_DECIMALS minor units (0.5 => 5000 @ 4dp).
 place_outcome_orders() {
   local SID=$1
@@ -85,16 +85,19 @@ place_outcome_orders() {
   done
 }
 
-# Fetch the first 100 series that trade right now and parse them into temp files. Sets globals:
+# Fetch the first 100 series of the balance domain TARGET_DOMAIN that trade right now and parse them into temp files. Sets globals:
 #   TMP_TITLES TMP_SCALAR TMP_CAT_INFO  (temp file paths)
 #   NUM_SCALAR NUM_CATEGORICAL_OUTCOMES TOTAL_UNITS
-#   SCALAR_MARKETS  (newline-separated series ids of Binary/Call/Put markets)
+#   SCALAR_MARKETS  (newline-separated series ids of Binary markets)
 #   CAT_SERIES_IDS  (newline-separated series ids of Categorical markets)
+# TARGET_DOMAIN (e.g. 'opt variant { ViciXp }') is the domain the collateral is deposited in: it
+# backs orders in no other. Options are left out: the ladder sells as well as buys, and the clearing
+# refuses a short option until its margin engine runs.
 # Returns 1 (after cleanup) when there are no active markets.
 fetch_and_parse_markets() {
   echo "Fetching active markets from Registry..."
   local ALL_SERIES
-  ALL_SERIES=$(dfx canister call registry list_series_with "(record { tradeable_now = opt true; pagination = opt record { limit = opt (100 : nat64); cursor = null } })" --query --network "$NETWORK") || {
+  ALL_SERIES=$(dfx canister call registry list_series_with "(record { tradeable_now = opt true; balance_domain = $TARGET_DOMAIN; pagination = opt record { limit = opt (100 : nat64); cursor = null } })" --query --network "$NETWORK") || {
     echo "Failed to fetch series from Registry"
     exit 1
   }
@@ -139,7 +142,7 @@ BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
     if (sid != "") {
         if (title != "") print sid "|" title > "'"$TMP_TITLES"'"
 
-        if (current_payoff ~ /^(Binary|Call|Put)$/) {
+        if (current_payoff == "Binary") {
             print sid > "'"$TMP_SCALAR"'"
         } else if (current_payoff == "Categorical") {
             # id extraction (for outcomes) - look for " id =" (with space) to distinguish from series_id
@@ -162,7 +165,7 @@ BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
   TOTAL_UNITS=$((NUM_SCALAR + NUM_CATEGORICAL_OUTCOMES))
 
   if [[ "$TOTAL_UNITS" -eq 0 ]]; then
-    echo "No active markets found in Registry."
+    echo "No active markets of that domain found in Registry."
     cleanup_market_tmps
     return 1
   fi
@@ -256,7 +259,7 @@ random_spread_val() {
   echo $(((RANDOM % (SPREAD_MAX - SPREAD_MIN + 1) + SPREAD_MIN) * (10 ** (USD_DECIMALS - 2))))
 }
 
-# Seed every scalar (Binary/Call/Put) market with a random mid + spread ladder.
+# Seed every scalar (Binary) market with a random mid + spread ladder.
 place_scalar_orders_random() {
   local SID TITLE MID_VAL SPREAD_VAL
   for SID in $SCALAR_MARKETS; do

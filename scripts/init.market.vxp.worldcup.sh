@@ -60,6 +60,8 @@ resolve_maker_identity
 load_consensus_map "$DECK_FILE"
 echo "Loaded ${#CONSENSUS_BY_TITLE[@]} consensus entries from $DECK_FILE."
 
+TARGET_DOMAIN="opt variant { ViciXp }"
+
 # --- 1. FETCH + PARSE ACTIVE MARKETS ---
 fetch_and_parse_markets || exit 0
 
@@ -95,7 +97,7 @@ fi
 echo "Balance sufficient ($CUR_BAL_BASE base units)."
 
 # --- 5. DEPOSIT COLLATERAL ---
-deposit_all_collateral "$VICI_XP_SYMBOL" "$VICI_XP_LEDGER" "$VICI_XP_TRANSFER_FEE" "opt variant { ViciXp }" "$CUR_BAL_BASE"
+deposit_all_collateral "$VICI_XP_SYMBOL" "$VICI_XP_LEDGER" "$VICI_XP_TRANSFER_FEE" "$TARGET_DOMAIN" "$CUR_BAL_BASE"
 
 # --- 6. PLACE ORDERS (consensus mid, deck markets only) ---
 for SID in "${MATCHED_SIDS[@]}"; do
