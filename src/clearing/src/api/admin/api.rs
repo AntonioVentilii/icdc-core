@@ -921,7 +921,10 @@ pub(crate) fn deduct_fund_balance_impl(
 #[cfg(test)]
 mod tests {
     use candid::{Nat, Principal};
-    use shared::types::{AssetId, AssetMetrics, DecimalValue};
+    use shared::{
+        constants::MINUTE_NS,
+        types::{AssetId, AssetMetrics, DecimalValue},
+    };
 
     use crate::{
         api::admin::{
@@ -949,7 +952,6 @@ mod tests {
     /// ran while the oracle's authorization was awaited) is refused and leaves the price as is.
     #[test]
     fn an_oracle_price_is_refused_once_an_index_prices_the_asset() {
-        const MINUTE: u64 = 60 * 1_000_000_000;
         let indexed = AssetId::from("ckBTC".to_owned());
         let other = AssetId::from("ckETH".to_owned());
         let metrics = AssetMetrics {
@@ -988,7 +990,7 @@ mod tests {
                     xrc_symbol: "BTC".to_owned(),
                     min_sources: 1,
                     jump_limit: Fixed::from_raw(100_000_000_000),
-                    stale_after_ns: 15 * MINUTE,
+                    stale_after_ns: 15 * MINUTE_NS,
                 },
                 admin,
                 0,
@@ -999,20 +1001,20 @@ mod tests {
             0,
             Ok(IndexValue {
                 price: Fixed::from_int(100_000),
-                observed_at_ns: MINUTE,
+                observed_at_ns: MINUTE_NS,
                 sources: 5,
             }),
             admin,
-            MINUTE,
+            MINUTE_NS,
         );
         RISK_STATE.with(|s| *s.borrow_mut() = state);
 
         let price = DecimalValue::new(95_000, 0);
         assert!(matches!(
-            write_oracle_price(&indexed, &price, MINUTE),
+            write_oracle_price(&indexed, &price, MINUTE_NS),
             Err(UpdateAssetPriceError::PricedByIndex)
         ));
-        assert!(write_oracle_price(&other, &price, MINUTE).is_ok());
+        assert!(write_oracle_price(&other, &price, MINUTE_NS).is_ok());
         ASSET_METRICS.with(|m| {
             let m = m.borrow();
             assert_eq!(m[&indexed].price_usd, DecimalValue::new(1, 0));

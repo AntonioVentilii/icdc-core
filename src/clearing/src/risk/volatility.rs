@@ -228,6 +228,8 @@ fn mean(values: &[Fixed]) -> Result<Fixed, FixedError> {
 mod tests {
     use core::slice;
 
+    use shared::constants::MINUTE_NS;
+
     use super::{
         effective_multiplier, estimate, normalized_squared_returns, volatility_time,
         volatility_time_until, EWMA_SEED_RETURNS, LONG_RUN_MIN_RETURNS, MAX_VOLATILITY_TIME_DAYS,
@@ -465,8 +467,8 @@ mod tests {
         // Now is Monday 23:59; a 3-day horizon covers Monday, Tuesday and Wednesday. An event early
         // on Thursday falls within 72 hours of now but outside the counted days, so it adds
         // nothing.
-        let now = u64::from(MONDAY) * NS_PER_DAY + NS_PER_DAY - 60 * 1_000_000_000;
-        let thursday_early = u64::from(MONDAY + 3) * NS_PER_DAY + 30 * 60 * 1_000_000_000;
+        let now = u64::from(MONDAY) * NS_PER_DAY + NS_PER_DAY - MINUTE_NS;
+        let thursday_early = u64::from(MONDAY + 3) * NS_PER_DAY + 30 * MINUTE_NS;
         assert_eq!(
             volatility_time(now, 3, Fixed::ONE, &[event(thursday_early, 5)]).unwrap(),
             Fixed::from_int(3)

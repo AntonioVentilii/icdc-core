@@ -1,10 +1,6 @@
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-
-/// Nanoseconds in one hour and one day (UTC). Bucket widths for the
-/// price-history aggregation below.
-const NANOS_PER_HOUR: u64 = 3_600_000_000_000;
-const NANOS_PER_DAY: u64 = 86_400_000_000_000;
+use shared::constants::{DAY_NS, HOUR_NS};
 
 /// The fixed-width time bucket a [`get_series_price_history`] call aggregates a
 /// series' executed trades into.
@@ -31,8 +27,8 @@ impl PriceHistoryInterval {
     #[must_use]
     pub fn bucket_ns(self) -> u64 {
         match self {
-            PriceHistoryInterval::Hour => NANOS_PER_HOUR,
-            PriceHistoryInterval::Day => NANOS_PER_DAY,
+            PriceHistoryInterval::Hour => HOUR_NS,
+            PriceHistoryInterval::Day => DAY_NS,
         }
     }
 
@@ -52,7 +48,7 @@ mod tests {
 
     #[test]
     fn hour_buckets_align_to_the_hour() {
-        let h = NANOS_PER_HOUR;
+        let h = HOUR_NS;
         // Anything within the same hour shares the hour's start.
         assert_eq!(PriceHistoryInterval::Hour.bucket_start(0), 0);
         assert_eq!(PriceHistoryInterval::Hour.bucket_start(h - 1), 0);
@@ -63,7 +59,7 @@ mod tests {
 
     #[test]
     fn day_buckets_align_to_the_day() {
-        let d = NANOS_PER_DAY;
+        let d = DAY_NS;
         assert_eq!(PriceHistoryInterval::Day.bucket_start(0), 0);
         assert_eq!(PriceHistoryInterval::Day.bucket_start(d - 1), 0);
         assert_eq!(PriceHistoryInterval::Day.bucket_start(d), d);
