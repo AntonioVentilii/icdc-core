@@ -705,7 +705,7 @@ pub fn backfill_settlement_events(
     // which emits one event per `SettlementPosition`, including
     // multiple positions per user on the same series (e.g. hedged
     // YES + NO).
-    let mut series_already_backfilled: HashSet<SeriesId> = EVENTS.with(|events| {
+    let series_already_backfilled: HashSet<SeriesId> = EVENTS.with(|events| {
         events
             .borrow()
             .iter()
@@ -746,8 +746,6 @@ pub fn backfill_settlement_events(
                         emitted.push(settled_event(plan, pos, timestamp));
                         result.events_emitted += 1;
                     }
-
-                    series_already_backfilled.insert(series_id.clone());
                 }
             }
 
