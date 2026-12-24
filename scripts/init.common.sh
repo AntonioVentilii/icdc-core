@@ -67,7 +67,7 @@ export TICRC1_DECIMALS=8
 export TICRC1_HAIRCUT_BPS=2500 # 25%
 export TICRC1_PRICE_E6=5000    # $0.50
 
-# Legacy default for 8-decimal test ledgers (unused for VXP; see VICI_XP_TRANSFER_FEE)
+# Transfer fee of ICP and of the 8-decimal test ledgers (VXP has its own, VICI_XP_TRANSFER_FEE)
 export DEFAULT_LEDGER_FEE=10000
 
 # Faucet Canister
