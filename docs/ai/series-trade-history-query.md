@@ -95,7 +95,7 @@ Chosen design: a **per-series price-history index** maintained on write.
   not who traded.
 
 Write cost is one `Vec::push` per trade at the single execution site
-(`trade::service::internal_execute_trade`); trades are far rarer than sparkline
+(`trade::service::execute_trade_impl`); trades are far rarer than sparkline
 reads, so moving work to the write path is the right trade. If per-series heap
 ever matters, the index could store `EVENTS` offsets instead of cloned points:
 a self-contained follow-up that doesn't change this endpoint's candid shape.
@@ -119,7 +119,7 @@ Cross-ref: vici-app sparkline interim in PR #385.
   `event_id` ordering (jumbled seed sorted on rebuild), stable exclusive-cursor
   pagination across pages, the exact-boundary no-cursor case, `limit = 0`
   forward progress, the unknown-series empty case, and a live-execution test
-  asserting the write path (`internal_execute_trade`) populates the index, not
+  asserting the write path (`execute_trade_impl`) populates the index, not
   just the `post_upgrade` rebuild.
 
 Integration (pocket-ic) tests require the downloaded `ledger`/`index` wasm

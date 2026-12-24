@@ -72,8 +72,9 @@ service : {
   stable, deterministic page.
 - **Prior-window rank.** Each entry carries its rank in the immediately
   preceding period (last week / last month) so the FE can render the ↑/↓ delta.
-  `None` for the `AllTime` window (no prior period) or for a principal absent
-  from the prior period (a newcomer).
+  `None` for the `AllTime` window (no prior period) or, in a global query, for a
+  principal absent from the prior period (a newcomer). In a league every member
+  has a prior rank, an absent one that of a zero result.
 - **League rank.** With `members` set, only that set is ranked, in isolation,
   and **every** listed member is included (even one with no settlements in the
   window, with a zeroed aggregate), so "your rank within your league" covers the

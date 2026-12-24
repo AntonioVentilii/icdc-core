@@ -84,7 +84,7 @@ struct Engine {
     creator: Principal,             // immutable, always treated as admin
     admins: BTreeSet<Principal>,
     allowed_roles: BTreeSet<EngineRole>,
-    role_grants: Vec<RoleGrant>,    // audit trail
+    role_grants: Vec<RoleGrant>,    // the active grants
     social_limits: Option<SocialLimits>,
     trading_rules: Option<TradingRules>, // copied into each series the Engine creates
     created_at_ns: u64,
@@ -115,7 +115,7 @@ struct RoleGrant {
 }
 ```
 
-Every grant records who performed it and when, providing a full audit trail.
+Every active grant records who performed it and when. Revoking a role removes its record.
 
 ### allowed_roles Scoping
 

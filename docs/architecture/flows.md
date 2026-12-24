@@ -25,7 +25,7 @@ sequenceDiagram
     Admin->>Clearing: update_asset_price(TESTICP, $3.00)
 
     Note over Admin, Ledger: 3. Setup Series
-    Admin->>Registry: add_series(BTC/USD, Expiry, Call, Strike)
+    Admin->>Registry: add_series(BTC, Expiry, Call, Strike)
     Registry-->>Admin: Returns SeriesId
 ```
 

@@ -1,6 +1,6 @@
 # ADR 0001: Linear payoff type for forwards, NDFs, and futures
 
-- **Status**: Proposed
+- **Status**: Implemented (PR 1: `PayoffType::Linear` with its settlement cap). Margin, marks and liquidation follow [`docs/risk/margin-model.md`](../risk/margin-model.md), which replaces what this record says about them.
 - **Date**: 2026-07-08
 - **Deciders**: @antonioventilii
 - **Scope**: `shared`, `clearing`, `registry`
