@@ -35,7 +35,6 @@ struct Circle {
 impl Circle {
     fn new() -> Self {
         let env = TestSetup::with_icp();
-        env.setup_vusd();
         let owner = test_user(90);
 
         let created: CreateGroupResult = assert_ok_value(env.registry.update(
