@@ -1,9 +1,7 @@
 {
 	"rustup": {
-		"method": "curl",
-		"version": "1.28.1",
-		"url": "https://raw.githubusercontent.com/rust-lang/rustup/${VERSION}/rustup-init.sh",
-		"pipe": [["sh"]]
+		"note": "Installed by scripts/setup-rust",
+		"version": "1.28.1"
 	},
 	"rust": {
 		"method": "sh",
