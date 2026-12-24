@@ -117,4 +117,6 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `list.did.sh [REVISION]`: prints each canister built here with its `.did` file (the `src/` entries of `dfx.json`, at a git revision if given), one `<canister><TAB><path>` per line. Every script that walks the Candid interfaces (`lint.did.sh`, `check.did.compat.sh`, `check.did.live.sh`) reads them from it.
 - `check.did.live.sh <NETWORK>`: before a deploy, compares each `.did` with the interface installed on the network and exits 0 (compatible), 2 (a break: deploy it only with the force tick) or 1 (the check failed). `deploy.yml` runs it.
 - `build.index.args.sh`: the index init or upgrade argument; `RETRIEVE_BLOCKS_INTERVAL_SECONDS` is how often the index polls the ledger, on every network.
-- `build.*.sh`, `download.*.sh`, `did.sh`, `check.did.compat.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`, `send.tokens.sh`: one job each, called from `package.json` and CI.
+- `vusd.sh`: the symbol and the decimals of vUSD and `vusd_ledger_id` (its ledger on a network), for the scripts that build install arguments.
+- `list.sh.sh [--modified]`: the shell scripts of the repository, which `lint.sh.sh` and `format.sh.sh` walk.
+- `build.*.sh`, `download.*.sh`, `did.sh`, `check.did.compat.sh`, `format.*.sh`, `lint.*.sh`, `reinstall.sh`, `record.module-hashes.sh`: one job each, called from `package.json` and CI. `send.tokens.sh` is run by hand.

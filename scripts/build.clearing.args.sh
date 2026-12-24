@@ -17,16 +17,7 @@ fi
 ARG_FILE="$(jq -re '.canisters.clearing.init_arg_file' dfx.json)"
 mkdir -p "$(dirname "$ARG_FILE")"
 
-if [[ "$DFX_NETWORK" == "local" ]]; then
-  LEDGER_ID="$(dfx canister id ledger --network "$DFX_NETWORK" 2>/dev/null || true)"
-else
-  LEDGER_ID="$(jq -re ".ledger.\"$DFX_NETWORK\"" canister_ids.json 2>/dev/null || true)"
-fi
-if [[ -z "$LEDGER_ID" ]]; then
-  echo "ERROR: Cannot resolve canister id for 'ledger' on network '$DFX_NETWORK'."
-  echo "       Deploy the ledger (vUSD) first; clearing declares a dependency on it in dfx.json."
-  exit 1
-fi
+LEDGER_ID="$(vusd_ledger_id "$DFX_NETWORK")"
 
 # Anonymous principal (placeholder until EVM / signer canisters are wired).
 ANONYMOUS_PRINCIPAL="aaaaa-aa"

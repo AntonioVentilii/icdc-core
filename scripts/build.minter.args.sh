@@ -54,17 +54,8 @@ if [[ "$VARIANT" == "Upgrade" ]]; then
   exit 0
 fi
 
-# Init variant: resolve the ledger canister id the same way clearing does.
-if [[ "$DFX_NETWORK" == "local" ]]; then
-  LEDGER_ID="$(dfx canister id ledger --network "$DFX_NETWORK" 2>/dev/null || true)"
-else
-  LEDGER_ID="$(jq -re ".ledger.\"$DFX_NETWORK\"" canister_ids.json 2>/dev/null || true)"
-fi
-if [[ -z "$LEDGER_ID" ]]; then
-  echo "ERROR: Cannot resolve canister id for 'ledger' on network '$DFX_NETWORK'."
-  echo "       Deploy the ledger (vUSD) first; the minter mints through it."
-  exit 1
-fi
+source scripts/vusd.sh
+LEDGER_ID="$(vusd_ledger_id "$DFX_NETWORK")"
 
 # Authorized callers default to empty; populate via MINTER_AUTHORIZED_CALLERS
 # (comma-separated principals) or later with the `update_config` method.

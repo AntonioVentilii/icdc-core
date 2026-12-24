@@ -5,10 +5,6 @@ set -euo pipefail
 
 DIR=target/ic
 
-if [ ! -d "$DIR" ]; then
-  mkdir -p "$DIR"
-fi
-
 # dfx.json holds the release, so the ledger the tests install is the one a deploy installs.
 url() {
   jq -re ".canisters.$1.$2" dfx.json

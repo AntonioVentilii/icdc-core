@@ -5,10 +5,6 @@ set -euo pipefail
 
 DIR=target/ic
 
-if [ ! -d "$DIR" ]; then
-  mkdir "$DIR"
-fi
-
 IC_VERSION=6dcfafb491092704d374317d9a72a7ad2475d7c9
 
 scripts/download-immutable.sh "https://download.dfinity.systems/ic/$IC_VERSION/canisters/ledger-canister.wasm.gz" "$DIR"/icp_ledger.wasm.gz

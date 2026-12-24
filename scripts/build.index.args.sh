@@ -21,11 +21,8 @@ if ! dfx ping "$DFX_NETWORK" >/dev/null 2>&1; then
   exit 1
 fi
 
-if [[ "$DFX_NETWORK" == "local" ]]; then
-  CANISTER_ID_LEDGER="$(dfx canister id ledger)"
-else
-  CANISTER_ID_LEDGER="$(jq -re ".ledger.\"$DFX_NETWORK\"" canister_ids.json)"
-fi
+source "$(dirname "$0")/vusd.sh"
+CANISTER_ID_LEDGER="$(vusd_ledger_id "$DFX_NETWORK")"
 
 echo "Using Ledger canister ID: $CANISTER_ID_LEDGER"
 
