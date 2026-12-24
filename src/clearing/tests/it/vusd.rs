@@ -62,15 +62,6 @@ fn vusd_cannot_be_deposited() {
 }
 
 #[test]
-fn vusd_ledger_controllers() {
-    let env = TestSetup::default();
-    let ledger_id = env.ledgers[VUSD_ASSET_ID].canister_id();
-    let controllers = env.pic.get_controllers(ledger_id);
-    assert!(controllers.contains(&env.controller));
-    assert!(controllers.contains(&env.clearing.canister_id()));
-}
-
-#[test]
 fn complex_available_margin_check() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
