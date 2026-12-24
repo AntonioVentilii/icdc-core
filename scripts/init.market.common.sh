@@ -65,10 +65,9 @@ place_outcome_orders() {
     local BID_VAL=$((MID_VAL - OFFSET))
     local ASK_VAL=$((MID_VAL + OFFSET))
 
-    # Clamp BOTH sides into the [0.01, 0.99] tick range (in USD_DECIMALS minor
-    # units). A consensus-derived mid near 0 or 1 can otherwise push a bid above
-    # MAX_TICK or an ask below MIN_TICK, which submit_limit_order rejects, and a
-    # refused order stops the run.
+    # Keep BOTH sides within [0.01, 0.99] (in USD_DECIMALS minor units). A mid
+    # near 0 or 1 can otherwise put a bid at zero or below, or an ask above 1,
+    # which submit_limit_order rejects, and a refused order stops the run.
     local MIN_TICK=$((10 ** (USD_DECIMALS - 2)))
     local MAX_TICK=$((99 * (10 ** (USD_DECIMALS - 2))))
     [[ "$BID_VAL" -lt "$MIN_TICK" ]] && BID_VAL=$MIN_TICK
