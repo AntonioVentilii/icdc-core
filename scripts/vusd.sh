@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
-# What the scripts that build install arguments share, sourced by them. The clearing
-# reads amounts of the vUSD ledger, so the figures given to the two must agree.
+# What the scripts that build install arguments share, sourced by them. The configuration of the
+# clearing describes the vUSD ledger, so the symbol and the decimals given to the two are one.
 export VUSD_SYMBOL="vUSD"
 export VUSD_DECIMALS=8
 
