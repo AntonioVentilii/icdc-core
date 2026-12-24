@@ -532,7 +532,8 @@ type Event = record {
 	user : principal;
 	// Timestamp in nanoseconds since UNIX epoch.
 	timestamp : nat64;
-	// Identifies what happened: the rows of one trade, or of one position transfer, share it.
+	// Identifies what happened in this clearing: the rows of one trade, or of one side of a
+	// position transfer, share it.
 	event_id : nat64;
 	// The price at which the event occurred (if applicable).
 	price : Price;
@@ -1242,8 +1243,9 @@ type PendingReason = variant {
 	// The transfer was sent and its outcome is unknown: the call failed in
 	// transit or its answer could not be read.
 	OutcomeUnknown : record { error : AssetError };
-	// The ledger's history could not be read in this pass: the call failed or
-	// its answer made no sense. The next pass asks again.
+	// This pass could not settle the outcome from the ledger: its history has no
+	// reader, a call to read it or to ask whether the transfer expired failed, or
+	// an answer made no sense. The next pass asks again.
 	HistoryUnavailable : record { error : AssetError };
 	// The search of the ledger's history has not reached the tip yet; the
 	// next pass continues from `next_block`.
@@ -2434,11 +2436,12 @@ type TransferRejection = variant {
 	// A position the transfer touches is held by another transfer.
 	PositionInTransfer : PositionInTransfer
 };
-// What the retry schedule counts: each time a plan's transfer was sent, and each
-// time the ledger's history could not be read. A pass that only reads further
+// What the retry schedule counts: each attempt to send a plan's transfer, from the
+// moment it starts, and each time the ledger's history could not be read. A pass that only reads further
 // into the history is not counted, so a long search is not slowed down.
 type TransferRetry = record {
-	// Sends and failed readings so far, by the caller or by the automatic resume.
+	// Attempts started and failed readings so far, by the caller or by the automatic
+	// resume.
 	attempts : nat32;
 	// When the last one was, in nanoseconds since the epoch.
 	last_attempt_ns : nat64

@@ -74,7 +74,8 @@ impl EventType {
 /// A recorded event in the clearing system.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct Event {
-    /// Identifies what happened: the rows of one trade, or of one position transfer, share it.
+    /// Identifies what happened in this clearing: the rows of one trade, or of one side of a
+    /// position transfer, share it.
     pub event_id: u64,
     /// The principal of the clearing canister.
     pub clearing_id: Principal,

@@ -563,7 +563,8 @@ impl TransferState<'_> {
         }
     }
 
-    /// Counts a send, or a failed reading of the history, for the retry schedule.
+    /// Counts an attempt to send, or a failed reading of the history, for the retry
+    /// schedule.
     pub fn count_pass(&mut self) {
         let attempts = self
             .transfer_retry
@@ -587,12 +588,13 @@ pub const TRANSFER_RETRY_BASE_DELAY_NS: u64 = 5 * MINUTE_NS;
 /// The longest wait between two automatic passes.
 pub const TRANSFER_RETRY_MAX_DELAY_NS: u64 = 4 * HOUR_NS;
 
-/// What the retry schedule counts: each time a plan's transfer was sent, and each
-/// time the ledger's history could not be read. A pass that only reads further
+/// What the retry schedule counts: each attempt to send a plan's transfer, from the
+/// moment it starts, and each time the ledger's history could not be read. A pass that only reads further
 /// into the history is not counted, so a long search is not slowed down.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TransferRetry {
-    /// Sends and failed readings so far, by the caller or by the automatic resume.
+    /// Attempts started and failed readings so far, by the caller or by the automatic
+    /// resume.
     pub attempts: u32,
     /// When the last one was, in nanoseconds since the epoch.
     pub last_attempt_ns: u64,

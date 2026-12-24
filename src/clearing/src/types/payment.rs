@@ -96,8 +96,9 @@ pub enum PendingReason {
     /// The ledger refused this attempt, but an earlier one is unresolved, so
     /// nothing is undone before the ledger's history settles it.
     RefusedWhileUnresolved { error: AssetError },
-    /// The ledger's history could not be read in this pass: the call failed or
-    /// its answer made no sense. The next pass asks again.
+    /// This pass could not settle the outcome from the ledger: its history has no
+    /// reader, a call to read it or to ask whether the transfer expired failed, or
+    /// an answer made no sense. The next pass asks again.
     HistoryUnavailable { error: AssetError },
     /// The search of the ledger's history has not reached the tip yet; the
     /// next pass continues from `next_block`.
