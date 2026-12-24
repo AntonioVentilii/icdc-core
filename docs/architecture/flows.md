@@ -54,14 +54,14 @@ sequenceDiagram
 
 ### 2.2 Submit Market Order (Taker)
 
-Matches an existing limit order and executes the trade atomically.
+Fills an existing limit order, in full or for the quantity asked, and executes the trade atomically.
 
 ```mermaid
 sequenceDiagram
     participant Taker
     participant Clearing
 
-    Taker->>Clearing: submit_market_order(OrderId, TradeId)
+    Taker->>Clearing: submit_market_order(OrderId, TradeId, Qty?)
     Clearing->>Clearing: get_order(OrderId) from Internal Book
     Clearing->>Clearing: check_solvency(Taker)
     alt is_solvent
@@ -69,7 +69,7 @@ sequenceDiagram
         Note right of Clearing: Update Positions (Maker & Taker)
         Note right of Clearing: Update Cash Balances (PnL)
         Note right of Clearing: Release/Update Reserved Margin
-        Clearing->>Clearing: remove_order(OrderId) from Internal Book
+        Clearing->>Clearing: remove the order from the book, or shrink it when partly filled
         Clearing-->>Taker: Ok(True)
     else insufficient_margin
         Clearing-->>Taker: Err(InsufficientMargin)

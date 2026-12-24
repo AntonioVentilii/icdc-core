@@ -64,7 +64,7 @@ service : {
 ```
 
 - **Ranking metric.** Net realized PnL over the window (the signed sum of the
-  principal's `Settled` cashflows), descending. `win_count / settled_count`
+  cash the principal's settlements and redemptions realised), descending. `win_count / settled_count`
   gives the FE an accuracy figure without exposing the per-settlement breakdown.
 - **Competition ranking.** Equal-PnL principals share a rank and the next
   distinct PnL skips the tied positions (e.g. `1, 2, 2, 4`), so a tie reads as a
@@ -76,10 +76,10 @@ service : {
   principal absent from the prior period (a newcomer). In a league every member
   has a prior rank, an absent one that of a zero result.
 - **League rank.** With `members` set, only that set is ranked, in isolation,
-  and **every** listed member is included (even one with no settlements in the
+  and **every** listed member is included (even one with neither in the
   window, with a zeroed aggregate), so "your rank within your league" covers the
   full membership. With `members = None`, the global standings list only
-  principals who settled at least one position in the window.
+  principals with a settlement or a redemption in the window.
 - Guarded by `caller_is_not_anonymous`, matching `get_trade_history`,
   `list_settled_series`, and `list_series_trade_history`.
 - Pagination is **offset-based**: `start_after` is the number of entries already
@@ -123,7 +123,7 @@ Chosen design: a **per-`(window, period)` aggregate index**, mirroring the
   then ranks only the two relevant buckets (current + prior period):
   `O(bucket)` instead of `O(total events)`.
 - **Heap-only, rebuilt on upgrade.** The index is a pure projection of the
-  `Settled` rows in `EVENTS`, so it is **not** added to the persisted
+  `Settled` and `Redeemed` rows in `EVENTS`, so it is **not** added to the persisted
   `StableState`; `post_upgrade` reconstructs it via `rebuild_leaderboard` after
   `EVENTS` is restored. No stable-layout migration. Period bucketing is a
   deterministic function of each event's `timestamp`, so the rebuild reproduces
