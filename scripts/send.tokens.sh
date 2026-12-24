@@ -12,7 +12,8 @@ fi
 if [ -z "$2" ]; then
   AMOUNT_E8S=100_000_000 # 1 ICP
 else
-  AMOUNT_E8S=$(echo "$2 * 100000000" | bc)
+  # bc keeps the decimals of a fractional amount, and the ledger takes a whole number.
+  AMOUNT_E8S=$(echo "$2 * 100000000 / 1" | bc)
 fi
 
 DFX_NETWORK=local
