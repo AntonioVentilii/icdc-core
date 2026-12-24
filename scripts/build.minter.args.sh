@@ -37,7 +37,13 @@ VARIANT_OVERRIDE="${MINTER_ARGS_VARIANT:-auto}"
 case "$VARIANT_OVERRIDE" in
 init | Init) VARIANT="Init" ;;
 upgrade | Upgrade) VARIANT="Upgrade" ;;
-auto) VARIANT="$(scripts/check.canister.installed.sh minter "$DFX_NETWORK" --print-variant)" ;;
+auto)
+  if scripts/check.canister.installed.sh minter "$DFX_NETWORK"; then
+    VARIANT="Upgrade"
+  else
+    VARIANT="Init"
+  fi
+  ;;
 *)
   echo "ERROR: invalid MINTER_ARGS_VARIANT='${VARIANT_OVERRIDE}' (expected: init|upgrade|auto)"
   exit 1
