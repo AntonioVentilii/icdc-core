@@ -219,7 +219,7 @@ pub fn http_request(HttpRequest { method, url, .. }: HttpRequest) -> HttpRespons
 #[cfg(test)]
 mod tests {
     use candid::Principal;
-    use shared::types::{BalanceDomain, Price, SeriesId};
+    use shared::types::{Asset, BalanceDomain, CollateralAssetConfig, Price, SeriesId};
 
     use super::{metrics, stats};
     use crate::{
@@ -298,5 +298,46 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("clearing_trade_count_total 1\n"), "{text}");
+    }
+
+    /// Two ids on one ledger, as an asset listed twice for two sets of domains.
+    #[test]
+    fn balances_of_one_asset_under_two_ids_add_up() {
+        let ledger = Principal::from_slice(&[7]);
+        COLLATERAL_ASSETS.with(|assets| {
+            let mut assets = assets.borrow_mut();
+            assets.clear();
+            for id in ["ONE", "TWO"] {
+                assets.insert(
+                    id.to_owned(),
+                    CollateralAssetConfig {
+                        asset_id: id.to_owned(),
+                        asset: Asset::Icrc(ledger),
+                        symbol: id.to_owned(),
+                        decimals: 8,
+                        is_enabled: true,
+                        oracle_id: None,
+                        allowed_balance_domains: vec![BalanceDomain::Settlement],
+                    },
+                );
+            }
+        });
+        ACCOUNT_STATES.with(|accounts| {
+            let mut state = AccountState::new(user(1));
+            state.set_balance(BalanceDomain::Settlement, "ONE".to_owned(), 1_000_000);
+            state.set_balance(BalanceDomain::Settlement, "TWO".to_owned(), 234_567);
+            let mut accounts = accounts.borrow_mut();
+            accounts.clear();
+            accounts.insert(user(1), state);
+        });
+
+        let text = metrics();
+
+        assert!(
+            text.contains(&format!(
+                "clearing_total_margin_balance{{asset=\"{ledger}\"}} 1234567\n"
+            )),
+            "{text}"
+        );
     }
 }
