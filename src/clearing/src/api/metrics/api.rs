@@ -28,7 +28,8 @@ pub fn stats() -> Stats {
     // --- POSITIONS & OPEN INTEREST ---
     let (total_open_interest, total_reserved_margin) = POSITIONS.with(|p| {
         let p = p.borrow();
-        let oi: u128 = p.values().map(|v| v.net_qty.unsigned_abs()).sum();
+        // Every contract has a long and a short, and the long stands for it.
+        let oi: u128 = p.values().map(|v| v.net_qty.max(0).unsigned_abs()).sum();
         let reserved: u128 = p.values().map(|v| v.reserved_margin_usd).sum();
         (oi, reserved)
     });
@@ -120,7 +121,7 @@ pub fn metrics() -> String {
     let mut metrics = String::new();
 
     metrics.push_str(
-        "# HELP clearing_open_interest Total absolute open interest across all series.\n",
+        "# HELP clearing_open_interest Open contracts across all series, each counted once.\n",
     );
     metrics.push_str("# TYPE clearing_open_interest gauge\n");
     // The inner integer: a `Nat` prints with `_` between the thousands, which Prometheus rejects.
@@ -292,7 +293,7 @@ mod tests {
 
         let text = metrics();
 
-        assert!(text.contains("clearing_open_interest 3000\n"), "{text}");
+        assert!(text.contains("clearing_open_interest 1500\n"), "{text}");
         assert!(
             text.contains("clearing_total_collateral_locked 15000000\n"),
             "{text}"
