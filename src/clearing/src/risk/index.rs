@@ -150,13 +150,8 @@ pub struct UnderlyingIndex {
 
 /// `|value / reference - 1| <= limit`, for a positive `reference`.
 fn within(value: Fixed, reference: Fixed, limit: Fixed) -> Result<bool, FixedError> {
-    let diff = value
-        .raw()
-        .checked_sub(reference.raw())
-        .ok_or(FixedError::Overflow)?
-        .checked_abs()
-        .ok_or(FixedError::Overflow)?;
-    Ok(Fixed::from_raw(diff) <= reference.checked_mul(limit)?)
+    let diff = value.checked_sub(reference)?.checked_abs()?;
+    Ok(diff <= reference.checked_mul(limit)?)
 }
 
 impl UnderlyingIndex {

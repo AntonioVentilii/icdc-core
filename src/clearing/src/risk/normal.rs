@@ -99,21 +99,12 @@ fn fraction(x: Fixed) -> Result<Fixed, FixedError> {
 #[cfg(test)]
 mod tests {
     use super::{norm_cdf, norm_pdf};
-    use crate::risk::fixed::{Fixed, SCALE};
+    use crate::risk::fixed::{tests::assert_close, Fixed, SCALE};
 
     /// The documented error bound of [`norm_cdf`], `5 x 10^-11`, in raw units.
     const CDF_TOLERANCE: i128 = 50;
     /// The documented error bound of [`norm_pdf`], `10^-11`, in raw units.
     const PDF_TOLERANCE: i128 = 10;
-
-    fn assert_close(actual: Fixed, expected_raw: i128, tolerance_raw: i128) {
-        let diff = (actual.raw() - expected_raw).abs();
-        assert!(
-            diff <= tolerance_raw,
-            "expected {expected_raw}, got {}, diff {diff}",
-            actual.raw()
-        );
-    }
 
     #[test]
     fn the_distribution_matches_reference_values() {
