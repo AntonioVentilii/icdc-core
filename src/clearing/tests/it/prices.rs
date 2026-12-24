@@ -302,8 +302,11 @@ impl<'a> Prices<'a> {
     }
 }
 
-fn dollars(n: u128) -> DecimalValue {
-    DecimalValue::new(n * 1_000_000_000_000, 12)
+/// `10^12`: the scale of every figure of the risk engine.
+pub(crate) const SCALE: u128 = 1_000_000_000_000;
+
+pub(crate) fn dollars(n: u128) -> DecimalValue {
+    DecimalValue::new(n * SCALE, 12)
 }
 
 /// The index follows the Exchange Rate Canister and prices the collateral mapped to it; from its

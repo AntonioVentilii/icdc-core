@@ -21,7 +21,8 @@ use shared::{
 };
 
 use crate::{
-    prices::{accepted, trade, Prices},
+    marks::SPOT,
+    prices::{accepted, dollars, trade, Prices, SCALE},
     utils::{
         assertions::assert_unauthorized,
         test_environment::{test_user, TestSetup},
@@ -30,10 +31,6 @@ use crate::{
     },
 };
 
-/// `10^12`: the scale of every figure a stressed loss carries.
-const SCALE: u128 = 1_000_000_000_000;
-/// The index of the tests: 10 USD per BTC, so prices fit the cap of the test `Linear` series.
-const SPOT: u64 = 10;
 /// 12 March 2020, in days since the Unix epoch.
 const BLACK_THURSDAY: u32 = 18_333;
 /// Days of synthetic history, which ends 60 days before the day it is loaded.
@@ -182,10 +179,6 @@ fn id_of(result: RiskIdResult) -> u64 {
         RiskIdResult::Ok(id) => id,
         RiskIdResult::Err(error) => panic!("expected an id, got {error:?}"),
     }
-}
-
-fn dollars(n: u128) -> DecimalValue {
-    DecimalValue::new(n * SCALE, 12)
 }
 
 fn btc_losses(losses: &PortfolioStressView) -> &UnderlyingStressLossView {

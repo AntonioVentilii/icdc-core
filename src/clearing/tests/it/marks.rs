@@ -22,7 +22,7 @@ use shared::{
 };
 
 use crate::{
-    prices::{accepted, Prices},
+    prices::{accepted, Prices, SCALE},
     utils::{
         test_environment::{test_user, TestSetup},
         trade_helper::{
@@ -32,10 +32,8 @@ use crate::{
     },
 };
 
-/// `10^12`: the scale of every figure a mark carries.
-const SCALE: u128 = 1_000_000_000_000;
 /// The index of the tests: 10 USD per BTC, so prices fit the cap of the test `Linear` series.
-const SPOT: u64 = 10;
+pub(crate) const SPOT: u64 = 10;
 
 fn percent(n: i128) -> SignedDecimalValue {
     SignedDecimalValue {
