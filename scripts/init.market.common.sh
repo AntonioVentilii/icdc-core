@@ -190,8 +190,9 @@ get_title() {
   grep "^$SID|" "$TMP_TITLES" | head -n1 | cut -d'|' -f2- || echo "Unknown Market"
 }
 
+# Safe in an EXIT trap set before the fetch: a file not created yet has no path.
 cleanup_market_tmps() {
-  rm -f "$TMP_CAT_INFO" "$TMP_TITLES" "$TMP_SCALAR"
+  rm -f "${TMP_CAT_INFO:-}" "${TMP_TITLES:-}" "${TMP_SCALAR:-}"
 }
 
 # Echo the collateral required (in ledger base units) to back every ladder.

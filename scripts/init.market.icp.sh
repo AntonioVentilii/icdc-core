@@ -35,8 +35,6 @@ fi
 echo "Using token: $TARGET_SYMBOL (${TARGET_DOMAIN})"
 
 # --- 1. FETCH + PARSE ACTIVE MARKETS ---
-# Set before the trap, which may run before the fetch has created any of them.
-TMP_TITLES="" TMP_SCALAR="" TMP_CAT_INFO=""
 trap cleanup_market_tmps EXIT
 fetch_and_parse_markets || exit 0
 
