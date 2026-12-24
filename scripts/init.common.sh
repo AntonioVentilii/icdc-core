@@ -3,16 +3,17 @@
 # --- SHARED CONFIGURATION ---
 
 # Canister IDs
-REGISTRY_CANISTER=$(dfx canister id registry --network "$NETWORK" 2>/dev/null)
+# A lookup that finds nothing fails, which would stop the script before it says what is missing.
+REGISTRY_CANISTER=$(dfx canister id registry --network "$NETWORK" 2>/dev/null || true)
 if [[ -z "$REGISTRY_CANISTER" ]]; then
-  echo "Error: Could not find registry canister ID."
+  echo "Error: Could not find registry canister ID for network $NETWORK. Is it deployed?"
   exit 1
 fi
 export REGISTRY_CANISTER
 
-CLEARING_CANISTER=$(dfx canister id clearing --network "$NETWORK" 2>/dev/null)
+CLEARING_CANISTER=$(dfx canister id clearing --network "$NETWORK" 2>/dev/null || true)
 if [[ -z "$CLEARING_CANISTER" ]]; then
-  echo "Error: Could not find clearing canister ID."
+  echo "Error: Could not find clearing canister ID for network $NETWORK. Is it deployed?"
   exit 1
 fi
 export CLEARING_CANISTER
@@ -50,7 +51,7 @@ export VICI_XP_TRANSFER_FEE=1
 # vUSD: configured on the clearing canister via install/init `Config.internal_ledger` (build args).
 # Do not use register_icrc_asset for vUSD: it is internal accounting, not user collateral.
 # vUSD Configuration
-VUSD_LEDGER_ID=$(dfx canister id ledger --network "$NETWORK" 2>/dev/null)
+VUSD_LEDGER_ID=$(dfx canister id ledger --network "$NETWORK" 2>/dev/null || true)
 if [[ -n "$VUSD_LEDGER_ID" ]]; then
   export VUSD_SYMBOL="vUSD"
   export VUSD_LEDGER="$VUSD_LEDGER_ID"

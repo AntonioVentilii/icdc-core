@@ -10,6 +10,12 @@ echo "Initializing ICDC Registry on network: $NETWORK"
 echo "Registry: $REGISTRY_CANISTER"
 echo "Principal: $PRINCIPAL"
 
+# Prints the id of the engine named "Default", or nothing when there is none.
+default_engine_id() {
+  dfx canister call registry list_engines --query --output json --network "$NETWORK" |
+    jq -r '.[] | select(.name == "Default") | .engine_id'
+}
+
 # 1. Register default engine with Creator + OracleAdmin roles
 echo "Registering default engine..."
 REGISTER_RESULT=$(dfx canister call registry register_engine "(record {
@@ -20,25 +26,26 @@ REGISTER_RESULT=$(dfx canister call registry register_engine "(record {
     allowed_roles = vec { variant { Creator }; variant { OracleAdmin } }
 })" --network "$NETWORK")
 
-ENGINE_ID=$(echo "$REGISTER_RESULT" | grep -Eo '"[^"]*"' | head -1 | tr -d '"')
+ensure_accepted "The default engine" "$REGISTER_RESULT" EngineAlreadyExists
+ENGINE_ID=$(default_engine_id)
 if [ -z "$ENGINE_ID" ]; then
-  echo "ERROR: Failed to register engine. Response: $REGISTER_RESULT"
+  echo "ERROR: No engine is named \"Default\". Response to its registration: $REGISTER_RESULT"
   exit 1
 fi
-echo "Registered engine: $ENGINE_ID"
+echo "Default engine: $ENGINE_ID"
 
 # 2. Grant Creator role to deploying principal
 echo "Granting Creator role..."
-dfx canister call registry grant_engine_role "(record {
+GRANT_RESULT=$(dfx canister call registry grant_engine_role "(record {
     engine_id = \"$ENGINE_ID\";
     grantee = principal \"$PRINCIPAL\";
     role = variant { Creator }
-})" --network "$NETWORK" >/dev/null
+})" --network "$NETWORK")
+ensure_accepted "The Creator role" "$GRANT_RESULT" RoleAlreadyGranted
 
 # 3. Add Oracle
 echo "Adding TRADE_ORACLE..."
-# Ignore "OracleAlreadyExists"
-dfx canister call registry add_oracle "(record { 
+ORACLE_RESULT=$(dfx canister call registry add_oracle "(record { 
     oracle_id = \"TRADE_ORACLE\"; 
     metadata = record { 
         name = \"Test Oracle\"; 
@@ -46,6 +53,7 @@ dfx canister call registry add_oracle "(record {
         website = null 
     }; 
     authorized_principals = vec { principal \"$PRINCIPAL\" } 
-})" --network "$NETWORK" 2>/dev/null || true
+})" --network "$NETWORK")
+ensure_accepted "The oracle" "$ORACLE_RESULT" OracleAlreadyExists
 
 echo "ICDC Registry initialized successfully."

@@ -61,8 +61,8 @@ place_outcome_orders() {
 
     # Clamp BOTH sides into the [0.01, 0.99] tick range (in USD_DECIMALS minor
     # units). A consensus-derived mid near 0 or 1 can otherwise push a bid above
-    # MAX_TICK or an ask below MIN_TICK, which submit_limit_order rejects and
-    # (under set -e) would abort the run.
+    # MAX_TICK or an ask below MIN_TICK, which submit_limit_order rejects, and a
+    # refused order stops the run.
     local MIN_TICK=$((10 ** (USD_DECIMALS - 2)))
     local MAX_TICK=$((99 * (10 ** (USD_DECIMALS - 2))))
     [[ "$BID_VAL" -lt "$MIN_TICK" ]] && BID_VAL=$MIN_TICK
@@ -75,13 +75,16 @@ place_outcome_orders() {
     local OASK
     OASK=$(openssl rand -hex 8)
     local QTY=$ORDER_QTY
+    local ANSWER
 
     local OARG="$OID"
     if [[ "$OID" != "null" ]]; then OARG="opt \"$OID\""; fi
 
     echo "      Level $i: Buy @ $BID_VAL, Sell @ $ASK_VAL"
-    dfx canister call clearing submit_limit_order "(record { qty = $QTY : int; outcome_id = $OARG; series_id = \"$SID\"; side = variant { Buy }; order_id = \"$OBID\"; price = record { decimal = record { value = $BID_VAL : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null }; })" --network "$NETWORK"
-    dfx canister call clearing submit_limit_order "(record { qty = $QTY : int; outcome_id = $OARG; series_id = \"$SID\"; side = variant { Sell }; order_id = \"$OASK\"; price = record { decimal = record { value = $ASK_VAL : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null }; })" --network "$NETWORK"
+    ANSWER=$(dfx canister call clearing submit_limit_order "(record { qty = $QTY : int; outcome_id = $OARG; series_id = \"$SID\"; side = variant { Buy }; order_id = \"$OBID\"; price = record { decimal = record { value = $BID_VAL : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null }; })" --network "$NETWORK")
+    ensure_accepted "The buy order" "$ANSWER"
+    ANSWER=$(dfx canister call clearing submit_limit_order "(record { qty = $QTY : int; outcome_id = $OARG; series_id = \"$SID\"; side = variant { Sell }; order_id = \"$OASK\"; price = record { decimal = record { value = $ASK_VAL : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null }; })" --network "$NETWORK")
+    ensure_accepted "The sell order" "$ANSWER"
   done
 }
 
@@ -243,18 +246,22 @@ deposit_all_collateral() {
   [[ "$deposit_amount" -lt 0 ]] && deposit_amount=0
 
   echo "  Approving Clearing to spend $approve_amount base units of $symbol..."
-  dfx canister call "$ledger" icrc2_approve "(record {
+  local approval
+  approval=$(dfx canister call "$ledger" icrc2_approve "(record {
     amount = $approve_amount : nat;
     spender = record { owner = principal \"$CLEARING_CANISTER\" };
-})" --network "$NETWORK"
+})" --network "$NETWORK")
+  ensure_accepted "The approval" "$approval"
 
   echo "  Executing deposit_collateral on Clearing..."
-  dfx canister call clearing deposit_collateral "(record {
+  local answer
+  answer=$(dfx canister call clearing deposit_collateral "(record {
     amount = $deposit_amount : nat;
     asset_id = \"$symbol\";
     deposit_id = \"$did\";
     domain = $domain;
-})" --network "$NETWORK"
+})" --network "$NETWORK")
+  ensure_accepted "The deposit of $symbol" "$answer"
 }
 
 # Echo a random mid in USD_DECIMALS minor units, in [MID_MIN, MID_MAX] percent.

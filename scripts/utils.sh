@@ -32,6 +32,19 @@ check_network() {
   exit 1
 }
 
+# Stops the script when a canister refused a call. `dfx canister call` exits 0 on an `Err` answer,
+# which is a value like any other to it. `accepted` names an error that means the work was already
+# done, so that a second run goes on.
+# Usage: ensure_accepted WHAT ANSWER [ACCEPTED_ERROR]
+ensure_accepted() {
+  local what=$1 answer=$2 accepted=${3:-}
+
+  [[ "$answer" == *"Err"* ]] || return 0
+  [[ -z "$accepted" || "$answer" != *"$accepted"* ]] || return 0
+  echo "ERROR: $what was refused: $answer" >&2
+  exit 1
+}
+
 # Parse basic arguments to find network
 while [[ $# -gt 0 ]]; do
   case $1 in

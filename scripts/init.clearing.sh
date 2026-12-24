@@ -4,20 +4,6 @@ source "$(dirname "$0")/utils.sh" "$@"
 
 source "$(dirname "$0")/init.common.sh"
 
-if [[ -z "$CLEARING_CANISTER" ]]; then
-  echo "Error: Could not find clearing canister ID for network $NETWORK. Is it deployed?"
-  exit 1
-fi
-
-if [[ -z "$REGISTRY_CANISTER" ]]; then
-  if [[ "$NETWORK" == "staging" ]]; then
-    REGISTRY_CANISTER="g5pxl-pyaaa-aaaaj-qqhoq-cai"
-  else
-    echo "Error: Could not find registry canister ID for network $NETWORK."
-    exit 1
-  fi
-fi
-
 echo "Initializing ICDC Clearing Framework on network: $NETWORK"
 echo "Clearing: $CLEARING_CANISTER"
 echo "Registry: $REGISTRY_CANISTER"
@@ -140,7 +126,7 @@ dfx canister call clearing update_asset_price "(record {
 #    Not collateral; no register_icrc_asset. Equity uses cash_balances_usd (USD), not vUSD metrics,
 #    and user vUSD token balances are not in the collateral map, so seeding ASSET_METRICS for vUSD
 #    here is unnecessary. Call update_asset_metrics yourself only if ops tooling wants a row.
-if [[ -n "$VUSD_LEDGER" ]]; then
+if [[ -n "${VUSD_LEDGER:-}" ]]; then
   # 7. Add Clearing as controller of vUSD Ledger
   echo "Guaranteeing Clearing canister as controller of $VUSD_SYMBOL Ledger..."
   # Fetch current controllers and add clearing if not already present
