@@ -22,11 +22,11 @@ approve + merge the release PR ──▶ main
 
 ## Workflows
 
-| Workflow             | Trigger                                               | Purpose                                                                                                             |
-| -------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `release-please.yml` | push to `main`, manual                                | Maintain the release PR; on merge, create tag + Release + notes.                                                    |
-| `release.yml`        | GitHub Release `released`, manual                     | Build the WASMs + candid of the canisters and attach them, with the downloaded ledger and index, as release assets. |
-| `deploy.yml`         | push to `main` (→ staging), `v*` tag (→ prod), manual | `dfx deploy` to the target network, then record the installed module hashes.                                        |
+| Workflow             | Trigger                                               | Purpose                                                                                                                      |
+| -------------------- | ----------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| `release-please.yml` | push to `main`, manual                                | Maintain the release PR; on merge, create tag + Release + notes.                                                             |
+| `release.yml`        | GitHub Release `released`, manual                     | Build the WASMs + candid of the canisters and, on a tag, attach them with the downloaded ledger and index as release assets. |
+| `deploy.yml`         | push to `main` (→ staging), `v*` tag (→ prod), manual | `dfx deploy` to the target network, then record the installed module hashes.                                                 |
 
 Conventional Commit PR titles (which feed the changelog) are enforced by the
 `pr-title` job in `checks.yml`.

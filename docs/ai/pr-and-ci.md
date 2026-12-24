@@ -209,7 +209,7 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 | `tests.yml`   | `unit`                      | `npm run test:unit` (`cargo test --lib --bins`).                                                                                                                                                                                      |
 | `tests.yml`   | `integration`               | `npm run build` then `npm run test:integration -- --shard N/M`: one parallel job per slice of the suite.                                                                                                                              |
 | `tests.yml`   | `tests-pass`                | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                                                                  |
-| `release.yml` | `wasm`, `candid`, `release` | Triggered by a published GitHub Release (`release: released`) or `workflow_dispatch`. Builds the WASM and `*.did` artifacts and attaches them to the Release.                                                                         |
+| `release.yml` | `wasm`, `candid`, `release` | Triggered by a published GitHub Release (`release: released`) or `workflow_dispatch`. Builds the WASM and `*.did` artifacts and, when it runs on a tag, attaches them to the Release.                                                 |
 
 The `Prepare` composite action (`.github/actions/prepare`) installs
 the rust toolchain (`rust-toolchain.toml`), npm deps, `cargo-binstall`,

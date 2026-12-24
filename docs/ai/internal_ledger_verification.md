@@ -12,7 +12,7 @@ How the clearing uses `vUSD`, its internal accounting unit, and where each prope
 
 ## Margin is reserved, not deducted
 
-Opening a position or resting an order raises `reserved_margins_usd` and leaves cash and equity as they are; what is free is equity minus the reservation. The tests of [`vusd.rs`](../../src/clearing/tests/it/vusd.rs) check cash, equity and available margin after a trade.
+Raising a reservation, for a position or a resting order, changes `reserved_margins_usd` and takes nothing from cash; what is free is equity minus the reservation. What a trade does move in cash is its own profit or loss and the premium of an option. The tests of [`vusd.rs`](../../src/clearing/tests/it/vusd.rs) check cash, equity and available margin after a trade.
 
 ## The clearing controls the ledger
 
