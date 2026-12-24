@@ -1,3 +1,5 @@
+use shared::{constants::USD_DECIMALS, types::Price};
+
 use crate::{
     payoffs::types::RoundingMode,
     types::errors::AmountOverflow,
@@ -40,6 +42,24 @@ pub(crate) fn scale_price(
         Shift::Up(places) => mul(value, pow10(places)?),
         Shift::Down(places) => Ok(divide(value, pow10(places)?, mode)),
     }
+}
+
+/// One US dollar in USD base units: what a contract of a Binary or Categorical series pays at most.
+pub(crate) fn one_usd() -> u128 {
+    10_u128.pow(u32::from(USD_DECIMALS))
+}
+
+/// A price in USD base units.
+///
+/// # Errors
+/// [`AmountOverflow`] when it does not fit.
+pub(crate) fn price_in_usd(price: &Price, mode: RoundingMode) -> Result<u128, AmountOverflow> {
+    scale_price(
+        price.value(),
+        u32::from(USD_DECIMALS),
+        u32::from(price.decimals()),
+        mode,
+    )
 }
 
 #[cfg(test)]

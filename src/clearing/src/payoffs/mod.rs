@@ -6,12 +6,9 @@ use core::cmp::Ordering;
 
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-use shared::{
-    constants::USD_DECIMALS,
-    types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SettlementInput},
-};
+use shared::types::{BalanceDomain, OutcomeId, PayoffType, Price, Series, SettlementInput};
 pub(crate) use types::RoundingMode;
-pub(crate) use utils::scale_price;
+pub(crate) use utils::{one_usd, price_in_usd, scale_price};
 
 use crate::{
     types::{errors::AmountOverflow, margin::Position},
@@ -56,82 +53,37 @@ pub fn get_unit_payoff(
         return Ok(0);
     }
 
-    let asset_decimals = u32::from(USD_DECIMALS);
-
     match series.payoff_type {
-        PayoffType::Binary | PayoffType::Call | PayoffType::Put => {
-            let SettlementInput::Price(settlement_price) = settlement else {
-                return Err(PayoffError::InvalidSettlementType);
-            };
+        // The per-unit LONG payout is the resolved price, between 0 and 1 unit. Floor for system
+        // safety (never pay out more than 1 unit due to rounding), and clamp to 1 unit: the
+        // short's payout is derived as `1 - unit` in `get_settlement_value`, which saturates at
+        // zero, so an oracle price above 1 would otherwise pay the long more than the two legs
+        // reserved between them.
+        PayoffType::Binary => {
+            let price = settlement_price(settlement)?;
+            Ok(price_in_usd(price, RoundingMode::Floor)?.min(one_usd()))
+        }
 
-            let source_precision = u32::from(settlement_price.decimals());
-            let price_value = settlement_price.value();
+        // Vanilla Call: max(S - K, 0)
+        PayoffType::Call => {
+            let price = settlement_price(settlement)?;
+            let intrinsic = price
+                .value()
+                .saturating_sub(strike_at_precision_of(series, price)?);
+            Ok(price_in_usd(
+                &Price::new(intrinsic, price.decimals()),
+                RoundingMode::Floor,
+            )?)
+        }
 
-            match series.payoff_type {
-                PayoffType::Binary => {
-                    // Binary Payoff: the per-unit LONG payout is the resolved
-                    // price, between 0 and 1 unit. Floor for system safety
-                    // (never pay out more than 1 unit due to rounding), and
-                    // clamp to 1 unit: the short's payout is derived as
-                    // `1 - unit` in `get_settlement_value`, which saturates at
-                    // zero, so an oracle price above 1 would otherwise pay the
-                    // long more than the two legs reserved between them.
-                    let unit = 10_u128.pow(asset_decimals);
-                    Ok(scale_price(
-                        price_value,
-                        asset_decimals,
-                        source_precision,
-                        RoundingMode::Floor,
-                    )?
-                    .min(unit))
-                }
-
-                PayoffType::Call => {
-                    // Vanilla Call: max(S - K, 0)
-                    let strike = series.strike.as_ref().ok_or(PayoffError::MissingStrike)?;
-                    let strike_price_value = scale_price(
-                        strike.value(),
-                        source_precision,
-                        u32::from(strike.decimals()),
-                        RoundingMode::Floor,
-                    )?;
-
-                    let raw_payoff = settlement_price.value().saturating_sub(strike_price_value);
-
-                    Ok(scale_price(
-                        raw_payoff,
-                        asset_decimals,
-                        source_precision,
-                        RoundingMode::Floor,
-                    )?)
-                }
-
-                PayoffType::Put => {
-                    // Vanilla Put: max(K - S, 0)
-                    let strike = series.strike.as_ref().ok_or(PayoffError::MissingStrike)?;
-                    let strike_price_value = scale_price(
-                        strike.value(),
-                        source_precision,
-                        u32::from(strike.decimals()),
-                        RoundingMode::Floor,
-                    )?;
-
-                    let raw_payoff = strike_price_value.saturating_sub(settlement_price.value());
-
-                    Ok(scale_price(
-                        raw_payoff,
-                        asset_decimals,
-                        source_precision,
-                        RoundingMode::Floor,
-                    )?)
-                }
-
-                #[expect(
-                    clippy::unreachable,
-                    reason = "baseline of the quality gate: return an error instead, see docs/ai/patterns.md"
-                )]
-                PayoffType::Categorical | PayoffType::Linear => unreachable!(),
-            }
+        // Vanilla Put: max(K - S, 0)
+        PayoffType::Put => {
+            let price = settlement_price(settlement)?;
+            let intrinsic = strike_at_precision_of(series, price)?.saturating_sub(price.value());
+            Ok(price_in_usd(
+                &Price::new(intrinsic, price.decimals()),
+                RoundingMode::Floor,
+            )?)
         }
 
         PayoffType::Categorical => {
@@ -139,44 +91,52 @@ pub fn get_unit_payoff(
                 return Err(PayoffError::InvalidSettlementType);
             };
 
-            let unit_payoff = 10_u128.pow(asset_decimals);
-
             match outcome_id {
-                Some(id) if id == resolved_id => Ok(unit_payoff),
+                Some(id) if id == resolved_id => Ok(one_usd()),
                 _ => Ok(0),
             }
         }
 
+        // Linear (forward/NDF/future): the per-unit LONG gross payout is the fixing `S_T`, clamped
+        // to `[0, cap]`. The short's gross payout is derived as `cap - unit` in
+        // `get_settlement_value`, so clamping here guarantees long + short net to zero even if the
+        // oracle prints outside the band. Floor for system safety (never overpay).
         PayoffType::Linear => {
-            // Linear (forward/NDF/future): the per-unit LONG gross payout is the
-            // fixing `S_T`, clamped to `[0, cap]`. The short's gross payout is
-            // derived as `cap - unit` in `get_settlement_value`, so clamping here
-            // guarantees long + short net to zero even if the oracle prints
-            // outside the band. Floor for system safety (never overpay).
-            let SettlementInput::Price(settlement_price) = settlement else {
-                return Err(PayoffError::InvalidSettlementType);
-            };
-            let cap = series
-                .settlement_cap
-                .as_ref()
-                .ok_or(PayoffError::MissingSettlementCap)?;
-
-            let settle_scaled = scale_price(
-                settlement_price.value(),
-                asset_decimals,
-                u32::from(settlement_price.decimals()),
-                RoundingMode::Floor,
-            )?;
-            let cap_scaled = scale_price(
-                cap.value(),
-                asset_decimals,
-                u32::from(cap.decimals()),
-                RoundingMode::Floor,
-            )?;
-
-            Ok(settle_scaled.min(cap_scaled))
+            let price = settlement_price(settlement)?;
+            let cap_usd = settlement_cap_usd(series)?;
+            Ok(price_in_usd(price, RoundingMode::Floor)?.min(cap_usd))
         }
     }
+}
+
+/// The price a series that settles on one was given.
+fn settlement_price(settlement: &SettlementInput) -> Result<&Price, PayoffError> {
+    match settlement {
+        SettlementInput::Price(price) => Ok(price),
+        SettlementInput::Outcome(_) => Err(PayoffError::InvalidSettlementType),
+    }
+}
+
+/// The strike of an option at the decimals of the settlement `price`, so the two are subtracted
+/// before the result is rounded.
+fn strike_at_precision_of(series: &Series, price: &Price) -> Result<u128, PayoffError> {
+    let strike = series.strike.as_ref().ok_or(PayoffError::MissingStrike)?;
+    Ok(scale_price(
+        strike.value(),
+        u32::from(price.decimals()),
+        u32::from(strike.decimals()),
+        RoundingMode::Floor,
+    )?)
+}
+
+/// The settlement cap of a `Linear` series in USD base units. The settlement clamp and the margin
+/// of a short both read it, so rounding leaves nothing between a payout and what was reserved.
+fn settlement_cap_usd(series: &Series) -> Result<u128, PayoffError> {
+    let cap = series
+        .settlement_cap
+        .as_ref()
+        .ok_or(PayoffError::MissingSettlementCap)?;
+    Ok(price_in_usd(cap, RoundingMode::Floor)?)
 }
 
 /// Calculates the value of a position at settlement, in USD base units: what the account receives
@@ -206,9 +166,6 @@ pub fn get_settlement_value(
     }
 
     let qty = position.net_qty;
-    let asset_decimals = u32::from(USD_DECIMALS);
-    let max_payoff = 10_u128.pow(asset_decimals);
-
     let unit_payoff = get_unit_payoff(series, &position.outcome_id, settlement)?;
 
     let payout = match series.payoff_type {
@@ -221,7 +178,7 @@ pub fn get_settlement_value(
             } else {
                 // Short on losing outcome: receives their 1 unit collateral back (1 - 0 = 1).
                 // Short on winning outcome: pays out their 1 unit (1 - 1 = 0).
-                notional(qty, max_payoff.saturating_sub(unit_payoff))?
+                notional(qty, one_usd().saturating_sub(unit_payoff))?
             }
         }
         PayoffType::Linear => {
@@ -232,21 +189,10 @@ pub fn get_settlement_value(
             // `unit_payoff` is `S*` (already clamped to [0, cap]). The signed PnL
             // is realised downstream as `payout − reserved_margin` in
             // `api/settlement/api.rs`.
-            let cap = series
-                .settlement_cap
-                .as_ref()
-                .ok_or(PayoffError::MissingSettlementCap)?;
-            let cap_scaled = scale_price(
-                cap.value(),
-                asset_decimals,
-                u32::from(cap.decimals()),
-                RoundingMode::Floor,
-            )?;
-
             if qty >= 0 {
                 notional(qty, unit_payoff)?
             } else {
-                notional(qty, cap_scaled.saturating_sub(unit_payoff))?
+                notional(qty, settlement_cap_usd(series)?.saturating_sub(unit_payoff))?
             }
         }
         PayoffType::Call | PayoffType::Put => {
@@ -271,13 +217,7 @@ pub fn get_trade_premium(series: &Series, price: &Price, qty: i128) -> Result<u1
         return Ok(0);
     }
 
-    let price_usd = scale_price(
-        price.value(),
-        u32::from(USD_DECIMALS),
-        u32::from(price.decimals()),
-        RoundingMode::Ceil,
-    )?;
-    Ok(notional(qty, price_usd)?)
+    Ok(notional(qty, price_in_usd(price, RoundingMode::Ceil)?)?)
 }
 
 /// What a resting order of `qty` contracts at `price` blocks until it fills or is cancelled
@@ -316,26 +256,15 @@ pub fn get_required_margin(
         return Ok(0);
     }
 
-    let asset_decimals = u32::from(USD_DECIMALS);
-
     match series.payoff_type {
-        PayoffType::Binary => {
-            let source_precision = u32::from(price.decimals());
-            let price_value = price.value();
-            // We use Ceil for margin to ensure the user always has SLIGHTLY MORE
-            // than required, protecting the system against micro-insolvencies
-            // from precision loss.
-            let scaled_price = scale_price(
-                price_value,
-                asset_decimals,
-                source_precision,
-                RoundingMode::Ceil,
-            )?;
-            let max_payoff = 10_u128.pow(asset_decimals);
+        // One rounding of the price for both legs, up: the long reserves it and the short the
+        // rest, so together they always hold the whole unit one of them is paid.
+        PayoffType::Binary | PayoffType::Categorical => {
+            let price_usd = price_in_usd(price, RoundingMode::Ceil)?;
 
             match qty.cmp(&0) {
-                Ordering::Greater => Ok(notional(qty, scaled_price)?),
-                Ordering::Less => Ok(notional(qty, max_payoff.saturating_sub(scaled_price))?),
+                Ordering::Greater => Ok(notional(qty, price_usd)?),
+                Ordering::Less => Ok(notional(qty, one_usd().saturating_sub(price_usd))?),
                 Ordering::Equal => Ok(0),
             }
         }
@@ -346,57 +275,21 @@ pub fn get_required_margin(
         // can grow until that engine runs (`check_short_option`).
         PayoffType::Call | PayoffType::Put => Ok(0),
 
-        PayoffType::Categorical => {
-            let unit_payoff = 10_u128.pow(asset_decimals);
-            let source_precision = u32::from(price.decimals());
-            let price_value = price.value();
-            let scaled_price = scale_price(
-                price_value,
-                asset_decimals,
-                source_precision,
-                RoundingMode::Ceil,
-            )?;
-
-            match qty.cmp(&0) {
-                Ordering::Greater => Ok(notional(qty, scaled_price)?),
-                Ordering::Less => Ok(notional(qty, unit_payoff.saturating_sub(scaled_price))?),
-                Ordering::Equal => Ok(0),
-            }
-        }
-
+        // Band-bounded max loss, using the trade `price` as the agreed forward rate F:
+        //   long  reserves |qty| · F         (loss floor at S_T = 0)
+        //   short reserves |qty| · (cap − F)  (loss cap at S_T = cap)
+        // Rounding must mirror settlement to stay exactly zero-sum: the entry `F` is ceiled (both
+        // legs reference the same ceiled `F`, so it cancels) and the cap is the one the settlement
+        // clamp uses.
         PayoffType::Linear => {
-            // Band-bounded max loss, using the trade `price` as the agreed
-            // forward rate F (captured like an option premium):
-            //   long  reserves |qty| · F         (loss floor at S_T = 0)
-            //   short reserves |qty| · (cap − F)  (loss cap at S_T = cap)
-            // Rounding must mirror settlement to stay exactly zero-sum: the
-            // entry `F` is ceiled (both legs reference the same ceiled `F`, so
-            // it cancels) and the `cap` is floored to match the settlement clamp
-            // in `get_unit_payoff` (a ceiled cap here would leave rounding dust
-            // between `payout` and `reserved_margin`).
-            let source_precision = u32::from(price.decimals());
-            let entry_scaled = scale_price(
-                price.value(),
-                asset_decimals,
-                source_precision,
-                RoundingMode::Ceil,
-            )?;
+            let entry_usd = price_in_usd(price, RoundingMode::Ceil)?;
 
             match qty.cmp(&0) {
-                Ordering::Greater => Ok(notional(qty, entry_scaled)?),
-                Ordering::Less => {
-                    let cap = series
-                        .settlement_cap
-                        .as_ref()
-                        .ok_or(PayoffError::MissingSettlementCap)?;
-                    let cap_scaled = scale_price(
-                        cap.value(),
-                        asset_decimals,
-                        u32::from(cap.decimals()),
-                        RoundingMode::Floor,
-                    )?;
-                    Ok(notional(qty, cap_scaled.saturating_sub(entry_scaled))?)
-                }
+                Ordering::Greater => Ok(notional(qty, entry_usd)?),
+                Ordering::Less => Ok(notional(
+                    qty,
+                    settlement_cap_usd(series)?.saturating_sub(entry_usd),
+                )?),
                 Ordering::Equal => Ok(0),
             }
         }
