@@ -4,11 +4,15 @@ ICDC is a decentralised, multi-canister clearing infrastructure built on the Int
 
 ## 🏗 Project Structure
 
-The project is divided into two main functional areas:
+Three canisters and the library they share:
 
 - **[Series Registry](src/registry/README.md)**: A global directory for instrument specifications and oracle sources.
 - **[Clearing Engine](src/clearing/README.md)**: The risk and margin engine that acts as a Central Counterparty (CCP) for trades.
+- **[Minter](src/minter/)**: Mints `vUSD`, the unit of account, on its ledger.
 - **[Shared Library](src/shared/)**: Common types and constants used across all canisters.
+
+Two pages to start from:
+
 - **[Architecture Flows](docs/architecture/flows.md)**: Visual schematics of the core system processes.
 - **[Balance domains](docs/architecture/balance-domains.md)**: Core vs app-specific balance domains (settlement, playground, optional branded domains).
 
