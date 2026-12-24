@@ -16,7 +16,7 @@ use clearing::{
         },
         trade::{
             errors::TradeError,
-            params::{StartPositionTransferParams, SubmitMatchedTradeParams},
+            params::StartPositionTransferParams,
             results::{
                 AcceptPositionTransferResult, PositionTransferResult, PositionTransferView,
                 SubmitMatchedTradeResult,
@@ -29,7 +29,7 @@ use clearing::{
             OutgoingTransferStatus, PositionTransferError, PositionTransferOffer, TransferAnswer,
             TransferLeg, TransferRejection,
         },
-        trade::{Side, TradeId, TransferId},
+        trade::{Side, TransferId},
     },
 };
 use shared::types::{BalanceDomain, Price, SeriesId, SettlementInput};
@@ -110,23 +110,7 @@ impl Clearings {
         cents: u128,
     ) -> SubmitMatchedTradeResult {
         self.source
-            .clearing
-            .update(
-                self.source.controller,
-                "submit_matched_trade",
-                (SubmitMatchedTradeParams {
-                    trade_id: TradeId::from(trade.to_owned()),
-                    series_id: self.series.clone(),
-                    outcome_id: None,
-                    buyer: buyer.into(),
-                    seller: seller.into(),
-                    qty,
-                    price: Price::new(cents * 10_000, 6),
-                    buyer_unblock_amount: None,
-                    seller_unblock_amount: None,
-                },),
-            )
-            .unwrap()
+            .submit_matched_trade(trade, &self.series, (buyer, seller), qty, cents * 10_000)
     }
 
     /// The whole position of both accounts, valued at $0.50.

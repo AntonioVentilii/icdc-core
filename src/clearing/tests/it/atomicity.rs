@@ -1,7 +1,7 @@
 use candid::Nat;
 use clearing::{
     api::{
-        account::{params::GetAccountStateParams, results::GetAccountStateResult},
+        account::results::GetAccountStateResult,
         trade::{
             errors::TradeError, params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult,
         },
@@ -12,6 +12,7 @@ use shared::types::{BalanceDomain, Price};
 
 use crate::utils::{
     assertions::assert_ok_value,
+    balances::settlement_equity,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
@@ -69,14 +70,7 @@ fn atomicity_one_sided_insolvency() {
     }
 
     // 4. Verify ZERO state changes for User A (no cash deduction, no position)
-    let state_a: GetAccountStateResult = assert_ok_value(env.clearing.update(
-        user_a,
-        "get_account_state",
-        (GetAccountStateParams {
-            refresh: None,
-            domain: Some(BalanceDomain::Settlement),
-        },),
-    ));
+    let state_a: GetAccountStateResult = settlement_equity(&env, user_a);
 
     if let GetAccountStateResult::Ok(resp) = state_a {
         assert_eq!(

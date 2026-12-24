@@ -62,17 +62,6 @@ pub struct LedgerInitArg {
 #[derive(CandidType, Deserialize, Clone, Debug)]
 pub enum LedgerArg {
     Init(LedgerInitArg),
-    Upgrade(Option<LedgerUpgradeArg>),
-}
-
-#[derive(CandidType, Deserialize, Clone, Debug)]
-pub struct LedgerUpgradeArg {
-    pub token_symbol: Option<String>,
-    pub token_name: Option<String>,
-    pub transfer_fee: Option<Nat>,
-    pub decimals: Option<u8>,
-    pub metadata: Option<Vec<(String, MetadataValue)>>,
-    pub feature_flags: Option<FeatureFlags>,
 }
 
 #[derive(CandidType, Deserialize, Debug, Clone)]

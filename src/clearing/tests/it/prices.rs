@@ -28,14 +28,9 @@ use clearing::{
                 RiskChangeView, RiskUnitResult,
             },
         },
-        trade::{
-            errors::TradeError, params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult,
-        },
+        trade::{errors::TradeError, results::SubmitMatchedTradeResult},
     },
-    types::{
-        trade::{Side, TradeId},
-        user::WithdrawalId,
-    },
+    types::{trade::Side, user::WithdrawalId},
 };
 use ic_xrc_types::{Asset as XrcAsset, AssetClass, ExchangeRateError, ExchangeRateMetadata};
 use shared::{
@@ -444,23 +439,7 @@ pub(crate) fn trade(
     short: Principal,
     qty: i128,
 ) -> SubmitMatchedTradeResult {
-    env.clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from(id.to_owned()),
-                series_id: series.clone(),
-                outcome_id: None,
-                buyer: long.into(),
-                seller: short.into(),
-                qty,
-                price: Price::new(5_000_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap()
+    env.submit_matched_trade(id, series, (long, short), qty, 5_000_000)
 }
 
 fn withdraw(env: &TestSetup, user: Principal, id: &str) -> WithdrawCollateralResult {

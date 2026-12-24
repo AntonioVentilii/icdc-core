@@ -5,14 +5,12 @@
 use candid::{Nat, Principal};
 use clearing::{
     api::trade::{
-        errors::TradeError,
-        params::{SubmitLimitOrderParams, SubmitMatchedTradeParams},
-        results::SubmitMatchedTradeResult,
+        errors::TradeError, params::SubmitLimitOrderParams, results::SubmitMatchedTradeResult,
     },
     types::{
         errors::CommonError,
         margin::Position,
-        trade::{OrderId, Side, TradeId},
+        trade::{OrderId, Side},
         user::User,
     },
 };
@@ -41,33 +39,6 @@ fn funded(env: &TestSetup, id: u8) -> Principal {
         Some(BalanceDomain::Settlement),
     );
     user
-}
-
-fn matched_trade(
-    env: &TestSetup,
-    trade_id: &str,
-    series_id: &SeriesId,
-    (buyer, seller): (Principal, Principal),
-    qty: i128,
-    price: u128,
-) -> SubmitMatchedTradeResult {
-    env.clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from(trade_id.to_owned()),
-                series_id: series_id.clone(),
-                outcome_id: None,
-                buyer: User(buyer),
-                seller: User(seller),
-                qty,
-                price: Price::new(price, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap()
 }
 
 fn complete_set(
@@ -128,8 +99,7 @@ fn a_quantity_over_the_maximum_is_refused_on_every_path() {
         500_000,
     );
     assert!(exceeds_maximum(&order));
-    assert!(exceeds_maximum(&matched_trade(
-        &env,
+    assert!(exceeds_maximum(&env.submit_matched_trade(
         "over",
         &binary,
         (maker, taker),
@@ -165,8 +135,7 @@ fn a_trade_whose_notional_does_not_fit_is_refused_and_changes_nothing() {
 
     // 10^18 contracts at 10^23 USD are 10^45 base units, past any 128-bit amount.
     let price = WIDE_CAP / 10;
-    assert!(overflows(&matched_trade(
-        &env,
+    assert!(overflows(&env.submit_matched_trade(
         "too large",
         &series_id,
         (buyer, seller),
@@ -198,7 +167,7 @@ fn a_trade_whose_notional_does_not_fit_is_refused_and_changes_nothing() {
     // At a price and a quantity that fit, the same series is judged on margin: the seller cannot
     // reserve 2 x (cap - 3.00 USD).
     assert!(matches!(
-        matched_trade(&env, "fits", &series_id, (buyer, seller), 2, 3_000_000),
+        env.submit_matched_trade("fits", &series_id, (buyer, seller), 2, 3_000_000),
         SubmitMatchedTradeResult::Err(TradeError::InsufficientMargin { user, .. })
             if user == User(seller)
     ));

@@ -8,10 +8,13 @@ use clearing::{
             results::RegisterIcrcAssetResult,
         },
         collateral::{params::DepositCollateralParams, results::DepositCollateralResult},
-        trade::{params::SubmitLimitOrderParams, results::SubmitMatchedTradeResult},
+        trade::{
+            params::{SubmitLimitOrderParams, SubmitMatchedTradeParams},
+            results::SubmitMatchedTradeResult,
+        },
     },
     types::{
-        trade::{OrderId, Side},
+        trade::{OrderId, Side, TradeId},
         user::DepositId,
     },
 };
@@ -140,6 +143,16 @@ pub trait TradeHelperTrait {
         order_id: &str,
         series_id: SeriesId,
         side: Side,
+        qty: i128,
+        price_value: u128,
+    ) -> SubmitMatchedTradeResult;
+    /// A trade a venue matched: the first of `parties` buys `qty` from the second at
+    /// `price_value`, in millionths of a dollar.
+    fn submit_matched_trade(
+        &self,
+        trade_id: &str,
+        series_id: &SeriesId,
+        parties: (Principal, Principal),
         qty: i128,
         price_value: u128,
     ) -> SubmitMatchedTradeResult;
@@ -551,6 +564,33 @@ impl TradeHelperTrait for TestSetup {
                     side,
                     qty,
                     price: Price::new(price_value, 6),
+                },),
+            )
+            .unwrap()
+    }
+
+    fn submit_matched_trade(
+        &self,
+        trade_id: &str,
+        series_id: &SeriesId,
+        (buyer, seller): (Principal, Principal),
+        qty: i128,
+        price_value: u128,
+    ) -> SubmitMatchedTradeResult {
+        self.clearing
+            .update(
+                self.controller,
+                "submit_matched_trade",
+                (SubmitMatchedTradeParams {
+                    trade_id: TradeId::from(trade_id.to_owned()),
+                    series_id: series_id.clone(),
+                    outcome_id: None,
+                    buyer: buyer.into(),
+                    seller: seller.into(),
+                    qty,
+                    price: Price::new(price_value, 6),
+                    buyer_unblock_amount: None,
+                    seller_unblock_amount: None,
                 },),
             )
             .unwrap()

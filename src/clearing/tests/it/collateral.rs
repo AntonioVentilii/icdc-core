@@ -32,7 +32,7 @@ use shared::types::{
 
 use crate::utils::{
     assertions::{assert_decimal_eq, assert_ok_value},
-    balances::{ledger_balance, settlement_balance},
+    balances::{ledger_balance, settlement_balance, settlement_equity},
     constants::ICP_FEE,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
@@ -242,17 +242,7 @@ fn deposit_and_domain_isolation() {
     assert!(!assets.is_empty());
 
     // Check Settlement balances
-    let state_settle = env
-        .clearing
-        .update::<GetAccountStateResult, _>(
-            user,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .expect("Failed to call get_account_state");
+    let state_settle = settlement_equity(&env, user);
 
     if let GetAccountStateResult::Ok(resp) = state_settle {
         let icp_bal = resp

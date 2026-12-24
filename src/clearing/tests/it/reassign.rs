@@ -32,7 +32,7 @@ use shared::types::{BalanceDomain, SeriesId};
 
 use crate::utils::{
     assertions::assert_unauthorized,
-    balances::{ledger_balance, settlement_balance, settlement_equity},
+    balances::{cash_and_reserved, ledger_balance, settlement_balance, settlement_equity},
     constants::ICP_FEE,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
@@ -87,15 +87,6 @@ fn resting_order_ids(env: &TestSetup) -> Vec<OrderId> {
         .unwrap();
 
     orders.into_iter().map(|o| o.order_id).collect()
-}
-
-fn settlement_reserved_margin(env: &TestSetup, caller: Principal) -> u128 {
-    match settlement_equity(env, caller) {
-        GetAccountStateResult::Ok(resp) => resp
-            .state
-            .get_reserved_margin_usd(BalanceDomain::Settlement),
-        GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
-    }
 }
 
 /// Funds `owner` and rests one unmatched buy on each of two fresh series,
@@ -154,7 +145,7 @@ fn assert_admin_cancel_rejected_while_locked(
     locked: [Principal; 2],
     bystander: Principal,
 ) {
-    let bystander_reserved = settlement_reserved_margin(env, bystander);
+    let bystander_reserved = cash_and_reserved(env, bystander).1;
 
     for principal in locked {
         let res = cancel_orders(env, env.controller, principal, None).unwrap();
@@ -173,10 +164,7 @@ fn assert_admin_cancel_rejected_while_locked(
         resting_order_ids(env),
         vec![OrderId::from("reassign_resume_bystander".to_owned())]
     );
-    assert_eq!(
-        settlement_reserved_margin(env, bystander),
-        bystander_reserved
-    );
+    assert_eq!(cash_and_reserved(env, bystander).1, bystander_reserved);
 }
 
 fn get_position(env: &TestSetup, caller: Principal, series_id: SeriesId) -> Option<Position> {
@@ -654,8 +642,8 @@ fn admin_cancel_limit_orders_cancels_every_order_of_the_owner() {
         "got {res:?}"
     );
 
-    assert!(settlement_reserved_margin(&env, owner) > 0);
-    let other_reserved = settlement_reserved_margin(&env, other);
+    assert!(cash_and_reserved(&env, owner).1 > 0);
+    let other_reserved = cash_and_reserved(&env, other).1;
 
     let res = cancel_orders(&env, env.controller, owner, None).unwrap();
     assert!(
@@ -663,8 +651,8 @@ fn admin_cancel_limit_orders_cancels_every_order_of_the_owner() {
         "got {res:?}"
     );
 
-    assert_eq!(settlement_reserved_margin(&env, owner), 0);
-    assert_eq!(settlement_reserved_margin(&env, other), other_reserved);
+    assert_eq!(cash_and_reserved(&env, owner).1, 0);
+    assert_eq!(cash_and_reserved(&env, other).1, other_reserved);
     assert_eq!(
         resting_order_ids(&env),
         vec![OrderId::from("other_rest".to_owned())]
@@ -683,7 +671,7 @@ fn admin_cancel_limit_orders_filters_by_series() {
     let owner = test_user(54);
 
     let [first, _] = rest_orders_on_two_series(&env, owner, "ADMIN-FILTER");
-    let reserved_before = settlement_reserved_margin(&env, owner);
+    let reserved_before = cash_and_reserved(&env, owner).1;
 
     let res = cancel_orders(&env, env.controller, owner, Some(first)).unwrap();
     assert!(
@@ -695,7 +683,7 @@ fn admin_cancel_limit_orders_filters_by_series() {
         resting_order_ids(&env),
         vec![OrderId::from("ADMIN-FILTER_rest_2".to_owned())]
     );
-    let reserved_after = settlement_reserved_margin(&env, owner);
+    let reserved_after = cash_and_reserved(&env, owner).1;
     assert!(
         reserved_after > 0 && reserved_after < reserved_before,
         "reserved margin went from {reserved_before} to {reserved_after}"

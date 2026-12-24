@@ -13,7 +13,6 @@ use clearing::{
             errors::TradeError,
             params::{
                 CancelLimitOrderParams, StartPositionTransferParams, SubmitMarketOrderParams,
-                SubmitMatchedTradeParams,
             },
             results::{PositionTransferResult, SubmitMatchedTradeResult},
         },
@@ -112,23 +111,7 @@ impl Options {
         price: u128,
     ) -> SubmitMatchedTradeResult {
         self.env
-            .clearing
-            .update(
-                self.env.controller,
-                "submit_matched_trade",
-                (SubmitMatchedTradeParams {
-                    trade_id: TradeId::from(trade.to_owned()),
-                    series_id: series.clone(),
-                    outcome_id: None,
-                    buyer: buyer.into(),
-                    seller: seller.into(),
-                    qty,
-                    price: Price::new(price * 1_000_000, 6),
-                    buyer_unblock_amount: None,
-                    seller_unblock_amount: None,
-                },),
-            )
-            .unwrap()
+            .submit_matched_trade(trade, series, (buyer, seller), qty, price * 1_000_000)
     }
 
     fn cancel(&self, user: Principal, order: &str) {
@@ -416,24 +399,8 @@ fn the_upgrade_closes_options_opened_by_the_earlier_rule() {
     } = &options;
     let binary = env.add_binary_series("ETH-USD", 1_000_000, DOMAIN);
     // A binary position on each side: the long reserves $6, the short $4.
-    let matched: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from("binary".to_owned()),
-                series_id: binary.clone(),
-                outcome_id: None,
-                buyer: (*alice).into(),
-                seller: (*bob).into(),
-                qty: 10,
-                price: Price::new(600_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap();
+    let matched: SubmitMatchedTradeResult =
+        env.submit_matched_trade("binary", &binary, (*alice, *bob), 10, 600_000);
     assert!(
         matches!(matched, SubmitMatchedTradeResult::Ok(_)),
         "{matched:?}"

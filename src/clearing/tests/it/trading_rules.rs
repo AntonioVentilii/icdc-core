@@ -1,14 +1,11 @@
 use candid::{Nat, Principal};
 use clearing::{
     api::trade::{
-        errors::TradeError,
-        params::{SubmitMarketOrderParams, SubmitMatchedTradeParams},
-        results::SubmitMatchedTradeResult,
+        errors::TradeError, params::SubmitMarketOrderParams, results::SubmitMatchedTradeResult,
     },
     types::{
         margin::Position,
         trade::{LimitOrder, OrderId, Side, TradeId},
-        user::User,
     },
 };
 use shared::types::{
@@ -16,8 +13,8 @@ use shared::types::{
         Engine, EngineError, EngineId, EngineResult, EngineRole, SetEngineTradingRulesParams,
     },
     series::AddSeriesParams,
-    BalanceDomain, DecimalValue, Description, OrderSizeRule, PayoffType, PayoutUnit, Price,
-    Resolution, SeriesId, TradingRules, TradingRulesError,
+    BalanceDomain, DecimalValue, Description, OrderSizeRule, PayoffType, PayoutUnit, Resolution,
+    SeriesId, TradingRules, TradingRulesError,
 };
 
 use crate::utils::{
@@ -173,23 +170,7 @@ fn matched_trade(
     seller: Principal,
     qty: i128,
 ) -> SubmitMatchedTradeResult {
-    env.clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from(trade_id.to_owned()),
-                series_id: series_id.clone(),
-                outcome_id: None,
-                buyer: User(buyer),
-                seller: User(seller),
-                qty,
-                price: Price::new(500_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap()
+    env.submit_matched_trade(trade_id, series_id, (buyer, seller), qty, 500_000)
 }
 
 /// A funded maker and taker, and a series of an engine with the `eng_0` rules.
