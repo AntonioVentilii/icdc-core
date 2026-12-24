@@ -69,6 +69,7 @@ pub fn upgrade_series_map(old: BTreeMap<SeriesId, LegacySeries>) -> BTreeMap<Ser
 }
 
 /// Migrates V3 flat creator/forker maps into a "Legacy" Engine (`eng_0`).
+#[must_use]
 pub fn migrate_v3_to_engines(
     creators: &BTreeMap<Principal, bool>,
     forkers: &BTreeMap<Principal, bool>,
