@@ -28,8 +28,8 @@
 
 ### Multi-Chain Integration (EVM)
 
-- [x] **Chain Fusion Integration**: Support for `ChainFusionSigner` to derive and sign on sovereign EVM chains.
-- [x] **EVM RPC Bridge**: Integration with `evm-rpc-canister` for multi-chain state reads and transaction relay.
+- [x] **Chain Fusion Integration**: Support for `ChainFusionSigner` to derive addresses on sovereign EVM chains.
+- [x] **EVM RPC Bridge**: Integration with `evm-rpc-canister` for multi-chain state reads.
 - [x] **Cached Address Derivation**: Persistent caching of principal-to-EVM addresses to minimize cross-canister overhead.
 - [x] **EVM Asset Types**: Support for ETH and USDC across Ethereum, Base, and Polygon, and USDT on Ethereum.
 - [ ] **Unified API**: `get_evm_address` endpoint for users to discover their canister-controlled deposit addresses.
