@@ -41,6 +41,8 @@ pub const DEFAULT_LOCALE: &str = "en";
 pub const MAX_REWARD_TITLE_LEN: usize = 64;
 /// Maximum length of a social reward description in characters.
 pub const MAX_REWARD_DESCRIPTION_LEN: usize = 1024;
+/// Maximum length of a group name in characters.
+pub const MAX_GROUP_NAME_LEN: usize = 128;
 /// Maximum length of a URL (icon/banner) in characters.
 pub const MAX_ICON_URL_LEN: usize = 256;
 
