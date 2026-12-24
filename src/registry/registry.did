@@ -59,7 +59,8 @@ type AddSeriesParams = record {
 	// Pass `[Restricted { groups: [g1, g2, ...] }]` to limit trading to
 	// members of those groups.
 	//
-	// If the caller passes an empty list, `add_series` will fill it with `[Open]`.
+	// An empty list means `[Open]`, except for a social market, which is refused
+	// without a `Restricted` policy.
 	// Policies can be updated after creation via `update_trading_access`.
 	trading_access : vec TradingAccess;
 	// The number of decimals used for prices and strikes in this series.

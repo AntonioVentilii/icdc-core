@@ -127,7 +127,8 @@ pub struct AddSeriesParams {
     /// Pass `[Restricted { groups: [g1, g2, ...] }]` to limit trading to
     /// members of those groups.
     ///
-    /// If the caller passes an empty list, `add_series` will fill it with `[Open]`.
+    /// An empty list means `[Open]`, except for a social market, which is refused
+    /// without a `Restricted` policy.
     /// Policies can be updated after creation via `update_trading_access`.
     pub trading_access: Vec<TradingAccess>,
     /// The Engine on whose behalf this series is created.
