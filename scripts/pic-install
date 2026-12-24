@@ -21,11 +21,6 @@ if "$POCKET_IC_SERVER_PATH" --version 2>/dev/null | grep -wq "$POCKET_IC_SERVER_
 else
   # Detect architecture
   ARCH=$(uname -m)
-  if [ "$PLATFORM" == "darwin" ]; then
-    if [ "$ARCH" == "arm64" ]; then
-      ARCH="arm64"
-    fi
-  fi
   # Platform-specific naming in releases can vary, but usually it's pocket-ic-<arch>-<os>.gz
 
   echo "Downloading PocketIC version ${POCKET_IC_SERVER_VERSION} for ${PLATFORM} (${ARCH})."
