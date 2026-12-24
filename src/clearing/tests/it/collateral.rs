@@ -220,6 +220,9 @@ fn deposit_and_domain_isolation() {
 
     let icp_ledger = env.ledgers["ICP"].canister_id();
 
+    // ICP is already registered by default, but we might want to update metrics if needed?
+    // Actually, TestSetup::default() already sets metrics. So we can just remove this.
+
     // 1.5 Approve Clearing to spend user's tokens
     let approve_params = ApproveArgs {
         from_subaccount: None,
