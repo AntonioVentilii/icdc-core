@@ -46,16 +46,35 @@ echo "Checking balance..."
 CUR_BAL_BASE=$(read_ledger_balance "$TARGET_LEDGER" "$MY_PRINCIPAL")
 echo "Current balance: $CUR_BAL_BASE base units"
 
-while [[ "$CUR_BAL_BASE" -lt "$REQ_BASE_UNITS" ]]; do
+# Asks the faucet for the token in use, once. The faucet pays TESTICP to an account identifier and
+# TICRC1 to a principal, and gives out nothing else.
+top_up_from_faucet() {
+  case "$TARGET_SYMBOL" in
+  "$TESTICP_SYMBOL")
+    dfx canister call "$FAUCET_CANISTER" transfer_icp "(\"$MY_ACCOUNT_ID\")" --network "$NETWORK" --identity default
+    ;;
+  "$TICRC1_SYMBOL")
+    dfx canister call "$FAUCET_CANISTER" transfer_icrc1 "(principal \"$MY_PRINCIPAL\")" --network "$NETWORK" --identity default
+    ;;
+  *)
+    echo "Error: no faucet gives out $TARGET_SYMBOL. Fund $MY_PRINCIPAL first." >&2
+    return 1
+    ;;
+  esac
+}
+
+# The faucet pays a little at a time, so it is asked again until the balance is enough, up to a
+# limit: an empty faucet must not keep the script running for good.
+MAX_TOP_UPS=60
+trap cleanup_market_tmps EXIT
+for ((top_ups = 0; CUR_BAL_BASE < REQ_BASE_UNITS; top_ups++)); do
+  ((top_ups < MAX_TOP_UPS)) || {
+    echo "Error: still $CUR_BAL_BASE of $REQ_BASE_UNITS base units after $MAX_TOP_UPS top-ups." >&2
+    exit 1
+  }
+
   echo "Current balance ($CUR_BAL_BASE) is less than required ($REQ_BASE_UNITS). Topping up from faucet..."
-  dfx identity use default
-  if [[ -n "$MY_ACCOUNT_ID" ]]; then
-    dfx canister call "$FAUCET_CANISTER" transfer_icp "(\"$MY_ACCOUNT_ID\")" --network "$NETWORK"
-  else
-    echo "Error: Could not determine Account ID for $MY_PRINCIPAL. Falling back to principal..."
-    dfx canister call "$FAUCET_CANISTER" transfer_icrc1 "(principal \"$MY_PRINCIPAL\")" --network "$NETWORK"
-  fi
-  dfx identity use "$MY_IDENTITY"
+  top_up_from_faucet
 
   echo "Waiting 5 seconds for balance to update..."
   sleep 5
@@ -71,5 +90,4 @@ deposit_all_collateral "$TARGET_SYMBOL" "$TARGET_LEDGER" "$TARGET_FEE" "$TARGET_
 place_scalar_orders_random
 place_categorical_orders_random
 
-cleanup_market_tmps
 echo "Finished."
