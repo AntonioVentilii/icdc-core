@@ -30,7 +30,6 @@
 		"init:prod": "npm run init:registry:prod && npm run init:clearing:prod"
 	},
 	"devDependencies": {
-		"@icp-sdk/bindgen": "^0.4.0",
 		"jscpd": "^5.4.3",
 		"prettier": "^3.10.1",
 		"prettier-plugin-motoko": "^0.13.0",

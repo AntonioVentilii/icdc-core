@@ -32,22 +32,6 @@
 		"method": "sh",
 		"version": "1.29.0"
 	},
-	"solana": {
-		"method": "sh",
-		"version": "2.0.16"
-	},
-	"ic-wasm": {
-		"method": "cargo-binstall",
-		"version": "0.8.5"
-	},
-	"cargo-audit": {
-		"method": "cargo-binstall",
-		"version": "0.22.1"
-	},
-	"cargo-edit": {
-		"method": "cargo-binstall",
-		"version": "0.13.0"
-	},
 	"cargo-sort": {
 		"method": "cargo-binstall",
 		"version": "2.1.4"

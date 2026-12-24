@@ -25,7 +25,6 @@
 		],
 		"crypto": ["BTC", "ETH", "SOL", "ICP"]
 	},
-	"us_events_apply_to": ["fx", "crypto"],
 	"sources": {
 		"fomc": {
 			"name": "Federal Reserve FOMC",
