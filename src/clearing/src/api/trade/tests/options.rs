@@ -651,7 +651,7 @@ impl Sequence {
 /// nothing, and settlement takes out of the accounts exactly the fees it charges.
 #[test]
 fn trades_and_settlement_conserve_cash() {
-    let users: Vec<User> = (1..=4).map(create_test_user).collect();
+    let users: Vec<User> = [1, 2, 3, 5].map(create_test_user).to_vec();
     let total = FUNDS.cast_signed() * 4;
     let total_cash = |users: &[User]| users.iter().map(|user| cash(*user)).sum::<i128>();
 

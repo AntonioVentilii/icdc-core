@@ -1,17 +1,7 @@
 use candid::Principal;
-use ic_cdk::println;
 use shared::types::minter::ConfigResult;
 
 use crate::utils::{constants::VUSD_ASSET_ID, test_environment::TestSetup, PicCanisterTrait};
-
-#[test]
-fn multi_canister_setup() {
-    let env = TestSetup::default();
-
-    println!("Clearing canister: {}", env.clearing.canister_id());
-    println!("Registry canister: {}", env.registry.canister_id());
-    println!("Minter canister: {}", env.minter.canister_id());
-}
 
 #[test]
 fn clearing_is_linked_to_registry() {
@@ -26,7 +16,7 @@ fn clearing_is_linked_to_registry() {
 }
 
 #[test]
-fn clearing_has_ledger_canister() {
+fn minter_is_linked_to_the_vusd_ledger() {
     let env = TestSetup::default();
 
     let result: ConfigResult = env

@@ -49,13 +49,13 @@ mod tests {
         assert!(!is_clearing(clearing));
 
         for _ in 0..2 {
-            CLEARING_STORE.with(|store| store.borrow_mut().insert(clearing));
+            add_clearing(clearing);
             assert!(is_clearing(clearing));
             assert_eq!(list_clearings(), vec![clearing]);
         }
 
         for _ in 0..2 {
-            CLEARING_STORE.with(|store| store.borrow_mut().remove(&clearing));
+            remove_clearing(clearing);
             assert!(!is_clearing(clearing));
             assert!(list_clearings().is_empty());
         }

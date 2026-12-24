@@ -1,7 +1,12 @@
 use candid::Principal;
 use clearing::{
-    api::settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
-    types::plans::{SettlementPlan, SettlementStatusView},
+    api::settlement::{
+        errors::SettlementError, params::SettleSeriesParams, results::SettleSeriesResult,
+    },
+    types::{
+        errors::CommonError,
+        plans::{SettlementPlan, SettlementStatusView},
+    },
 };
 use shared::types::{Price, SettlementInput};
 
@@ -68,10 +73,12 @@ fn resume_settlement_no_plan() {
         ("nonexistent".to_owned(),),
     ));
 
-    match result {
-        SettleSeriesResult::Err(_) => {
-            // Expected: no plan to resume
-        }
-        other => panic!("Expected error, got: {other:?}"),
-    }
+    assert!(
+        matches!(
+            &result,
+            SettleSeriesResult::Err(SettlementError::Common(CommonError::Internal(reason)))
+                if reason == "Plan not found"
+        ),
+        "got {result:?}"
+    );
 }

@@ -1,7 +1,7 @@
 use candid::Nat;
 use clearing::{
     api::{
-        account::{params::GetAccountStateParams, results::GetAccountStateResult},
+        account::results::GetAccountStateResult,
         leaderboard::{params::ListLeaderboardParams, results::LeaderboardPage},
         trade::{
             errors::TradeError,
@@ -25,6 +25,7 @@ use shared::types::{BalanceDomain, OutcomeId, Price};
 
 use crate::utils::{
     assertions::{assert_ok_value, assert_unauthorized},
+    balances::settlement_equity,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
@@ -46,20 +47,36 @@ fn list_orders_empty() {
 }
 
 #[test]
-fn status_by_series_empty() {
+fn list_orders_of_one_series_leaves_out_the_others() {
     let env = TestSetup::with_icp();
-
-    let params = ListOrdersParams {
-        series_id: Some("test_series".to_owned().into()),
-    };
+    let maker = test_user(54);
+    env.deposit_collateral(
+        maker,
+        "ICP",
+        Nat::from(10_000_000_000_u128),
+        Some(BalanceDomain::Settlement),
+    );
+    let asked = env.add_binary_series("ASKED", 1_000_000, BalanceDomain::Settlement);
+    let other = env.add_binary_series("OTHER", 1_000_000, BalanceDomain::Settlement);
+    for (order_id, series_id) in [("on_asked", &asked), ("on_other", &other)] {
+        let placed =
+            env.submit_limit_order(maker, order_id, series_id.clone(), Side::Buy, 10, 500_000);
+        assert!(
+            matches!(placed, SubmitMatchedTradeResult::Ok(_)),
+            "got {placed:?}"
+        );
+    }
 
     let orders: Vec<LimitOrder> = assert_ok_value(env.clearing.query::<Vec<LimitOrder>, _>(
         env.controller,
         "list_orders",
-        (params,),
+        (ListOrdersParams {
+            series_id: Some(asked.clone()),
+        },),
     ));
 
-    assert!(orders.is_empty());
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].series_id, asked);
 }
 
 #[test]
@@ -92,12 +109,13 @@ fn submit_market_order_nonexistent_order() {
             .update::<SubmitMatchedTradeResult, _>(user, "submit_market_order", (params,)),
     );
 
-    match result {
-        SubmitMatchedTradeResult::Err(_) => {
-            // Expected: order not found
-        }
-        SubmitMatchedTradeResult::Ok(other) => panic!("Expected error, got: {other:?}"),
-    }
+    assert!(
+        matches!(
+            result,
+            SubmitMatchedTradeResult::Err(TradeError::OrderNotFound(_))
+        ),
+        "got {result:?}"
+    );
 }
 
 #[test]
@@ -114,12 +132,13 @@ fn cancel_limit_order_nonexistent() {
             .update::<SubmitMatchedTradeResult, _>(user, "cancel_limit_order", (params,)),
     );
 
-    match result {
-        SubmitMatchedTradeResult::Err(_) => {
-            // Expected: order not found
-        }
-        SubmitMatchedTradeResult::Ok(other) => panic!("Expected error, got: {other:?}"),
-    }
+    assert!(
+        matches!(
+            result,
+            SubmitMatchedTradeResult::Err(TradeError::OrderNotFound(_))
+        ),
+        "got {result:?}"
+    );
 }
 
 #[test]
@@ -148,12 +167,10 @@ fn submit_matched_trade_zero_qty_rejected() {
         ));
 
     match result {
-        SubmitMatchedTradeResult::Err(_) => {
-            // Expected: zero quantity rejected
+        SubmitMatchedTradeResult::Err(TradeError::Common(CommonError::InvalidInput(reason))) => {
+            assert_eq!(reason, "Quantity must be positive");
         }
-        SubmitMatchedTradeResult::Ok(other) => {
-            panic!("Expected error for zero quantity, got: {other:?}")
-        }
+        other => panic!("Expected the quantity to be refused, got: {other:?}"),
     }
 }
 
@@ -189,9 +206,6 @@ fn basic_matched_trade() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add Series to Registry
     let series_id = env.add_binary_series("BTC", 1_000_000, BalanceDomain::Settlement);
@@ -252,17 +266,7 @@ fn basic_matched_trade() {
     assert_eq!(pos_b[0].net_qty, -qty);
 
     // 6. Verify Balances
-    let state_a: GetAccountStateResult = env
-        .clearing
-        .update(
-            user_a,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .unwrap();
+    let state_a: GetAccountStateResult = settlement_equity(&env, user_a);
     match state_a {
         GetAccountStateResult::Ok(resp) => {
             assert_eq!(
@@ -278,17 +282,7 @@ fn basic_matched_trade() {
         GetAccountStateResult::Err(err) => panic!("Failed to get account state A: {err:?}"),
     }
 
-    let state_b: GetAccountStateResult = env
-        .clearing
-        .update(
-            user_b,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .unwrap();
+    let state_b: GetAccountStateResult = settlement_equity(&env, user_b);
     match state_b {
         GetAccountStateResult::Ok(resp) => {
             assert_eq!(
@@ -306,13 +300,10 @@ fn basic_matched_trade() {
 }
 
 #[test]
-fn cross_limit_match() {
+fn crossing_limit_orders_rest_without_matching() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add Binary Series
     let series_id = env.add_binary_series("BTC-USD", 1_000_000, BalanceDomain::Settlement);
@@ -343,7 +334,6 @@ fn cross_limit_match() {
         1000,
         500_000,
     );
-    println!("DEBUG: res_a: {res_a:?}");
     assert!(matches!(res_a, SubmitMatchedTradeResult::Ok(_)));
 
     // User B: Limit Sell 1,000 units (Same Price)
@@ -355,7 +345,6 @@ fn cross_limit_match() {
         1000,
         500_000,
     );
-    println!("DEBUG: res_b: {res_b:?}");
     assert!(matches!(res_b, SubmitMatchedTradeResult::Ok(_)));
 
     env.pic.tick();
@@ -373,15 +362,8 @@ fn cross_limit_match() {
         .unwrap();
     let pos_a: Vec<Position> = env.clearing.query(user_a, "get_positions", ()).unwrap();
 
-    if pos_a.is_empty() {
-        println!("INFO: Cross-limit orders remained in book (Maker-only).");
-        assert_eq!(orders.len(), 2);
-    } else {
-        println!("INFO: Automatic cross-limit matching occurred.");
-        assert_eq!(pos_a.len(), 1);
-        assert_eq!(pos_a[0].net_qty, 1000);
-        assert_eq!(orders.len(), 0);
-    }
+    assert!(pos_a.is_empty(), "got {pos_a:?}");
+    assert_eq!(orders.len(), 2);
 }
 
 #[test]
@@ -389,9 +371,6 @@ fn insufficient_margin() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add Binary Series
     let series_id = env.add_binary_series("MARGIN-TEST", 1_000_000, BalanceDomain::Settlement);
@@ -406,7 +385,7 @@ fn insufficient_margin() {
     );
 
     // 4. User A: Attempt HUGE limit buy (1000 units)
-    // Binary Buy needs 1.0 USD margin per unit. 1000 units = 1000 USD margin.
+    // Buying 1000 units at $0.50 needs $500 of margin.
     let res_limit = env.submit_limit_order(
         user_a,
         "neg_limit",
@@ -417,9 +396,7 @@ fn insufficient_margin() {
     );
 
     match res_limit {
-        SubmitMatchedTradeResult::Err(TradeError::InsufficientMargin { .. }) => {
-            println!("INFO: Limit order rejected with InsufficientMargin as expected.");
-        }
+        SubmitMatchedTradeResult::Err(TradeError::InsufficientMargin { .. }) => {}
         other => panic!("Expected InsufficientMargin for huge limit order, got: {other:?}"),
     }
 
@@ -432,7 +409,7 @@ fn insufficient_margin() {
     );
 
     // 6. User A: Place valid small limit buy (1 unit)
-    // Needs 1.0 USD margin. User A has 1.0 USD.
+    // Needs $0.50 of margin. User A has $14.70.
     let res_maker = env.submit_limit_order(
         user_a,
         "valid_maker",
@@ -443,7 +420,7 @@ fn insufficient_margin() {
     );
     assert!(matches!(res_maker, SubmitMatchedTradeResult::Ok(_)));
 
-    // 7. User B: Attempt market sell matching A's 1 unit, but B needs more margin?
+    // 7. User A: Deposit more, to rest an order User B cannot fill
     let large_deposit = Nat::from(10_000_000_000_u128); // 100 ICP = $1500
     env.deposit_collateral(
         user_a,
@@ -460,7 +437,6 @@ fn insufficient_margin() {
         100,
         500_000,
     );
-    println!("DEBUG: res_maker_large: {res_maker_large:?}");
     assert!(matches!(res_maker_large, SubmitMatchedTradeResult::Ok(_)));
 
     // Now User B (with $1) tries to match A's 100 unit order.
@@ -479,9 +455,7 @@ fn insufficient_margin() {
         .unwrap();
 
     match res_market {
-        SubmitMatchedTradeResult::Err(TradeError::InsufficientMargin { .. }) => {
-            println!("INFO: Market order rejected with InsufficientMargin as expected.");
-        }
+        SubmitMatchedTradeResult::Err(TradeError::InsufficientMargin { .. }) => {}
         other => panic!("Expected InsufficientMargin for huge market order, got: {other:?}"),
     }
 }
@@ -490,9 +464,6 @@ fn insufficient_margin() {
 fn limit_buy_sell() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add Binary Series
     let series_id = env.add_binary_series("BUY-SELL-TEST", 1_000_000, BalanceDomain::Settlement);
@@ -533,13 +504,10 @@ fn limit_market_match() {
     let user_a = test_user(54);
     let user_b = test_user(55);
 
-    // 1. Setup vUSD
-    env.setup_vusd();
-
     // 2. Add Binary Series
     let series_id = env.add_binary_series("LM-MATCH-TEST", 1_000_000, BalanceDomain::Settlement);
 
-    // 3. User A & B: Deposit 100 ICP ($15.0 each gross, $14.7 net)
+    // 3. User A & B: Deposit 100 ICP ($1,500 gross, $1,470 net)
     let deposit_amount = Nat::from(10_000_000_000_u128);
     env.deposit_collateral(
         user_a,
@@ -595,8 +563,6 @@ fn limit_market_partial_fill() {
     let env = TestSetup::with_icp();
     let user_a = test_user(56);
     let user_b = test_user(57);
-
-    env.setup_vusd();
 
     let series_id = env.add_binary_series("LM-PARTIAL-TEST", 1_000_000, BalanceDomain::Settlement);
 
@@ -689,13 +655,10 @@ fn multi_user_journey() {
     let user_a = test_user(54);
     let user_b = test_user(55);
 
-    // 1. Setup vUSD
-    env.setup_vusd();
-
     // 2. Add Binary Series
     let series_id = env.add_binary_series("MULTI-USER-TEST", 1_000_000, BalanceDomain::Settlement);
 
-    // 3. User A & B: Deposit 100 ICP ($15.0 each gross, $14.7 net)
+    // 3. User A & B: Deposit 100 ICP ($1,500 gross, $1,470 net)
     let deposit_amount = Nat::from(10_000_000_000_u128);
     env.deposit_collateral(
         user_a,

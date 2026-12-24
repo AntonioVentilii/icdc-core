@@ -46,7 +46,7 @@ use crate::utils::{
 };
 
 #[test]
-fn list_collateral_assets_empty() {
+fn list_collateral_assets_returns_what_the_fixture_registers() {
     let env = TestSetup::with_all_ledgers();
     let user = test_user(50);
 
@@ -55,11 +55,8 @@ fn list_collateral_assets_empty() {
             .query::<Vec<CollateralAssetInfo>, _>(user, "list_collateral_assets", ()),
     );
 
-    assert_eq!(
-        assets.len(),
-        2,
-        "ICP and ckUSDC should be registered via with_all_ledgers()"
-    );
+    let ids: Vec<_> = assets.iter().map(|asset| &asset.config.asset_id).collect();
+    assert_eq!(ids, ["ICP", "ckUSDC"]);
 }
 
 #[test]
@@ -134,10 +131,15 @@ fn deposit_collateral_unsupported_asset() {
             .update::<DepositCollateralResult, _>(user, "deposit_collateral", (params,)),
     );
 
-    match result {
-        DepositCollateralResult::Err(_) => {}
-        DepositCollateralResult::Ok => panic!("Expected error for unsupported asset"),
-    }
+    assert!(
+        matches!(
+            result,
+            DepositCollateralResult::Err(DepositCollateralError::Asset(
+                AssetError::UnsupportedAsset
+            ))
+        ),
+        "got {result:?}"
+    );
 }
 
 #[test]
