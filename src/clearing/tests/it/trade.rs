@@ -463,8 +463,8 @@ fn insufficient_margin() {
     println!("DEBUG: res_maker_large: {res_maker_large:?}");
     assert!(matches!(res_maker_large, SubmitMatchedTradeResult::Ok(_)));
 
-    // Now User B (with $1) tries to match A's 100 unit order.
-    // User B needs $100 margin. User B has $1.
+    // Now User B (with $14.70) tries to match A's 100 unit order.
+    // Selling them needs $50 of margin.
     let res_market: SubmitMatchedTradeResult =
         env.submit_market_order(user_b, "neg_market", "large_maker", None);
 

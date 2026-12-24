@@ -39,8 +39,8 @@ fn atomicity_one_sided_insolvency() {
     let series_id = env.add_binary_series("BTC", 1_000_000, BalanceDomain::Settlement);
 
     // 3. Attempt a trade where User B is insolvent
-    // Buy 100 at $1.00 = $100 margin each.
-    // User A (Buyer) has $100, User B (Seller) has $0 in clearing.
+    // Buy 100 at $0.50 = $50 margin each.
+    // User A (Buyer) has $147, User B (Seller) has $0 in clearing.
     let res = env.submit_matched_trade("trade_fail", &series_id, (user_a, user_b), 100, 500_000);
 
     // Verify error for User B (Seller)
