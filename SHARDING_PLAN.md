@@ -131,10 +131,12 @@ Each stores pointers:
 
 Your novation flow becomes simple:
 
-1. User requests transfer of `(series_id, qty)` from Clearing A → Clearing B
-2. Clearing A freezes within the relevant shard `(underlying_id, expiry_month)`
-3. Issues signed proof for that series/qty + margin state
-4. Clearing B accepts and imports into its own shard for the same `(underlying_id, expiry_month)`
+1. A controller asks Clearing A to move legs of one series to Clearing B
+2. Clearing A holds them within the relevant shard `(underlying_id, expiry_month)`
+3. Clearing A offers them to Clearing B with a direct call; no signed proof is carried
+4. Clearing B accepts and imports them into its own shard for the same `(underlying_id, expiry_month)`
+
+How a transfer works today: [`docs/plans/position-novation-implementation.md`](docs/plans/position-novation-implementation.md).
 
 Because both clearings use the same shard_key derivation, they both know exactly where that position lives.
 
@@ -161,7 +163,3 @@ Or even:
 - `route_and_submit_trade(series_id, ...)` (router forwards)
 
 If you want maximum neutrality, keep routing public and deterministic.
-
----
-
-If you tell me the top 5 underlyings you’ll support initially (e.g. ICP/USD, BTC/USD, ETH/USD, CPI, rates), I’ll propose the exact initial shard plan (how many shards to pre-create, rollover rules, and what lives in router vs registry vs clearing).

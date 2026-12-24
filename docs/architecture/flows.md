@@ -11,15 +11,17 @@ sequenceDiagram
     participant Admin
     participant Registry
     participant Clearing
-    participant Ledger as vUSD Ledger
+    participant Ledger as Collateral Ledger
 
     Note over Admin, Ledger: 1. Setup Registry
-    Admin->>Registry: add_authorized_creators([Admin])
+    Admin->>Registry: register_engine(Default, [Creator, OracleAdmin])
+    Admin->>Registry: grant_engine_role(Engine, Admin, Creator)
     Admin->>Registry: add_oracle(TRADE_ORACLE, [Admin])
 
     Note over Admin, Ledger: 2. Setup Clearing
     Admin->>Clearing: set_registry_canister(Registry)
     Admin->>Clearing: register_icrc_asset(TESTICP, Ledger)
+    Clearing->>Ledger: icrc1_symbol, icrc1_decimals, icrc1_fee
     Admin->>Clearing: update_asset_price(TESTICP, $3.00)
 
     Note over Admin, Ledger: 3. Setup Series
@@ -44,7 +46,7 @@ sequenceDiagram
     alt is_solvent
         Clearing->>Clearing: reserve_margin(Maker)
         Clearing->>Clearing: insert_limit_order(Book)
-        Clearing-->>Maker: Ok(OrderId)
+        Clearing-->>Maker: Ok(true)
     else insufficient_margin
         Clearing-->>Maker: Err(InsufficientMargin)
     end
@@ -84,7 +86,7 @@ Collateral operations are multi-phase to ensure safety and idempotency in an asy
 sequenceDiagram
     participant User
     participant Clearing
-    participant Ledger as vUSD Ledger
+    participant Ledger as Collateral Ledger
 
     Note over User, Ledger: Phase A: Build Plan
     User->>Clearing: deposit_collateral(Asset, Amount, DepositId)
@@ -99,6 +101,9 @@ sequenceDiagram
     Clearing->>Clearing: credit_user_balance(InternalState)
     Clearing->>Clearing: mark_plan(Status: Finalised)
     Clearing-->>User: Ok()
+
+    Note over Clearing, Ledger: Ledger refused the transfer: nothing is credited, remove the plan
+    Note over Clearing, Ledger: Outcome unknown: keep the plan, and a retry searches the ledger's history before it sends again
 ```
 
 ### 3.2 Withdrawal Collateral
@@ -107,7 +112,7 @@ sequenceDiagram
 sequenceDiagram
     participant User
     participant Clearing
-    participant Ledger as vUSD Ledger
+    participant Ledger as Collateral Ledger
 
     Note over User, Ledger: Phase A: Build Plan & Risk Check
     User->>Clearing: withdraw_collateral(Asset, Amount, WithdrawalId)
@@ -137,17 +142,23 @@ graph TD
     User((User))
     Registry[Registry Canister]
     Clearing[Clearing Canister]
+    OtherClearing[Another Clearing]
     Minter[Minter Canister]
+    Collateral[[Collateral Ledgers]]
     Ledger[[vUSD Ledger]]
-    Oracle((Oracle Source))
+    Rates[Exchange Rate Canister]
+    Oracle((Oracle))
+    Authority((Authorized Caller))
 
     User -- "1. Discover Series" --> Registry
     User -- "2. Deposit / Trade" --> Clearing
     Clearing -- "3. Verify Series" --> Registry
-    Clearing -- "4. Settle / Mint" --> Minter
-    Clearing -- "5. Transfer" --> Ledger
-    Minter -- "6. Transfer (Payout)" --> Ledger
-    Registry -- "7. Fetch Data" --> Oracle
+    Clearing -- "4. Deposit / Withdraw" --> Collateral
+    Clearing -- "5. Read Rates" --> Rates
+    Clearing -- "6. Move Positions" --> OtherClearing
+    Oracle -- "7. Settle Series" --> Clearing
+    Authority -- "8. Mint" --> Minter
+    Minter -- "9. Transfer" --> Ledger
 ```
 
 > [!NOTE]
@@ -156,7 +167,7 @@ graph TD
 > In ICDC, "Trading" and "Clearing" are decoupled from "Settlement" on the main ledger.
 >
 > - **Internal (Trading/Netting)**: When a trade is executed, only the internal `AccountState` and `Positions` within the Clearing canister are updated. This allows for sub-second, atomic execution without waiting for ledger blocks.
-> - **External (Deposit/Withdrawal)**: The `vUSD Ledger` is only involved when a user moves funds in or out of the clearing infrastructure.
+> - **External (Deposit/Withdrawal)**: A ledger is only involved when a user moves collateral in or out, and it is the ledger of that collateral. `vUSD` itself is neither deposited nor withdrawn.
 
 ## 5. Minter & vUSD Ledger Details
 
@@ -186,7 +197,7 @@ sequenceDiagram
     participant Ledger as vUSD Ledger
 
     Admin->>Minter: deploy(Config)
-    Note right of Minter: Config: authorized_principals,<br/>ledger_canister_id
+    Note right of Minter: Config: authorized_callers,<br/>ledger_canister
     Admin->>Minter: update_config(NewConfig)
 ```
 
@@ -201,7 +212,7 @@ sequenceDiagram
     participant Ledger as vUSD Ledger
     participant User
 
-    Authority->>Minter: mint(to: User, amount: 100)
+    Authority->>Minter: mint(to: User, amount: 100, request_key, created_at_time_ns)
     Note over Minter: check_caller_authorized()
     alt authorized
         Minter->>Ledger: icrc1_transfer(from: Minter, to: User, amount: 100)
@@ -249,7 +260,7 @@ sequenceDiagram
 
     User->>App: "Place Buy Order"
     App->>Clearing: submit_limit_order(Params)
-    Clearing-->>App: Ok(OrderId)
+    Clearing-->>App: Ok(true)
 
     Note over User, Clearing: 4. Execution Monitoring
     loop Periodic Update

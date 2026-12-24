@@ -69,7 +69,7 @@ Authorization is checked from most privileged to least:
 2. **Engine Admin** -- can grant/revoke roles within their Engine (subject to `allowed_roles`), manage other admins, and update Engine metadata.
 3. **Engine Creator** -- can create series (`add_series`) and fork series (`fork_series`). Must specify the `engine_id` they hold the `Creator` role on. Cannot manage oracles.
 4. **Engine `OracleAdmin`** -- can register oracles (`add_oracle`) and manage oracle metadata and principals **registry-wide** (see [Design Note: `OracleAdmin` scope](#design-note-oracleadmin-scope)).
-5. **Any authenticated user** -- can create social (non-monetary) markets with `Restricted` trading access, subject to rate limits.
+5. **Any authenticated user** -- can create social (non-monetary) markets with `Restricted` trading access, and fork them, subject to rate limits.
 
 ## Data Model
 
@@ -86,6 +86,7 @@ struct Engine {
     allowed_roles: BTreeSet<EngineRole>,
     role_grants: Vec<RoleGrant>,    // audit trail
     social_limits: Option<SocialLimits>,
+    trading_rules: Option<TradingRules>, // copied into each series the Engine creates
     created_at_ns: u64,
     updated_at_ns: u64,
     updated_by: Principal,
@@ -146,7 +147,7 @@ sequenceDiagram
     participant Registry
 
     Creator->>Registry: fork_series(source_id, trading_access, engine_id)
-    Registry->>Registry: Verify caller is Controller or holds Creator on engine_id
+    Registry->>Registry: Verify caller is Controller, holds Creator on engine_id, or forks a social market
     Registry->>Registry: Verify trading_access is all Restricted
     Registry->>Registry: Read source series
     Registry->>Registry: Count existing forks by this caller for this source
@@ -176,6 +177,7 @@ The forked series:
 | `revoke_engine_role(RevokeEngineRoleParams)`                  | Engine admin | Revokes a role from a principal                      |
 | `add_engine_admins(UpdateEngineAdminsParams)`                 | Engine admin | Adds admin principals                                |
 | `remove_engine_admins(UpdateEngineAdminsParams)`              | Engine admin | Removes admin principals (creator cannot be removed) |
+| `set_engine_trading_rules(SetEngineTradingRulesParams)`       | Engine admin | Sets or clears the rules for opening orders          |
 | `get_engine(EngineId)`                                        | Public query | Returns Engine details                               |
 | `list_engines()`                                              | Public query | Lists all registered Engines                         |
 
@@ -201,9 +203,9 @@ Two optional fields on `Series`:
 
 ### `engine_id` authorization flow
 
-| Caller type    | `engine_id` param | Result                                                             |
-| -------------- | ----------------- | ------------------------------------------------------------------ |
-| Controller     | `None`            | Allowed, series has `engine_id: None`                              |
-| Controller     | `Some(id)`        | Allowed, series has `engine_id: Some(id)`                          |
-| Non-controller | `Some(id)`        | Verified: caller must hold `Creator` on that Engine                |
-| Non-controller | `None`            | Rejected with `EngineIdRequired` (unless creating a social market) |
+| Caller type    | `engine_id` param | Result                                                                        |
+| -------------- | ----------------- | ----------------------------------------------------------------------------- |
+| Controller     | `None`            | Allowed, series has `engine_id: None`                                         |
+| Controller     | `Some(id)`        | Allowed, series has `engine_id: Some(id)`                                     |
+| Non-controller | `Some(id)`        | Verified: caller must hold `Creator` on that Engine                           |
+| Non-controller | `None`            | Rejected with `EngineIdRequired` (unless creating or forking a social market) |

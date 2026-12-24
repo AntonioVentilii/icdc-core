@@ -1,36 +1,19 @@
-# vUSD Internal Ledger Verification
+# vUSD in the clearing
 
-Verified on: 2026-03-16
+How the clearing uses `vUSD`, its internal accounting unit, and where each property is kept. The rules are in [`domain.md`](domain.md#4-the-internal-usd-ledger-vusd).
 
-## Summary
+## Cash is a figure in the account, not a deposit
 
-The `vUSD` token serves as the canonical internal accounting unit for the ICDC ecosystem. This document summarizes the verified properties and guarantees of the `vUSD` asset.
+`vUSD` is the unit of the cash balance of an account (`cash_balances_usd` in [`margin.rs`](../../src/clearing/src/types/margin.rs), one per balance domain): the profit and loss its trades and settlements realised. Nobody deposits or withdraws it: `deposit_collateral` and `withdraw_collateral` refuse the internal asset ([`collateral/api.rs`](../../src/clearing/src/api/collateral/api.rs), test `vusd_cannot_be_deposited`), and it cannot be registered as collateral (test `vusd_registration_checks`).
 
-## Verified Properties
+## Equity counts cash at face value
 
-### 1. Internal Ledger Mapping
+`calculate_raw_equity_i128` ([`margin.rs`](../../src/clearing/src/types/margin.rs)) adds the cash balance to the collateral of the domain. Collateral is valued at its price after its haircut; cash has neither.
 
-- **Finding**: `vUSD` deposits are directly credited to the user's `cash_balance_usd` in the `AccountState`.
-- **Code Reference**: [collateral/api.rs](../../src/clearing/src/api/collateral/api.rs) (Phase C of `deposit_collateral`).
-- **Implication**: `vUSD` is not treated as a volatile collateral asset but as realized cash.
+## Margin is reserved, not deducted
 
-### 2. Collateral Restrictions
+Opening a position or resting an order raises `reserved_margins_usd` and leaves cash and equity as they are; what is free is equity minus the reservation. The tests of [`vusd.rs`](../../src/clearing/tests/it/vusd.rs) check cash, equity and available margin after a trade.
 
-- **Finding**: While other assets like `ICP` are subject to haircuts (e.g., 2% in tests), `vUSD` (mapped to `cash_balance_usd`) is included in equity calculations at 1:1 value.
-- **Code Reference**: [margin.rs](../../src/clearing/src/types/margin.rs) (`calculate_raw_equity_i128`).
-- **Implication**: `vUSD` acts as the risk-free base currency of the clearing system.
+## The clearing controls the ledger
 
-### 3. Controller Guarantee
-
-- **Finding**: The `clearing` canister must be a controller of the `vUSD` Ledger to ensure it can manage the accounting unit of the system.
-- **Action**: Updated `scripts/init.clearing.sh` to explicitly add the `clearing` canister as a controller if not already present.
-
-## Conclusion
-
-The current implementation aligns with the architectural goal of using `vUSD` as a "virtual" internal ledger for all realized PnL and cash flows.
-
-### 4. Pay-per-trade Margin Model & Equity
-
-- **Finding**: In the "Pay-per-trade" model, required margin is directly deducted from the `vUSD` cash balance (`cash_balance_usd`) and added to the `reserved_margins_usd`.
-- **Systematic Fix**: The `total_equity_usd` calculation in `margin.rs` (`calculate_raw_equity_i128`) was updated to explicitly sum `cash_balance_usd` + `reserved_margin_usd`. This ensures that margin deductions do not artificially reduce the user's Total Equity (preventing double-counting / false insolvencies).
-- **Test Coverage**: Verified in `tests/it/vusd.rs::complex_worth_power_check` which asserts that total equity remains cleanly isolated to $197M after a trade deduction of $50M.
+The clearing canister is a controller of the `vUSD` ledger; [`scripts/init.clearing.sh`](../../scripts/init.clearing.sh) adds it when it is not one yet.

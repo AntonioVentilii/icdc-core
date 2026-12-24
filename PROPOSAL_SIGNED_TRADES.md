@@ -25,7 +25,7 @@ To prevent replay attacks and ensure the signature is specific to this system, b
 
 ### 2.2 Updated Data Model
 
-Modify `SubmitMatchedTradeParams` in `src/clearing/src/types/params.rs`:
+Modify `SubmitMatchedTradeParams` in `src/clearing/src/api/trade/params.rs`:
 
 ```rust
 pub struct SubmitMatchedTradeParams {

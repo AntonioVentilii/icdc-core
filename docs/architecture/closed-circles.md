@@ -142,11 +142,11 @@ Key design decisions:
 
 The Engine model (see [engines.md](engines.md)) replaces the flat creator/forker allowlists. Series creation and forking are now authorized through Engine roles:
 
-| Authorization Tier     | Can create open markets? | Can fork (restricted)? | Can create social markets? |
-| ---------------------- | ------------------------ | ---------------------- | -------------------------- |
-| Controller             | Yes                      | Yes                    | Yes                        |
-| Engine Creator         | Yes                      | Yes                    | Yes                        |
-| Any authenticated user | No                       | No                     | Yes (rate-limited)         |
+| Authorization Tier     | Can create open markets? | Can fork (restricted)?             | Can create social markets? |
+| ---------------------- | ------------------------ | ---------------------------------- | -------------------------- |
+| Controller             | Yes                      | Yes                                | Yes                        |
+| Engine Creator         | Yes                      | Yes                                | Yes                        |
+| Any authenticated user | No                       | Social markets only (rate-limited) | Yes (rate-limited)         |
 
 The `fork_series` endpoint provides on-chain traceability for forked series. Each fork:
 

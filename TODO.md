@@ -6,13 +6,13 @@
 
 - [x] **Multi-Canister Structure**: Separated Registry and Clearing canisters for scalability and neutrality.
 - [x] **Shared Type Library**: Centralised `shared` crate for common data structures and constants.
-- [x] **Stable Memory Persistence**: Integrated `ic-stable-structures` in all canisters for safe upgrades.
+- [x] **State Across Upgrades**: every canister saves its state to stable memory before an upgrade and restores it after (`docs/ai/migrations.md`).
 - [x] **Advanced Pagination**: Implemented cursor-based pagination for Registry queries.
 
 ### Clearing Engine
 
 - [x] **Idempotency Pattern**: Implemented "Plan-Execute-Finalise" 3-step logic for safe async transfers.
-- [x] **Multi-Asset Accounts**: `MarginAccount` supports multiple assets (ledger-based).
+- [x] **Multi-Asset Accounts**: `AccountState` supports multiple assets (ledger-based).
 - [x] **Trade Execution**: Matched trade submission with margin validation and internal position updates.
 - [x] **New Query Endpoints**: Added `get_orders` and `get_trade_history` for user observability.
 - [x] **Settlement Infrastructure**: Robust, resumable settlement logic for expiring series.
@@ -31,7 +31,7 @@
 - [x] **Chain Fusion Integration**: Support for `ChainFusionSigner` to derive and sign on sovereign EVM chains.
 - [x] **EVM RPC Bridge**: Integration with `evm-rpc-canister` for multi-chain state reads and transaction relay.
 - [x] **Cached Address Derivation**: Persistent caching of principal-to-EVM addresses to minimize cross-canister overhead.
-- [x] **EVM Asset Types**: Support for ETH, USDC, and USDT across Ethereum, Base, and Polygon.
+- [x] **EVM Asset Types**: Support for ETH and USDC across Ethereum, Base, and Polygon, and USDT on Ethereum.
 - [ ] **Unified API**: `get_evm_address` endpoint for users to discover their canister-controlled deposit addresses.
 - [ ] **EVM Settlement Execution**: Finalise raw transaction building and signing for automated payouts to EVM addresses.
 
@@ -75,17 +75,16 @@
 
 ### 2. Risk Management
 
-- **[SUGGESTION] Insurance Fund**: Allocate a small fee from settlements to a clearing-wide insurance fund to cover bankruptcies during liquidation.
-- **[SUGGESTION] Risk Waterfall**: Implement a structured "risk waterfall" including default funds and mutualised risk sharing.
-- **[SUGGESTION] Liquidation Engine**: Implement an automated "backstop" liquidator for accounts that fall below maintenance margin.
+- [x] **Default Fund and Waterfall**: a share of every settlement fee, and a structured waterfall for an account that ends in default (`docs/ai/domain.md`, section 5d).
+- [ ] **Liquidation Engine**: close accounts that fall below maintenance margin (`docs/plans/margin-liquidation-implementation.md`, section 4).
 
 ### 4. Advanced Collateral Management
 
-- **[SUGGESTION] Third-party Blocking**: Allow authorized external canisters (e.g., Auction engines, Governance, or Bridges) to use the `block_collateral` / `unblock` primitives to lock user funds for specialized workflows.
+- **[SUGGESTION] Third-party Blocking**: Allow authorized external canisters (e.g., Auction engines, Governance, or Bridges) to lock user funds for specialized workflows.
 - **[SUGGESTION] Order-less Liquidity Locking**: Let users manually lock a portion of their collateral as "guaranteed liquidity" to earn a fee share or premium from the clearing engine's insurance fund.
 - **[SUGGESTION] Cross-chain Proofs**: Issue signed proofs of blocked collateral that can be verified on other chains/canisters for atomic swaps.
 
 ### 5. Delegated Authority
 
-- **[SUGGESTION] User-Authorized Agents**: Implement a "Session Key" or "Agent" pattern where a user can authorize another principal to call `submit_limit_order_for`, `cancel_limit_order_for`, or `block_collateral_for` on their behalf.
+- **[SUGGESTION] User-Authorized Agents**: Implement a "Session Key" or "Agent" pattern where a user can authorize another principal to call `submit_limit_order_for`, or `cancel_limit_order_for` on their behalf.
 - **[SUGGESTION] Scoped Permissions**: Allow users to restrict agents to specific series, maximum order sizes, or maximum total blocked collateral.

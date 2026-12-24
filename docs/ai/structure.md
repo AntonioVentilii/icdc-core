@@ -12,7 +12,7 @@ src/
 └── minter/      canister: mints vUSD for authorised callers
 ```
 
-Each canister crate depends on `shared` and on nothing else in the workspace. Canisters talk to each other only through bounded inter-canister calls (`ic_cdk::call::Call::bounded_wait`): the clearing calls the registry (`get_series`, `is_trading_authorized`, `is_oracle_authorized`, `is_clearing`), the ICRC ledgers, the EVM RPC canister, and another clearing the registry lists, to move positions to it (`accept_position_transfer`, `cancel_position_transfer`). Never add a crate dependency from one canister to another; a type both need moves to `shared`.
+Each canister crate depends on `shared` and on nothing else in the workspace. Canisters talk to each other only through bounded inter-canister calls (`ic_cdk::call::Call::bounded_wait`): the clearing calls the registry (`get_series`, `is_trading_authorized`, `is_oracle_authorized`, `is_clearing`), the ICRC ledgers, the Exchange Rate Canister, the EVM RPC and signer canisters, and another clearing the registry lists, to move positions to it (`accept_position_transfer`, `cancel_position_transfer`). Never add a crate dependency from one canister to another; a type both need moves to `shared`.
 
 Responsibilities, as the design fixes them:
 

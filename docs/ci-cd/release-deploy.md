@@ -22,11 +22,11 @@ approve + merge the release PR ──▶ main
 
 ## Workflows
 
-| Workflow             | Trigger                                               | Purpose                                                                               |
-| -------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------- |
-| `release-please.yml` | push to `main`, manual                                | Maintain the release PR; on merge, create tag + Release + notes, bump `package.json`. |
-| `release.yml`        | GitHub Release `released`, manual                     | Build `clearing/registry/minter` WASMs + candid and attach as release assets.         |
-| `deploy.yml`         | push to `main` (→ staging), `v*` tag (→ prod), manual | `dfx deploy` to the target network, then record the installed module hashes.          |
+| Workflow             | Trigger                                               | Purpose                                                                                                             |
+| -------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `release-please.yml` | push to `main`, manual                                | Maintain the release PR; on merge, create tag + Release + notes.                                                    |
+| `release.yml`        | GitHub Release `released`, manual                     | Build the WASMs + candid of the canisters and attach them, with the downloaded ledger and index, as release assets. |
+| `deploy.yml`         | push to `main` (→ staging), `v*` tag (→ prod), manual | `dfx deploy` to the target network, then record the installed module hashes.                                        |
 
 Conventional Commit PR titles (which feed the changelog) are enforced by the
 `pr-title` job in `checks.yml`.
@@ -34,14 +34,12 @@ Conventional Commit PR titles (which feed the changelog) are enforced by the
 ### Versioning
 
 `release-type: simple`: the release version lives in `.release-please-manifest.json`
-and `CHANGELOG.md`, and is mirrored into `package.json` via `extra-files`.
+and `CHANGELOG.md`, and is mirrored into the workspace version of `Cargo.toml` and
+into `package.json` via `extra-files`.
 
-The Rust workspace version in `Cargo.toml` is **intentionally not bumped**:
-`scripts/build.sh` builds with `cargo build --locked`, and bumping the workspace
-version without regenerating `Cargo.lock` would break every locked build. No
-canister surfaces `CARGO_PKG_VERSION`, so the crate version is cosmetic. If we
-ever want it synced, switch `release-type` to `rust` (it updates `Cargo.toml`
-and `Cargo.lock` together).
+That strategy does not refresh the lockfiles, and `scripts/build.sh` builds with
+`cargo build --locked`, so `release-please.yml` re-locks `Cargo.lock` and
+`package-lock.json` on the release PR and commits them.
 
 Pre-1.0 bumping (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
 `feat` → patch, breaking (`!`) → minor. This keeps us on `0.x` until we opt into
@@ -146,7 +144,7 @@ CI_PRINCIPAL=$(dfx --identity icdc-ci-deploy identity get-principal)
 
 # Run as the current controller identity, on both networks:
 for net in staging ic; do
-  for c in clearing registry minter; do
+  for c in clearing registry minter ledger index; do
     dfx canister --network "$net" update-settings "$c" --add-controller "$CI_PRINCIPAL"
   done
 done
@@ -163,8 +161,8 @@ your approval is valid.
 
 ## Secrets & variables
 
-| Name                      | Kind     | Used by              | Purpose                                                      |
-| ------------------------- | -------- | -------------------- | ------------------------------------------------------------ |
-| `RELEASE_BOT_APP_ID`      | variable | `release-please.yml` | GitHub App id for the release bot                            |
-| `RELEASE_BOT_PRIVATE_KEY` | secret   | `release-please.yml` | GitHub App private key                                       |
-| `DFX_DEPLOY_KEY`          | secret   | `deploy.yml`         | base64 PEM of the CI controller identity (both environments) |
+| Name                      | Kind     | Used by                                       | Purpose                                                      |
+| ------------------------- | -------- | --------------------------------------------- | ------------------------------------------------------------ |
+| `RELEASE_BOT_APP_ID`      | variable | `release-please.yml`, `checks.yml` (`format`) | GitHub App id for the release bot                            |
+| `RELEASE_BOT_PRIVATE_KEY` | secret   | `release-please.yml`, `checks.yml` (`format`) | GitHub App private key                                       |
+| `DFX_DEPLOY_KEY`          | secret   | `deploy.yml`                                  | base64 PEM of the CI controller identity (both environments) |

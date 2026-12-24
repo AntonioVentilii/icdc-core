@@ -46,7 +46,6 @@ Name a test after the behaviour it proves, in `snake_case` and without a `test_`
 
 ```bash
 npm run test:unit                              # all unit tests, -D warnings
-scripts/pic-install                            # once per machine
 npm run build                                  # the integration tests load the built wasms
 npm run test:integration                       # all integration tests
 scripts/test.integration.sh --shard 2/4        # the second of four slices, as one CI job runs it

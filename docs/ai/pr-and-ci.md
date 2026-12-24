@@ -191,12 +191,9 @@ lint):
 npm run did               # regenerates clearing.did, registry.did, minter.did
 ```
 
-If you've never run integration tests on this machine, install
-PocketIC first:
-
-```bash
-scripts/pic-install
-```
+The integration tests need no PocketIC install: the `pocket-ic` crate
+downloads the server it matches. To use your own, install it with
+`scripts/pic-install` and point `POCKET_IC_BIN` at it.
 
 ## 6. CI jobs you must keep green
 
@@ -209,10 +206,10 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 | `checks.yml`  | `did`                       | `npm run did`, then fails on any diff in the committed `.did` files: run `npm run did` locally and commit the result.                                                                                                                 |
 | `checks.yml`  | `breaking-interface`        | On PRs only: `scripts/check.did.compat.sh` verifies each `.did` is still a Candid subtype of the base branch, unless the PR is marked breaking ([§7](#7-after-ci-fails)).                                                             |
 | `checks.yml`  | `checks-pass`               | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                                                                  |
-| `tests.yml`   | `unit`                      | `npm run build` then `npm run test:unit` (`cargo test --lib --bins`).                                                                                                                                                                 |
+| `tests.yml`   | `unit`                      | `npm run test:unit` (`cargo test --lib --bins`).                                                                                                                                                                                      |
 | `tests.yml`   | `integration`               | `npm run build` then `npm run test:integration -- --shard N/M`: one parallel job per slice of the suite.                                                                                                                              |
 | `tests.yml`   | `tests-pass`                | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                                                                  |
-| `release.yml` | `wasm`, `candid`, `release` | Triggered by `push: tags: v*`, GitHub `release` events, or `workflow_dispatch`. Builds + uploads WASM/`*.did` artifacts and (for tags) cuts a GitHub Release.                                                                         |
+| `release.yml` | `wasm`, `candid`, `release` | Triggered by a published GitHub Release (`release: released`) or `workflow_dispatch`. Builds the WASM and `*.did` artifacts and attaches them to the Release.                                                                         |
 
 The `Prepare` composite action (`.github/actions/prepare`) installs
 the rust toolchain (`rust-toolchain.toml`), npm deps, `cargo-binstall`,
