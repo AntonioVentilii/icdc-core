@@ -45,37 +45,10 @@ ensure_accepted() {
   exit 1
 }
 
-# Parse basic arguments to find network
-while [[ $# -gt 0 ]]; do
-  case $1 in
-  local | staging | ic)
-    NETWORK="$1"
-    shift
-    ;;
-  --local)
-    NETWORK="local"
-    shift
-    ;;
-  --staging)
-    NETWORK="staging"
-    shift
-    ;;
-  --ic)
-    NETWORK="ic"
-    shift
-    ;;
-  *)
-    # Check if it's an invalid network argument
-    if [[ "$1" == --* ]]; then
-      check_network "${1#--}"
-    fi
-    shift
-    ;;
-  esac
+# Every argument names the network, with or without leading dashes; the last one wins.
+for arg in "$@"; do
+  check_network "$arg"
 done
-
-# Final validation (in case it was set directly but incorrectly, or not caught by loop)
-check_network "$NETWORK"
 
 export NETWORK
 echo "Using network: $NETWORK"
