@@ -291,22 +291,23 @@ place_categorical_orders_random() {
       TOTAL_WEIGHT=$((TOTAL_WEIGHT + W))
     done
 
-    # Normalize so they sum to 1.0 USD
+    # Every outcome gets 0.05, or an equal share when there are too many for that, and the weights
+    # share the rest: a floor applied after the weights would push the last mid below zero, and the
+    # clearing refuses bids that add up to more than 1.0.
     local MID_VALS=()
     local CURRENT_SUM=0
     local DECIMAL_FACTOR=$((10 ** USD_DECIMALS))
+    local FLOOR=$((5 * DECIMAL_FACTOR / 100))
+    ((FLOOR * NUM_OUTCOMES <= DECIMAL_FACTOR)) || FLOOR=$((DECIMAL_FACTOR / NUM_OUTCOMES))
     local M
     for ((i = 0; i < NUM_OUTCOMES; i++)); do
-      M=$((WEIGHTS[i] * DECIMAL_FACTOR / TOTAL_WEIGHT))
-      # Ensure at least 0.05 per outcome
-      [[ "$M" -lt $((5 * DECIMAL_FACTOR / 100)) ]] && M=$((5 * DECIMAL_FACTOR / 100))
+      M=$((FLOOR + WEIGHTS[i] * (DECIMAL_FACTOR - FLOOR * NUM_OUTCOMES) / TOTAL_WEIGHT))
       MID_VALS+=("$M")
       CURRENT_SUM=$((CURRENT_SUM + M))
     done
 
-    # Adjust the last one to perfectly sum to 1.0
-    local ADJUSTMENT=$((DECIMAL_FACTOR - CURRENT_SUM))
-    MID_VALS[NUM_OUTCOMES - 1]=$((MID_VALS[NUM_OUTCOMES - 1] + ADJUSTMENT))
+    # The last one takes what the divisions left out, so they sum to 1.0.
+    MID_VALS[NUM_OUTCOMES - 1]=$((MID_VALS[NUM_OUTCOMES - 1] + DECIMAL_FACTOR - CURRENT_SUM))
 
     # Pick a common spread for all outcomes in this series
     SPREAD_VAL=$(random_spread_val)
