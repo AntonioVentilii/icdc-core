@@ -195,7 +195,7 @@ async fn withdraw_fund_inner(params: WithdrawFundParams) -> Result<Nat, Withdraw
     if plan.status == PlanStatus::Planned {
         // A plan that deducts nothing has asked the ledger for nothing: it
         // ends here.
-        if let Err(e) = deduct_fund_balance_impl(&asset_id, amount, fund_type) {
+        if let Err(e) = deduct_fund_balance_impl(&asset_id, amount) {
             FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&request_id));
             return Err(e);
         }
@@ -216,9 +216,9 @@ async fn withdraw_fund_inner(params: WithdrawFundParams) -> Result<Nat, Withdraw
             TransferOutcome::NotExecuted(e) => {
                 // A fund balance that does not fit the refund keeps the plan and its
                 // deduction: a later call sends the transfer again.
-                if refund_fund(&plan).is_err() {
+                if let Err(overflow) = refund_fund(&plan) {
                     plan.store();
-                    return Err(WithdrawFundError::Common(CommonError::MathOverflow));
+                    return Err(overflow.into());
                 }
                 FUND_WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&request_id));
                 return Err(WithdrawFundError::TransferFailed(format!("{e:?}")));
@@ -903,10 +903,7 @@ pub(crate) fn ensure_retry_matches_plan(
 pub(crate) fn deduct_fund_balance_impl(
     asset_id: &AssetId,
     amount: u128,
-    fund_type: FundType,
 ) -> Result<(), WithdrawFundError> {
-    ensure_fund_withdrawable(fund_type)?;
-
     TREASURY.with(|f| {
         let mut f = f.borrow_mut();
         let current = f.get(asset_id).copied().unwrap_or(0);
@@ -1173,34 +1170,6 @@ mod tests {
     }
 
     #[test]
-    fn withdraw_fund_resilience_on_transfer_failure() {
-        let asset_id = AssetId::from("vUSD".to_owned());
-        let amount = 10_000; // $1
-
-        // Initialize treasury with $10
-        TREASURY.with(|f| {
-            let mut f = f.borrow_mut();
-            f.clear();
-            f.insert(asset_id.clone(), 100_000);
-        });
-
-        // Step 1: Deduct
-        let deduct_res = deduct_fund_balance_impl(&asset_id, amount, FundType::Treasury);
-        assert!(deduct_res.is_ok());
-
-        TREASURY.with(|f| {
-            assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 90_000);
-        });
-
-        // Step 2: In the new implementation we deliberately DO NOT rollback
-        // upon transfer error. The internal fund deduction stands and Phase B
-        // is not retried.
-        TREASURY.with(|f| {
-            assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 90_000);
-        });
-    }
-
-    #[test]
     fn only_deducted_unpaid_treasury_withdrawals_are_resent() {
         FUND_WITHDRAWAL_PLANS.with(|m| {
             let mut m = m.borrow_mut();
@@ -1225,28 +1194,10 @@ mod tests {
 
     #[test]
     fn insurance_fund_cannot_be_withdrawn() {
-        let asset_id = AssetId::from("vUSD".to_owned());
-
-        TREASURY.with(|f| {
-            let mut f = f.borrow_mut();
-            f.clear();
-            f.insert(asset_id.clone(), 100_000);
-        });
-
         assert!(matches!(
             ensure_fund_withdrawable(FundType::Insurance),
             Err(WithdrawFundError::InsuranceFundLocked)
         ));
-
-        // The internal deduction path rejects it too, and takes nothing from the Treasury in
-        // its place.
-        assert!(matches!(
-            deduct_fund_balance_impl(&asset_id, 10_000, FundType::Insurance),
-            Err(WithdrawFundError::InsuranceFundLocked)
-        ));
-        TREASURY.with(|f| {
-            assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 100_000);
-        });
     }
 
     #[test]
@@ -1287,7 +1238,7 @@ mod tests {
         });
 
         // Try to deduct $100
-        let deduct_res = deduct_fund_balance_impl(&asset_id, amount, FundType::Treasury);
+        let deduct_res = deduct_fund_balance_impl(&asset_id, amount);
         assert!(matches!(
             deduct_res,
             Err(WithdrawFundError::InsufficientFunds)

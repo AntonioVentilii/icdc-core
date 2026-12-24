@@ -57,6 +57,12 @@ pub enum CancelFundWithdrawalError {
     AssetNotFound,
 }
 
+impl From<AmountOverflow> for WithdrawFundError {
+    fn from(overflow: AmountOverflow) -> Self {
+        Self::Common(overflow.into())
+    }
+}
+
 impl From<AmountOverflow> for CancelFundWithdrawalError {
     fn from(overflow: AmountOverflow) -> Self {
         Self::Common(overflow.into())
