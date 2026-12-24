@@ -1,5 +1,8 @@
 use candid::Principal;
-use shared::types::{Price, SeriesId};
+use shared::{
+    constants::{DAY_NS as DAY, HOUR_NS as HOUR},
+    types::{Price, SeriesId},
+};
 
 use crate::{
     api::trade::{
@@ -13,9 +16,6 @@ use crate::{
         user::User,
     },
 };
-
-const HOUR: u64 = 3_600_000_000_000;
-const DAY: u64 = 86_400_000_000_000;
 
 fn price(value: u128) -> Price {
     Price::new(value, 0)

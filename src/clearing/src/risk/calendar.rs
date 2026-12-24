@@ -2,11 +2,12 @@
 
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
+use shared::constants::DAY_NS;
 
 use crate::risk::fixed::Fixed;
 
 /// Nanoseconds in one UTC day.
-pub const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
+pub const NS_PER_DAY: u64 = DAY_NS;
 
 /// Maximum number of calendar events per underlying.
 pub const MAX_EVENTS_PER_UNDERLYING: usize = 512;

@@ -431,7 +431,10 @@ mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
     use candid::{decode_one, encode_one, CandidType, Principal};
-    use shared::types::{AssetId, PayoffType};
+    use shared::{
+        constants::MINUTE_NS,
+        types::{AssetId, PayoffType},
+    };
 
     use crate::{
         api::risk::errors::RiskError,
@@ -449,7 +452,6 @@ mod tests {
         },
     };
 
-    const MINUTE: u64 = 60 * 1_000_000_000;
     const MIDNIGHT: u64 = 20_766 * NS_PER_DAY;
     const AFTER: u64 = MIDNIGHT + DEFAULT_TIMELOCK_DURATION_NS;
 
@@ -466,7 +468,7 @@ mod tests {
             xrc_symbol: "BTC".to_owned(),
             min_sources: 3,
             jump_limit: Fixed::from_raw(100_000_000_000),
-            stale_after_ns: 15 * MINUTE,
+            stale_after_ns: 15 * MINUTE_NS,
         }
     }
 
@@ -571,7 +573,7 @@ mod tests {
             .set_index_params("BTC", params(), admin(), MIDNIGHT)
             .unwrap();
         let mut looser = params();
-        looser.stale_after_ns = 30 * MINUTE;
+        looser.stale_after_ns = 30 * MINUTE_NS;
         let Ok(RiskChangeOutcome::Pending { action_id, .. }) =
             state.set_index_params("BTC", looser, admin(), MIDNIGHT)
         else {
@@ -591,7 +593,7 @@ mod tests {
     fn the_interval_shortens_at_once_and_lengthens_behind_the_timelock() {
         let mut state = state();
         assert_eq!(
-            state.set_xrc_index_interval(2 * MINUTE, admin(), MIDNIGHT),
+            state.set_xrc_index_interval(2 * MINUTE_NS, admin(), MIDNIGHT),
             Ok(RiskChangeOutcome::Applied)
         );
         let Ok(RiskChangeOutcome::Pending { action_id, .. }) =
@@ -599,7 +601,7 @@ mod tests {
         else {
             panic!("a lengthening must wait");
         };
-        assert_eq!(state.price_state().xrc_index_interval_ns, 2 * MINUTE);
+        assert_eq!(state.price_state().xrc_index_interval_ns, 2 * MINUTE_NS);
         state
             .execute_action(action_id, &|_| false, admin(), AFTER)
             .unwrap();
@@ -614,7 +616,7 @@ mod tests {
 
     #[test]
     fn rates_move_the_index_and_are_audited_on_transitions_only() {
-        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE;
+        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE_NS;
         let mut state = state();
         state
             .set_index_params("BTC", params(), admin(), MIDNIGHT)
@@ -623,13 +625,13 @@ mod tests {
         let first = state.record_index_rate("BTC", 0, rate(100, NOON), me(), MIDNIGHT);
         assert_eq!(first, state.price_state().indices["BTC"].value);
         assert_eq!(state.audit.len(), audited + 1, "the first value is audited");
-        state.record_index_rate("BTC", 0, rate(101, NOON + MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(101, NOON + MINUTE_NS), me(), MIDNIGHT);
         assert_eq!(state.audit.len(), audited + 1, "an ordinary update is not");
         assert!(state
-            .record_index_rate("BTC", 0, rate(150, NOON + 2 * MINUTE), me(), MIDNIGHT)
+            .record_index_rate("BTC", 0, rate(150, NOON + 2 * MINUTE_NS), me(), MIDNIGHT)
             .is_none());
         assert!(state
-            .record_index_rate("BTC", 0, rate(151, NOON + 3 * MINUTE), me(), MIDNIGHT)
+            .record_index_rate("BTC", 0, rate(151, NOON + 3 * MINUTE_NS), me(), MIDNIGHT)
             .is_some());
         assert_eq!(
             state.audit.len(),
@@ -659,10 +661,22 @@ mod tests {
         state
             .set_index_params("BTC", params(), admin(), MIDNIGHT)
             .unwrap();
-        state.record_index_rate("BTC", 0, rate(100, MIDNIGHT - MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(100, MIDNIGHT - MINUTE_NS), me(), MIDNIGHT);
         assert!(!state.histories.contains_key("BTC"), "not in the window");
-        state.record_index_rate("BTC", 0, rate(101, MIDNIGHT + 5 * MINUTE), me(), MIDNIGHT);
-        state.record_index_rate("BTC", 0, rate(102, MIDNIGHT + 10 * MINUTE), me(), MIDNIGHT);
+        state.record_index_rate(
+            "BTC",
+            0,
+            rate(101, MIDNIGHT + 5 * MINUTE_NS),
+            me(),
+            MIDNIGHT,
+        );
+        state.record_index_rate(
+            "BTC",
+            0,
+            rate(102, MIDNIGHT + 10 * MINUTE_NS),
+            me(),
+            MIDNIGHT,
+        );
         let points = &state.histories["BTC"].points;
         assert_eq!(points.len(), 1);
         assert_eq!(points[0].date, 20_765);
@@ -670,7 +684,7 @@ mod tests {
         state.record_index_rate(
             "BTC",
             0,
-            rate(103, MIDNIGHT + NS_PER_DAY + 2 * 60 * MINUTE),
+            rate(103, MIDNIGHT + NS_PER_DAY + 2 * 60 * MINUTE_NS),
             me(),
             MIDNIGHT,
         );
@@ -693,27 +707,27 @@ mod tests {
             !state.is_priced_by_index(&asset),
             "not before a first value"
         );
-        state.record_index_rate("BTC", 0, rate(100, MINUTE), me(), MIDNIGHT);
+        state.record_index_rate("BTC", 0, rate(100, MINUTE_NS), me(), MIDNIGHT);
         assert!(state.is_priced_by_index(&asset));
         assert_eq!(state.collateral_priced_by("BTC"), Some(asset));
     }
 
     #[test]
     fn a_stale_established_index_puts_its_series_and_collateral_in_deleveraging_only() {
-        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE;
+        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE_NS;
         let mut state = state();
         let asset = AssetId::from("ckBTC".to_owned());
         state
             .set_index_params("BTC", params(), admin(), MIDNIGHT)
             .unwrap();
-        let late = NOON + 16 * MINUTE + 1;
+        let late = NOON + 16 * MINUTE_NS + 1;
         assert!(
             !state.is_deleveraging_only("BTC", late),
             "an index that never had a value gates nothing"
         );
 
         state.record_index_rate("BTC", 0, rate(100, NOON), me(), NOON);
-        assert!(!state.is_deleveraging_only("BTC", NOON + 15 * MINUTE));
+        assert!(!state.is_deleveraging_only("BTC", NOON + 15 * MINUTE_NS));
         assert_eq!(state.stale_factor("BTC", NOON), Fixed::ONE);
         assert!(state.is_deleveraging_only("BTC", late));
         assert_eq!(
@@ -753,14 +767,14 @@ mod tests {
 
     #[test]
     fn a_source_change_starts_the_index_over_and_drops_rates_in_flight() {
-        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE;
+        const NOON: u64 = NS_PER_DAY + 12 * 60 * MINUTE_NS;
         let mut state = state();
         state
             .set_index_params("BTC", params(), admin(), MIDNIGHT)
             .unwrap();
         state.record_index_rate("BTC", 0, rate(100, NOON), me(), NOON);
         assert!(state
-            .record_index_rate("BTC", 0, rate(130, NOON + MINUTE), me(), NOON)
+            .record_index_rate("BTC", 0, rate(130, NOON + MINUTE_NS), me(), NOON)
             .is_none());
         assert!(state.price_state().indices["BTC"].pending_jump.is_some());
 
@@ -790,11 +804,11 @@ mod tests {
 
         // A rate fetched from the old source is dropped; one from the new source is a first value.
         assert!(state
-            .record_index_rate("BTC", 0, rate(131, NOON + 2 * MINUTE), me(), NOON)
+            .record_index_rate("BTC", 0, rate(131, NOON + 2 * MINUTE_NS), me(), NOON)
             .is_none());
         assert_eq!(state.price_state().indices["BTC"].value, None);
         assert!(state
-            .record_index_rate("BTC", 1, rate(131, NOON + 2 * MINUTE), me(), NOON)
+            .record_index_rate("BTC", 1, rate(131, NOON + 2 * MINUTE_NS), me(), NOON)
             .is_some());
 
         // So does a new Exchange Rate Canister, for every index.

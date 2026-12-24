@@ -381,12 +381,10 @@ fn global_prior_ranks(
 
 #[cfg(test)]
 mod tests {
-    use shared::types::Price;
+    use shared::{constants::DAY_NS, types::Price};
 
     use super::*;
     use crate::{memory::index_settled_events, types::event::EventType};
-
-    const DAY_NS: u64 = 86_400_000_000_000;
 
     fn principal(n: u8) -> Principal {
         Principal::from_slice(&[n])

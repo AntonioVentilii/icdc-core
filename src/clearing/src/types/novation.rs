@@ -6,7 +6,10 @@ use core::time::Duration;
 
 use candid::{CandidType, Principal};
 use serde::{Deserialize, Serialize};
-use shared::types::{BalanceDomain, OutcomeId, Price, SeriesId};
+use shared::{
+    constants::MINUTE_NS,
+    types::{BalanceDomain, OutcomeId, Price, SeriesId},
+};
 
 use crate::types::{
     errors::{AmountOverflow, CommonError},
@@ -20,7 +23,7 @@ pub const MAX_TRANSFER_LEGS: usize = 100;
 
 /// How long the destination may accept an offer, from the moment the source prepares it. Past
 /// it the destination refuses the offer and the source asks for it to be cancelled.
-pub const TRANSFER_ACCEPT_WINDOW_NS: u64 = 10 * 60 * 1_000_000_000;
+pub const TRANSFER_ACCEPT_WINDOW_NS: u64 = 10 * MINUTE_NS;
 
 /// How often the source asks again for the answer of a transfer it has not heard about.
 pub const TRANSFER_RETRY_INTERVAL: Duration = Duration::from_mins(1);

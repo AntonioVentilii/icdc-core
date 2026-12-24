@@ -280,13 +280,13 @@ impl Default for PriceState {
 
 #[cfg(test)]
 mod tests {
+    use shared::constants::MINUTE_NS as MINUTE;
+
     use super::{
         index_underlying_of, IndexAttemptOutcome, IndexParams, IndexStatus, IndexValue, PriceState,
         UnderlyingIndex,
     };
     use crate::risk::fixed::Fixed;
-
-    const MINUTE: u64 = 60 * 1_000_000_000;
 
     fn params() -> IndexParams {
         IndexParams {

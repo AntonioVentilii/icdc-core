@@ -1,9 +1,6 @@
 use candid::CandidType;
 use serde::{Deserialize, Serialize};
-
-/// Nanoseconds in a calendar day (UTC). Used to bucket settlement timestamps
-/// into the calendar windows below.
-const NANOS_PER_DAY: u64 = 86_400_000_000_000;
+use shared::constants::DAY_NS;
 
 /// The time window a leaderboard aggregates over.
 ///
@@ -51,7 +48,7 @@ impl LeaderboardWindow {
     /// [`prior_period_id`](LeaderboardWindow::prior_period_id)).
     #[must_use]
     pub fn period_id(self, ts_ns: u64) -> u64 {
-        let days = ts_ns / NANOS_PER_DAY;
+        let days = ts_ns / DAY_NS;
         match self {
             // Epoch day 0 is a Thursday; shifting by 3 days aligns the integer
             // division to Monday-started weeks.
@@ -148,7 +145,7 @@ mod tests {
 
     /// Days (in ns) for a known UTC date, to drive the calendar math.
     fn ns_for(days: u64) -> u64 {
-        days * NANOS_PER_DAY
+        days * DAY_NS
     }
 
     #[test]
@@ -168,7 +165,7 @@ mod tests {
     #[test]
     fn week_sub_day_resolution_stays_in_bucket() {
         // Any instant within a calendar day maps to that day's week.
-        let almost_midnight = ns_for(4) + (NANOS_PER_DAY - 1);
+        let almost_midnight = ns_for(4) + (DAY_NS - 1);
         assert_eq!(LeaderboardWindow::Week.period_id(almost_midnight), 1);
     }
 
