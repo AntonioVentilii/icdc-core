@@ -31,8 +31,7 @@ install_variant() {
   upgrade) echo "Upgrade" ;;
   auto) if scripts/check.canister.installed.sh "$1" "$2"; then echo "Upgrade"; else echo "Init"; fi ;;
   *)
-    echo "Usage: $0 [auto|init|upgrade]" >&2
-    echo "       mode: auto (default), init, upgrade" >&2
+    echo "ERROR: Unknown variant '$3' (expected: auto, init or upgrade)." >&2
     return 1
     ;;
   esac
