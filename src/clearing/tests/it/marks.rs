@@ -2,47 +2,38 @@
 //! Canister (phase 3 plan, sections 3 to 8).
 
 use core::slice;
-use std::fs;
 
-use candid::{decode_one, encode_args, encode_one, Nat, Principal};
+use candid::{Nat, Principal};
 use clearing::{
-    api::{
-        risk::{
-            errors::MarkError,
-            params::{GetMarksParams, MoneyMarketRate, SetMarkParamsParams, SignedDecimalValue},
-            results::{
-                MarkDetailView, MarkResult, MarkSettingsResult, MarkSettingsView, MarkSourceView,
-                MarkView, MarksResult, PendingActionKindView, PendingActionsResult,
-                RiskChangeResult, RiskChangeView, RiskUnitResult,
-            },
+    api::risk::{
+        errors::MarkError,
+        params::{GetMarksParams, MoneyMarketRate, SetMarkParamsParams, SignedDecimalValue},
+        results::{
+            MarkDetailView, MarkResult, MarkSettingsResult, MarkSettingsView, MarkSourceView,
+            MarkView, MarksResult, PendingActionKindView, PendingActionsResult, RiskChangeResult,
+            RiskChangeView, RiskUnitResult,
         },
-        trade::results::SubmitMatchedTradeResult,
     },
     types::trade::Side,
 };
-use shared::types::{
-    AddSeriesParams, AddSeriesResult, BalanceDomain, DecimalValue, Description, PayoffType,
-    PayoutUnit, Price, Resolution, SeriesId,
+use shared::{
+    constants::{DAY_NS, HOUR_NS},
+    types::{AddSeriesParams, BalanceDomain, DecimalValue, PayoffType, Price, SeriesId},
 };
 
 use crate::{
-    prices::Prices,
+    prices::{accepted, Prices, SCALE},
     utils::{
-        pic_canister::PicCanister,
         test_environment::{test_user, TestSetup},
-        trade_helper::TradeHelperTrait as _,
+        trade_helper::{
+            register_series, series_params, TradeHelperTrait as _, LINEAR_TEST_EXPIRY_NS,
+        },
         PicCanisterTrait,
     },
 };
 
-const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
-const YEAR_NS: u128 = 365 * 86_400 * 1_000_000_000;
-/// `10^12`: the scale of every figure a mark carries.
-const SCALE: u128 = 1_000_000_000_000;
 /// The index of the tests: 10 USD per BTC, so prices fit the cap of the test `Linear` series.
-const SPOT: u64 = 10;
-/// Expiry of the series `add_linear_series` registers.
-const LINEAR_EXPIRY_NS: u128 = 2_000_000_000_000_000_000;
+pub(crate) const SPOT: u64 = 10;
 
 fn percent(n: i128) -> SignedDecimalValue {
     SignedDecimalValue {
@@ -97,7 +88,7 @@ impl<'a> Marks<'a> {
                 mark_band: DecimalValue::new(1, 2),
                 iv_band: DecimalValue::new(25, 2),
                 impact_notional_usd: DecimalValue::new(dollars, 0),
-                basis_time_constant_ns: 3_600 * 1_000_000_000,
+                basis_time_constant_ns: HOUR_NS,
             },
         )
     }
@@ -185,10 +176,6 @@ impl<'a> Marks<'a> {
     }
 }
 
-fn accepted(result: &SubmitMatchedTradeResult) -> bool {
-    matches!(result, SubmitMatchedTradeResult::Ok(_))
-}
-
 /// A price with 12 decimals as an order price with 6.
 fn order_price(price: &DecimalValue) -> u128 {
     assert_eq!(price.decimals, 12);
@@ -274,7 +261,8 @@ fn the_model_mark_carries_the_index(marks: &Marks<'_>, forward_series: &SeriesId
     assert_eq!(mark.index, DecimalValue::new(u128::from(SPOT) * SCALE, 12));
     assert!(!mark.index_stale);
     // 10 x (1 + 5% x years), to a millionth of a dollar: the query's clock is the canister's.
-    let years_scaled = (LINEAR_EXPIRY_NS - marks.now_ns()) * SCALE / YEAR_NS;
+    let years_scaled =
+        (u128::from(LINEAR_TEST_EXPIRY_NS) - marks.now_ns()) * SCALE / (365 * u128::from(DAY_NS));
     let expected = u128::from(SPOT) * (SCALE + years_scaled * 5 / 100);
     assert!(
         mark.forward.value.abs_diff(expected) < 1_000_000,
@@ -293,7 +281,6 @@ fn the_model_mark_carries_the_index(marks: &Marks<'_>, forward_series: &SeriesId
 #[test]
 fn a_linear_mark_follows_the_index_the_carry_and_the_book() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let marks = Marks::new(&env);
     let (maker, taker) = (test_user(54), test_user(55));
     fund(&env, &[maker, taker]);
@@ -393,15 +380,7 @@ fn the_book_moves_the_mark_and_feeds_the_average(
 /// average moving.
 fn marks_survive_an_upgrade(marks: &Marks<'_>, forward_series: &SeriesId, after_three: i128) {
     let env = marks.env();
-    let wasm = fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap();
-    env.pic
-        .upgrade_canister(
-            env.clearing.canister_id(),
-            wasm,
-            encode_args(()).unwrap(),
-            Some(env.controller),
-        )
-        .unwrap();
+    env.upgrade_clearing();
     assert_eq!(marks.rate("USD").unwrap().value, 50_000_000_000);
     assert_eq!(marks.rate("BTC").unwrap().value, 0);
     assert_eq!(marks.impact_notional().value, 100 * SCALE);
@@ -413,41 +392,14 @@ fn marks_survive_an_upgrade(marks: &Marks<'_>, forward_series: &SeriesId, after_
 }
 
 fn add_call(env: &TestSetup, strike_dollars: u128, expiry_ns: u64) -> SeriesId {
-    let params = AddSeriesParams {
-        resolution: Resolution::new("Settles to oracle spot at expiry"),
-        underlying: "BTC".to_owned(),
-        balance_domain: BalanceDomain::Settlement,
-        expiry_ns,
-        start_ns: None,
-        payoff_type: PayoffType::Call,
-        strike: Some(Price::new(strike_dollars * 1_000_000, 6)),
-        settlement_cap: None,
-        price_precision: 6,
-        payout_unit: PayoutUnit::usd(),
-        oracle_source: "Chainlink".to_owned(),
-        title: "BTC Call".to_owned(),
-        description: Description::plain("Test"),
-        outcomes: None,
-        icon_url: None,
-        banner_url: None,
-        trading_access: vec![],
-        engine_id: None,
-        locale: None,
-    };
-    let bytes = env
-        .pic
-        .update_call(
-            env.registry.canister_id(),
-            env.controller,
-            "add_series",
-            encode_one(params).unwrap(),
-        )
-        .unwrap();
-    let AddSeriesResult::Ok(series_id) = decode_one(&bytes).unwrap() else {
-        panic!("add_series failed");
-    };
-    env.pic.tick();
-    series_id
+    register_series(
+        env,
+        AddSeriesParams {
+            expiry_ns,
+            strike: Some(Price::new(strike_dollars * 1_000_000, 6)),
+            ..series_params("BTC", PayoffType::Call)
+        },
+    )
 }
 
 /// A call has no mark while the volatility is provisional, and a Black-76 mark on the model
@@ -455,7 +407,6 @@ fn add_call(env: &TestSetup, strike_dollars: u128, expiry_ns: u64) -> SeriesId {
 #[test]
 fn an_option_is_marked_on_the_model_volatility() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let marks = Marks::new(&env);
     let admin = marks.prices.admin;
     let buyer = test_user(54);
@@ -467,7 +418,7 @@ fn an_option_is_marked_on_the_model_volatility() {
         ));
     }
 
-    let expiry_ns = env.pic.get_time().as_nanos_since_unix_epoch() + 40 * NS_PER_DAY;
+    let expiry_ns = env.pic.get_time().as_nanos_since_unix_epoch() + 40 * DAY_NS;
     let call = add_call(&env, 10, expiry_ns);
     assert!(accepted(&env.submit_limit_order(
         buyer,

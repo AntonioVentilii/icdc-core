@@ -4,7 +4,7 @@
 use core::time::Duration;
 use std::fs;
 
-use candid::{encode_args, encode_one, CandidType, Nat, Principal};
+use candid::{encode_one, CandidType, Nat, Principal};
 use clearing::{
     api::{
         admin::{
@@ -28,19 +28,17 @@ use clearing::{
                 RiskChangeView, RiskUnitResult,
             },
         },
-        trade::{
-            errors::TradeError, params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult,
-        },
+        trade::{errors::TradeError, results::SubmitMatchedTradeResult},
     },
-    types::{
-        trade::{Side, TradeId},
-        user::WithdrawalId,
-    },
+    types::{trade::Side, user::WithdrawalId},
 };
 use ic_xrc_types::{Asset as XrcAsset, AssetClass, ExchangeRateError, ExchangeRateMetadata};
-use shared::types::{
-    evm::NativeEvmAsset, Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig,
-    CollateralAssetInfo, DecimalValue, Price, SeriesId,
+use shared::{
+    constants::{DAY_NS, MINUTE_NS},
+    types::{
+        evm::NativeEvmAsset, Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig,
+        CollateralAssetInfo, DecimalValue, Price, SeriesId,
+    },
 };
 
 use crate::{
@@ -53,7 +51,6 @@ use crate::{
     },
 };
 
-const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 const MINUTE: Duration = Duration::from_secs(60);
 const COLLATERAL: &str = "TBTC";
 
@@ -101,11 +98,10 @@ pub(crate) fn btc_at(dollars: u64) -> MockResponse {
     })
 }
 
-fn xrc_mock_path() -> String {
-    PicCanister::workspace_dir()
-        .join("target/ic/xrc_mock.wasm")
-        .to_string_lossy()
-        .to_string()
+/// The mock of the Exchange Rate Canister, answering `response`.
+fn xrc_mock(response: MockResponse) -> PicCanisterBuilder {
+    PicCanisterBuilder::downloaded("xrc_mock.wasm")
+        .with_arg(encode_one(XrcMockInitPayload { response }).unwrap())
 }
 
 pub(crate) struct Prices<'a> {
@@ -122,13 +118,7 @@ impl<'a> Prices<'a> {
         let admin = test_user(63);
         risk.make_admin(admin);
 
-        let mut builder = PicCanisterBuilder::new("xrc_mock");
-        builder.wasm_path = xrc_mock_path();
-        builder.arg = encode_one(XrcMockInitPayload {
-            response: btc_at(dollars),
-        })
-        .unwrap();
-        let xrc = builder.deploy_to(&env.pic);
+        let xrc = xrc_mock(btc_at(dollars)).deploy_to(&env.pic);
 
         let prices = Self { risk, admin, xrc };
         prices.add_collateral();
@@ -155,7 +145,7 @@ impl<'a> Prices<'a> {
                 admin,
                 "set_xrc_index_interval",
                 SetXrcIndexIntervalParams {
-                    interval_ns: 60 * 1_000_000_000,
+                    interval_ns: MINUTE_NS,
                 },
             ),
             RiskChangeResult::Ok(RiskChangeView::Applied)
@@ -224,7 +214,7 @@ impl<'a> Prices<'a> {
                 xrc_symbol: "BTC".to_owned(),
                 min_sources: 3,
                 jump_limit: DecimalValue::new(10, 2),
-                stale_after_ns: 15 * 60 * 1_000_000_000,
+                stale_after_ns: 15 * MINUTE_NS,
             },
         )
     }
@@ -249,12 +239,13 @@ impl<'a> Prices<'a> {
     }
 
     pub(crate) fn answer(&self, response: MockResponse) {
-        let env = self.env();
-        env.pic
+        let mock = xrc_mock(response);
+        self.env()
+            .pic
             .reinstall_canister(
                 self.xrc.canister_id(),
-                fs::read(xrc_mock_path()).unwrap(),
-                encode_one(XrcMockInitPayload { response }).unwrap(),
+                fs::read(mock.wasm_path).unwrap(),
+                mock.arg,
                 None,
             )
             .unwrap();
@@ -311,8 +302,11 @@ impl<'a> Prices<'a> {
     }
 }
 
-fn dollars(n: u128) -> DecimalValue {
-    DecimalValue::new(n * 1_000_000_000_000, 12)
+/// `10^12`: the scale of every figure of the risk engine.
+pub(crate) const SCALE: u128 = 1_000_000_000_000;
+
+pub(crate) fn dollars(n: u128) -> DecimalValue {
+    DecimalValue::new(n * SCALE, 12)
 }
 
 /// The index follows the Exchange Rate Canister and prices the collateral mapped to it; from its
@@ -390,7 +384,7 @@ fn the_index_closes_each_day_in_the_history() {
     prices.round();
 
     let now = env.pic.get_time().as_nanos_since_unix_epoch();
-    let next_midnight = (now / NS_PER_DAY + 1) * NS_PER_DAY;
+    let next_midnight = (now / DAY_NS + 1) * DAY_NS;
     env.pic
         .advance_time(Duration::from_nanos(next_midnight - now));
     prices.round();
@@ -412,7 +406,7 @@ fn the_index_closes_each_day_in_the_history() {
     };
     let closed: Vec<_> = points
         .iter()
-        .filter(|p| u64::from(p.date) == next_midnight / NS_PER_DAY - 1)
+        .filter(|p| u64::from(p.date) == next_midnight / DAY_NS - 1)
         .collect();
     assert_eq!(closed.len(), 1, "the day that just ended is closed once");
     assert_eq!(closed[0].price, dollars(100_000));
@@ -427,14 +421,7 @@ fn the_index_survives_an_upgrade() {
     prices.configure();
     prices.round();
 
-    env.pic
-        .upgrade_canister(
-            env.clearing.canister_id(),
-            fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap(),
-            encode_args(()).unwrap(),
-            Some(env.controller),
-        )
-        .unwrap();
+    env.upgrade_clearing();
     assert_eq!(prices.price(), Some(dollars(100_000)));
 
     prices.answer(btc_at(101_000));
@@ -455,23 +442,7 @@ pub(crate) fn trade(
     short: Principal,
     qty: i128,
 ) -> SubmitMatchedTradeResult {
-    env.clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from(id.to_owned()),
-                series_id: series.clone(),
-                outcome_id: None,
-                buyer: long.into(),
-                seller: short.into(),
-                qty,
-                price: Price::new(5_000_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap()
+    env.submit_matched_trade(id, series, (long, short), qty, 5_000_000)
 }
 
 fn withdraw(env: &TestSetup, user: Principal, id: &str) -> WithdrawCollateralResult {
@@ -612,7 +583,6 @@ fn only_unexposed_accounts_withdraw(env: &TestSetup, parties: &Parties) {
 #[test]
 fn a_stale_index_only_lets_positions_shrink() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let prices = Prices::new(&env, 100_000);
     let parties = Parties {
         long: test_user(54),

@@ -1,15 +1,12 @@
 use candid::{Nat, Principal};
-use clearing::{
-    api::{
-        account::{params::GetAccountStateParams, results::GetAccountStateResult},
-        settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
-        trade::{params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult},
-    },
-    types::trade::TradeId,
+use clearing::api::{
+    settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
+    trade::results::SubmitMatchedTradeResult,
 };
 use shared::types::{BalanceDomain, Price, SeriesId, SettlementInput};
 
 use crate::utils::{
+    balances::cash_and_reserved,
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
@@ -25,9 +22,6 @@ fn exhaustive_settlement_journey() {
     let user_e = test_user(58);
 
     let users = vec![user_a, user_b, user_c, user_d, user_e];
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add 2 Series
     let s1 = env.add_binary_series("BTC-USD", 1_000_000, BalanceDomain::Settlement);
@@ -52,24 +46,8 @@ fn exhaustive_settlement_journey() {
                         seller: Principal,
                         qty: i128,
                         price_val: u128| {
-        let matched_res: SubmitMatchedTradeResult = env
-            .clearing
-            .update(
-                env.controller,
-                "submit_matched_trade",
-                (SubmitMatchedTradeParams {
-                    trade_id: TradeId::from(trade_id_str.to_owned()),
-                    series_id,
-                    outcome_id: None,
-                    buyer: buyer.into(),
-                    seller: seller.into(),
-                    qty,
-                    price: Price::new(price_val, 6),
-                    buyer_unblock_amount: None,
-                    seller_unblock_amount: None,
-                },),
-            )
-            .unwrap();
+        let matched_res: SubmitMatchedTradeResult =
+            env.submit_matched_trade(trade_id_str, &series_id, (buyer, seller), qty, price_val);
         assert!(matches!(matched_res, SubmitMatchedTradeResult::Ok(_)));
     };
 
@@ -104,28 +82,10 @@ fn exhaustive_settlement_journey() {
     assert!(matches!(res1, SettleSeriesResult::Ok));
     env.pic.tick();
 
-    let get_cash = |user: Principal| -> i128 {
-        let resp: GetAccountStateResult = env
-            .clearing
-            .update(
-                user,
-                "get_account_state",
-                (GetAccountStateParams {
-                    refresh: None,
-                    domain: Some(BalanceDomain::Settlement),
-                },),
-            )
-            .unwrap();
-        match resp {
-            GetAccountStateResult::Ok(r) => r.state.get_cash_balance_usd(BalanceDomain::Settlement),
-            GetAccountStateResult::Err(e) => panic!("Account state error: {e:?}"),
-        }
-    };
-
     // A: PnL +25.00 USD. Fees -0.06. Final Cash = 24.94
-    assert_eq!(get_cash(user_a), 249_400);
+    assert_eq!(cash_and_reserved(&env, user_a).0, 249_400);
     // B: PnL -20.00 USD. Fees -0.015. Final Cash = -20.015
-    assert_eq!(get_cash(user_b), -200_150);
+    assert_eq!(cash_and_reserved(&env, user_b).0, -200_150);
 
     // 7. Settle Series 2 at 0.2
     let res2: SettleSeriesResult = env
@@ -143,12 +103,12 @@ fn exhaustive_settlement_journey() {
     env.pic.tick();
 
     // Final Cash Check (PnL - Fees)
-    assert_eq!(get_cash(user_c), -500_750);
-    assert_eq!(get_cash(user_d), 298_800);
-    assert_eq!(get_cash(user_e), 148_200);
+    assert_eq!(cash_and_reserved(&env, user_c).0, -500_750);
+    assert_eq!(cash_and_reserved(&env, user_d).0, 298_800);
+    assert_eq!(cash_and_reserved(&env, user_e).0, 148_200);
 
     // Sum of all PnL should be 0 minus total fees
-    let total_final_cash: i128 = users.iter().map(|u| get_cash(*u)).sum();
+    let total_final_cash: i128 = users.iter().map(|u| cash_and_reserved(&env, *u).0).sum();
     // Total fees: 0.45 USD
     assert_eq!(total_final_cash, -4_500);
 }
@@ -162,8 +122,6 @@ fn linear_forward_settles_with_signed_pnl() {
     // Only test_user(54..=58) are pre-funded with ICP by the harness.
     let long = test_user(54);
     let short = test_user(55);
-
-    env.setup_vusd();
 
     // Forward on USD/BRL with a $20.00 settlement cap.
     let s = env.add_linear_series("USDBRL", 20_000_000, BalanceDomain::Settlement);
@@ -181,24 +139,8 @@ fn linear_forward_settles_with_signed_pnl() {
     env.pic.tick();
 
     // `long` buys 100 from `short` at the agreed forward rate $5.00.
-    let matched: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from("lin_fwd".to_owned()),
-                series_id: s.clone(),
-                outcome_id: None,
-                buyer: long.into(),
-                seller: short.into(),
-                qty: 100,
-                price: Price::new(5_000_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap();
+    let matched: SubmitMatchedTradeResult =
+        env.submit_matched_trade("lin_fwd", &s, (long, short), 100, 5_000_000);
     assert!(matches!(matched, SubmitMatchedTradeResult::Ok(_)));
     env.pic.tick();
 
@@ -217,26 +159,8 @@ fn linear_forward_settles_with_signed_pnl() {
     assert!(matches!(res, SettleSeriesResult::Ok));
     env.pic.tick();
 
-    let get_cash = |user: Principal| -> i128 {
-        let resp: GetAccountStateResult = env
-            .clearing
-            .update(
-                user,
-                "get_account_state",
-                (GetAccountStateParams {
-                    refresh: None,
-                    domain: Some(BalanceDomain::Settlement),
-                },),
-            )
-            .unwrap();
-        match resp {
-            GetAccountStateResult::Ok(r) => r.state.get_cash_balance_usd(BalanceDomain::Settlement),
-            GetAccountStateResult::Err(e) => panic!("Account state error: {e:?}"),
-        }
-    };
-
-    let long_pnl = get_cash(long);
-    let short_pnl = get_cash(short);
+    let long_pnl = cash_and_reserved(&env, long).0;
+    let short_pnl = cash_and_reserved(&env, short).0;
 
     // Delta-one payoff S_T - F: long profits, short takes the mirror loss.
     assert!(long_pnl > 0, "long should profit, got {long_pnl}");

@@ -10,6 +10,7 @@ use clearing::{
 use shared::types::BalanceDomain;
 
 use crate::utils::{
+    balances::settlement_equity,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
@@ -76,17 +77,7 @@ fn migrate_domain_balances() {
     env.pic.tick();
 
     // Verify Settlement has balance
-    let state_before: GetAccountStateResult = env
-        .clearing
-        .update(
-            user_a,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .unwrap();
+    let state_before: GetAccountStateResult = settlement_equity(&env, user_a);
 
     match &state_before {
         GetAccountStateResult::Ok(resp) => {
@@ -118,17 +109,7 @@ fn migrate_domain_balances() {
     }
 
     // Verify Settlement is drained
-    let state_after: GetAccountStateResult = env
-        .clearing
-        .update(
-            user_a,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .unwrap();
+    let state_after: GetAccountStateResult = settlement_equity(&env, user_a);
 
     match &state_after {
         GetAccountStateResult::Ok(resp) => {

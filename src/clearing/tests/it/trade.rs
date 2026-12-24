@@ -17,7 +17,7 @@ use clearing::{
         event::{Event, EventType},
         leaderboard::LeaderboardWindow,
         margin::Position,
-        trade::{LimitOrder, OrderId, Side, TradeId},
+        trade::{LimitOrder, Side, TradeId},
         user::User,
     },
 };
@@ -463,20 +463,10 @@ fn insufficient_margin() {
     println!("DEBUG: res_maker_large: {res_maker_large:?}");
     assert!(matches!(res_maker_large, SubmitMatchedTradeResult::Ok(_)));
 
-    // Now User B (with $1) tries to match A's 100 unit order.
-    // User B needs $100 margin. User B has $1.
-    let res_market: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            user_b,
-            "submit_market_order",
-            (SubmitMarketOrderParams {
-                trade_id: TradeId::from("neg_market".to_owned()),
-                matching_order_id: OrderId::from("large_maker".to_owned()),
-                qty: None,
-            },),
-        )
-        .unwrap();
+    // Now User B (with $14.70) tries to match A's 100 unit order.
+    // Selling them needs $50 of margin.
+    let res_market: SubmitMatchedTradeResult =
+        env.submit_market_order(user_b, "neg_market", "large_maker", None);
 
     match res_market {
         SubmitMatchedTradeResult::Err(TradeError::InsufficientMargin { .. }) => {
@@ -566,18 +556,8 @@ fn limit_market_match() {
     assert!(matches!(res_maker, SubmitMatchedTradeResult::Ok(_)));
 
     // 5. User B: Submit Market Order (Taker) matching User A
-    let res_taker: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            user_b,
-            "submit_market_order",
-            (SubmitMarketOrderParams {
-                trade_id: TradeId::from("taker_trade".to_owned()),
-                matching_order_id: OrderId::from("maker_limit".to_owned()),
-                qty: None,
-            },),
-        )
-        .unwrap();
+    let res_taker: SubmitMatchedTradeResult =
+        env.submit_market_order(user_b, "taker_trade", "maker_limit", None);
     assert!(matches!(res_taker, SubmitMatchedTradeResult::Ok(_)));
 
     // 6. Verification
@@ -630,18 +610,8 @@ fn limit_market_partial_fill() {
     let full_blocked = orders[0].blocked_margin_usd;
 
     // User B: Take only 4 of the 10 resting units.
-    let res_taker: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            user_b,
-            "submit_market_order",
-            (SubmitMarketOrderParams {
-                trade_id: TradeId::from("partial_trade_1".to_owned()),
-                matching_order_id: OrderId::from("partial_maker".to_owned()),
-                qty: Some(4),
-            },),
-        )
-        .unwrap();
+    let res_taker: SubmitMatchedTradeResult =
+        env.submit_market_order(user_b, "partial_trade_1", "partial_maker", Some(4));
     assert!(matches!(res_taker, SubmitMatchedTradeResult::Ok(_)));
 
     let pos_a: Vec<Position> = env.clearing.query(user_a, "get_positions", ()).unwrap();
@@ -659,18 +629,8 @@ fn limit_market_partial_fill() {
     assert_eq!(orders[0].blocked_margin_usd, full_blocked * 6 / 10);
 
     // A second market order fills the remainder and removes the order.
-    let res_taker_2: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            user_b,
-            "submit_market_order",
-            (SubmitMarketOrderParams {
-                trade_id: TradeId::from("partial_trade_2".to_owned()),
-                matching_order_id: OrderId::from("partial_maker".to_owned()),
-                qty: Some(6),
-            },),
-        )
-        .unwrap();
+    let res_taker_2: SubmitMatchedTradeResult =
+        env.submit_market_order(user_b, "partial_trade_2", "partial_maker", Some(6));
     assert!(matches!(res_taker_2, SubmitMatchedTradeResult::Ok(_)));
 
     let orders: Vec<LimitOrder> = env.clearing.query(user_a, "get_orders", ()).unwrap();
@@ -728,18 +688,8 @@ fn multi_user_journey() {
     assert!(matches!(res_a2, SubmitMatchedTradeResult::Ok(_)));
 
     // 5. User B: Matching User A's Sell Order at 0.6 (Taker)
-    let matched_res: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            user_b,
-            "submit_market_order",
-            (SubmitMarketOrderParams {
-                trade_id: TradeId::from("b_match_a".to_owned()),
-                matching_order_id: OrderId::from("a_sell_1".to_owned()),
-                qty: None,
-            },),
-        )
-        .unwrap();
+    let matched_res: SubmitMatchedTradeResult =
+        env.submit_market_order(user_b, "b_match_a", "a_sell_1", None);
     assert!(matches!(matched_res, SubmitMatchedTradeResult::Ok(_)));
 
     env.pic.tick();

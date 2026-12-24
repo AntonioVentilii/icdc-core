@@ -3,12 +3,10 @@
 //! the destination with a direct call, and follows its answer.
 
 use core::time::Duration;
-use std::fs;
 
-use candid::{encode_args, Nat, Principal};
+use candid::{Nat, Principal};
 use clearing::{
     api::{
-        account::results::GetAccountStateResult,
         admin::{
             errors::ReassignAccountError, params::ReassignAccountParams,
             results::ReassignAccountResult,
@@ -18,7 +16,7 @@ use clearing::{
         },
         trade::{
             errors::TradeError,
-            params::{StartPositionTransferParams, SubmitMatchedTradeParams},
+            params::StartPositionTransferParams,
             results::{
                 AcceptPositionTransferResult, PositionTransferResult, PositionTransferView,
                 SubmitMatchedTradeResult,
@@ -31,16 +29,15 @@ use clearing::{
             OutgoingTransferStatus, PositionTransferError, PositionTransferOffer, TransferAnswer,
             TransferLeg, TransferRejection,
         },
-        trade::{Side, TradeId, TransferId},
+        trade::{Side, TransferId},
     },
 };
-use pocket_ic::ErrorCode;
 use shared::types::{BalanceDomain, Price, SeriesId, SettlementInput};
 
 use crate::utils::{
     assertions::assert_unauthorized,
-    balances::settlement_equity,
-    pic_canister::{PicCanister, PicCanisterTrait as _},
+    balances::cash_and_reserved,
+    pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
 };
@@ -113,23 +110,7 @@ impl Clearings {
         cents: u128,
     ) -> SubmitMatchedTradeResult {
         self.source
-            .clearing
-            .update(
-                self.source.controller,
-                "submit_matched_trade",
-                (SubmitMatchedTradeParams {
-                    trade_id: TradeId::from(trade.to_owned()),
-                    series_id: self.series.clone(),
-                    outcome_id: None,
-                    buyer: buyer.into(),
-                    seller: seller.into(),
-                    qty,
-                    price: Price::new(cents * 10_000, 6),
-                    buyer_unblock_amount: None,
-                    seller_unblock_amount: None,
-                },),
-            )
-            .unwrap()
+            .submit_matched_trade(trade, &self.series, (buyer, seller), qty, cents * 10_000)
     }
 
     /// The whole position of both accounts, valued at $0.50.
@@ -205,7 +186,7 @@ impl Clearings {
     /// their series does not settle and their accounts are not reassigned.
     fn assert_held(&self, transfer: &str, round: u8) {
         // Nothing moved, and the positions are held.
-        assert_eq!(account(&self.source, self.alice), (0, 6 * UNIT));
+        assert_eq!(cash_and_reserved(&self.source, self.alice), (0, 6 * UNIT));
         assert_eq!(self.position(&self.source, self.alice), 10);
         let held = self.trade(&format!("held-{round}"), self.bob, self.alice, 1, 60);
         assert!(
@@ -297,7 +278,7 @@ impl Clearings {
             PositionTransferResult::Err(e) => panic!("no transfer: {e:?}"),
         };
         let before = (
-            account(&self.destination, self.alice),
+            cash_and_reserved(&self.destination, self.alice),
             self.position(&self.destination, self.alice),
         );
 
@@ -344,7 +325,7 @@ impl Clearings {
         assert_eq!(
             before,
             (
-                account(&self.destination, self.alice),
+                cash_and_reserved(&self.destination, self.alice),
                 self.position(&self.destination, self.alice),
             )
         );
@@ -387,26 +368,6 @@ impl Clearings {
         }
         panic!("the transfer is still prepared");
     }
-
-    /// Upgrades the source, waiting out the subnet's limit on installs in quick succession.
-    fn upgrade_source(&self) {
-        let wasm = fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap();
-        for _ in 0..200 {
-            match self.source.pic.upgrade_canister(
-                self.source.clearing.canister_id(),
-                wasm.clone(),
-                encode_args(()).unwrap(),
-                Some(self.source.controller),
-            ) {
-                Ok(()) => return,
-                Err(e) if e.error_code == ErrorCode::CanisterInstallCodeRateLimited => {
-                    self.source.pic.tick();
-                }
-                Err(e) => panic!("upgrade failed: {e:?}"),
-            }
-        }
-        panic!("upgrade still rate limited");
-    }
 }
 
 fn id(transfer: &str) -> TransferId {
@@ -417,17 +378,6 @@ fn view(result: PositionTransferResult) -> PositionTransferView {
     match result {
         PositionTransferResult::Ok(view) => *view,
         PositionTransferResult::Err(e) => panic!("no transfer: {e:?}"),
-    }
-}
-
-/// `(cash, reserved margin)` of `user` on `clearing`, in USD base units.
-fn account(clearing: &TestSetup, user: Principal) -> (i128, u128) {
-    match settlement_equity(clearing, user) {
-        GetAccountStateResult::Ok(response) => (
-            response.state.get_cash_balance_usd(DOMAIN),
-            response.state.get_reserved_margin_usd(DOMAIN),
-        ),
-        GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
     }
 }
 
@@ -447,8 +397,8 @@ fn a_transfer_moves_the_legs_and_their_margin() {
     for user in [*alice, *bob] {
         clearings.fund_on_destination(user);
     }
-    assert_eq!(account(source, *alice), (0, 6 * UNIT));
-    assert_eq!(account(source, *bob), (0, 4 * UNIT));
+    assert_eq!(cash_and_reserved(source, *alice), (0, 6 * UNIT));
+    assert_eq!(cash_and_reserved(source, *bob), (0, 4 * UNIT));
 
     for _ in 0..2 {
         let moved = view(clearings.start(clearings.params("move")));
@@ -456,13 +406,13 @@ fn a_transfer_moves_the_legs_and_their_margin() {
         assert_eq!(moved.destination, destination.clearing.canister_id());
 
         // Bought at 0.60 and valued at 0.50: the long leaves a loss of $1.00 on the source.
-        assert_eq!(account(source, *alice), (-UNIT.cast_signed(), 0));
-        assert_eq!(account(source, *bob), (UNIT.cast_signed(), 0));
+        assert_eq!(cash_and_reserved(source, *alice), (-UNIT.cast_signed(), 0));
+        assert_eq!(cash_and_reserved(source, *bob), (UNIT.cast_signed(), 0));
         assert_eq!(clearings.position(source, *alice), 0);
         assert_eq!(clearings.position(source, *bob), 0);
 
-        assert_eq!(account(destination, *alice), (0, 5 * UNIT));
-        assert_eq!(account(destination, *bob), (0, 5 * UNIT));
+        assert_eq!(cash_and_reserved(destination, *alice), (0, 5 * UNIT));
+        assert_eq!(cash_and_reserved(destination, *bob), (0, 5 * UNIT));
         assert_eq!(clearings.position(destination, *alice), 10);
         assert_eq!(clearings.position(destination, *bob), -10);
     }
@@ -507,12 +457,12 @@ fn an_account_without_equity_on_the_destination_aborts_the_transfer() {
                 required: 5 * UNIT,
             })
         );
-        assert_eq!(account(source, *alice), (0, 6 * UNIT));
-        assert_eq!(account(source, *bob), (0, 4 * UNIT));
+        assert_eq!(cash_and_reserved(source, *alice), (0, 6 * UNIT));
+        assert_eq!(cash_and_reserved(source, *bob), (0, 4 * UNIT));
         assert_eq!(clearings.position(source, *alice), 10);
         assert_eq!(clearings.position(source, *bob), -10);
         assert_eq!(clearings.position(destination, *alice), 0);
-        assert_eq!(account(destination, *alice).1, 0);
+        assert_eq!(cash_and_reserved(destination, *alice).1, 0);
     }
 
     let reduced = clearings.trade("reduce", *bob, *alice, 4, 60);
@@ -673,7 +623,7 @@ fn a_transfer_whose_answer_is_unknown_stays_prepared_until_the_destination_answe
             OutgoingTransferStatus::Prepared
         );
         // The second round runs on the state an upgrade restored.
-        clearings.upgrade_source();
+        clearings.source.upgrade_clearing();
     }
 
     clearings.start_destination();
@@ -681,11 +631,11 @@ fn a_transfer_whose_answer_is_unknown_stays_prepared_until_the_destination_answe
         clearings.wait_for_answer("waiting"),
         OutgoingTransferStatus::Committed
     );
-    assert_eq!(account(source, *alice), (-UNIT.cast_signed(), 0));
+    assert_eq!(cash_and_reserved(source, *alice), (-UNIT.cast_signed(), 0));
     assert_eq!(clearings.position(source, *alice), 0);
     assert_eq!(clearings.position(destination, *alice), 10);
     assert_eq!(clearings.position(destination, *bob), -10);
-    assert_eq!(account(destination, *bob), (0, 5 * UNIT));
+    assert_eq!(cash_and_reserved(destination, *bob), (0, 5 * UNIT));
     assert!(clearings.pending().is_empty());
 }
 
@@ -747,7 +697,7 @@ fn a_prepared_transfer_is_withdrawn_through_the_destination() {
     source.pic.advance_time(Duration::from_mins(11));
     clearings.start_destination();
     assert_eq!(clearings.wait_for_answer("late"), cancelled);
-    assert_eq!(account(source, *alice), (0, 6 * UNIT));
+    assert_eq!(cash_and_reserved(source, *alice), (0, 6 * UNIT));
     assert_eq!(clearings.position(destination, *alice), 0);
 
     // The legs are free: a new transfer moves them.

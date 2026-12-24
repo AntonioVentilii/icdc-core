@@ -214,6 +214,18 @@ impl PicCanisterBuilder {
         }
     }
 
+    /// A canister whose WASM the build downloads to `target/ic`.
+    pub fn downloaded(wasm: &str) -> Self {
+        Self {
+            wasm_path: PicCanister::workspace_dir()
+                .join("target/ic")
+                .join(wasm)
+                .to_string_lossy()
+                .to_string(),
+            ..Self::default()
+        }
+    }
+
     /// Sets a custom argument for the backend canister.
     pub fn with_arg(mut self, arg: Vec<u8>) -> Self {
         self.arg = arg;
@@ -226,6 +238,18 @@ impl PicCanisterBuilder {
         self
     }
 
+    /// Installs on a canister that already exists.
+    pub fn with_canister(mut self, canister_id: Principal) -> Self {
+        self.canister_id = Some(canister_id);
+        self
+    }
+
+    /// Sets the cycles the canister starts with.
+    pub fn with_cycles(mut self, cycles: u128) -> Self {
+        self.cycles = cycles;
+        self
+    }
+
     /// Reads the backend Wasm bytes, going through the process-wide
     /// `WASM_CACHE` so each path is only read from disk once per
     /// `cargo test` binary.
@@ -234,44 +258,25 @@ impl PicCanisterBuilder {
         Vec::clone(&bytes)
     }
 
-    /// Get or create canister.
-    fn canister_id(&mut self, pic: &PocketIc) -> Principal {
-        if let Some(canister_id) = self.canister_id {
-            canister_id
-        } else {
-            let canister_id = pic.create_canister();
-            self.canister_id = Some(canister_id);
-            canister_id
-        }
-    }
-
-    /// Add cycles to the backend canister.
-    fn add_cycles(&mut self, pic: &PocketIc) {
+    fn add_cycles(&self, pic: &PocketIc, canister_id: Principal) {
         if self.cycles > 0 {
-            let canister_id = self.canister_id(pic);
             pic.add_cycles(canister_id, self.cycles);
         }
     }
 
-    /// Install the backend canister.
-    fn install(&mut self, pic: &PocketIc) {
-        let wasm_bytes = self.wasm_bytes();
-        let canister_id = self.canister_id(pic);
-        let arg = self.arg.clone();
-        pic.install_canister(canister_id, wasm_bytes, arg, None);
+    fn install(&self, pic: &PocketIc, canister_id: Principal) {
+        pic.install_canister(canister_id, self.wasm_bytes(), self.arg.clone(), None);
     }
 
-    /// Set controllers of the backend canister.
-    fn set_controllers(&mut self, pic: &PocketIc) {
+    fn set_controllers(&self, pic: &PocketIc, canister_id: Principal) {
         if let Some(controllers) = self.controllers.clone() {
-            let canister_id = self.canister_id(pic);
             pic.set_controllers(canister_id, None, controllers)
                 .expect("Test setup error: Failed to set controllers");
         }
     }
 
     /// Setup the backend canister.
-    pub fn deploy_to(mut self, pic: &Arc<PocketIc>) -> PicCanister {
+    pub fn deploy_to(self, pic: &Arc<PocketIc>) -> PicCanister {
         let canister_id = if let Some(id) = self.canister_id {
             if !pic.canister_exists(id) {
                 pic.create_canister_with_id(None, None, id)
@@ -281,11 +286,10 @@ impl PicCanisterBuilder {
         } else {
             pic.create_canister()
         };
-        self.canister_id = Some(canister_id);
 
-        self.add_cycles(pic);
-        self.install(pic);
-        self.set_controllers(pic);
+        self.add_cycles(pic, canister_id);
+        self.install(pic, canister_id);
+        self.set_controllers(pic, canister_id);
         PicCanister {
             pic: pic.clone(),
             canister_id,

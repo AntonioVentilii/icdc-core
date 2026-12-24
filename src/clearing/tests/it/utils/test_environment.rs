@@ -8,6 +8,7 @@ use std::{
 
 use candid::{de::IDLDeserialize, decode_one, encode_args, encode_one, CandidType, Nat, Principal};
 use clearing::types::state::{Config, StableState};
+use icrc_ledger_types::icrc2::approve::{ApproveArgs, ApproveError};
 use pocket_ic::{
     common::rest::BlobCompression, CanisterInstallMode, ErrorCode, PocketIc, PocketIcBuilder,
     PocketIcState, RejectResponse,
@@ -21,7 +22,7 @@ use shared::types::{
 
 use crate::utils::{
     constants::{ICP_FEE, VUSD_ASSET_ID},
-    mock::*,
+    mock::{CONTROLLER, NON_CONTROLLER},
     pic_canister::{PicCanister, PicCanisterBuilder, PicCanisterTrait as _},
     trade_helper::TradeHelperTrait as _,
 };
@@ -61,17 +62,6 @@ pub struct LedgerInitArg {
 #[derive(CandidType, Deserialize, Clone, Debug)]
 pub enum LedgerArg {
     Init(LedgerInitArg),
-    Upgrade(Option<LedgerUpgradeArg>),
-}
-
-#[derive(CandidType, Deserialize, Clone, Debug)]
-pub struct LedgerUpgradeArg {
-    pub token_symbol: Option<String>,
-    pub token_name: Option<String>,
-    pub transfer_fee: Option<Nat>,
-    pub decimals: Option<u8>,
-    pub metadata: Option<Vec<(String, MetadataValue)>>,
-    pub feature_flags: Option<FeatureFlags>,
 }
 
 #[derive(CandidType, Deserialize, Debug, Clone)]
@@ -293,6 +283,28 @@ impl TestSetup {
         second
     }
 
+    /// Lets the clearing move up to `amount` of `asset_id` out of the wallet of `user`.
+    pub fn approve_clearing(&self, user: Principal, asset_id: &str, amount: impl Into<Nat>) {
+        let approved: Result<Nat, ApproveError> = self.ledgers[asset_id]
+            .update(
+                user,
+                "icrc2_approve",
+                (ApproveArgs {
+                    from_subaccount: None,
+                    spender: self.clearing.canister_id().into(),
+                    amount: amount.into(),
+                    expected_allowance: None,
+                    expires_at: None,
+                    fee: None,
+                    memo: None,
+                    created_at_time: None,
+                },),
+            )
+            .unwrap();
+        approved.expect("approve failed");
+        self.pic.tick();
+    }
+
     /// Makes the ledger of `asset_id` unreachable: a call to it fails in
     /// transit, so its caller cannot tell what happened.
     pub fn stop_ledger(&self, asset_id: &str) {
@@ -434,7 +446,7 @@ impl TestSetup {
 
         let registry = PicCanisterBuilder::new("registry")
             .with_controllers(vec![controller])
-            .deploy_to(&pic.clone());
+            .deploy_to(&pic);
 
         // Created before the clearing because its init argument names the
         // ledger; the ledger is installed once the clearing exists, since
@@ -453,7 +465,7 @@ impl TestSetup {
         let minter = PicCanisterBuilder::new("minter")
             .with_arg(encode_one(MinterArg::Init(minter_config)).unwrap())
             .with_controllers(vec![controller])
-            .deploy_to(&pic.clone());
+            .deploy_to(&pic);
 
         clearing
             .update::<(), _>(
@@ -571,15 +583,11 @@ fn deploy_vusd_ledger(
         archive_options: standard_archive_options(controller),
     });
 
-    let mut builder = PicCanisterBuilder::new("ledger");
-    builder.wasm_path = PicCanister::workspace_dir()
-        .join("target/ic/ledger.wasm")
-        .to_string_lossy()
-        .to_string();
-    builder.arg = encode_one(ledger_arg).unwrap();
-    builder.controllers = Some(vec![controller, clearing_id]);
-    builder.canister_id = Some(ledger_id);
-    builder.deploy_to(&pic.clone())
+    PicCanisterBuilder::downloaded("ledger.wasm")
+        .with_arg(encode_one(ledger_arg).unwrap())
+        .with_controllers(vec![controller, clearing_id])
+        .with_canister(ledger_id)
+        .deploy_to(pic)
 }
 
 fn deploy_icp_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanister {
@@ -598,14 +606,10 @@ fn deploy_icp_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanister 
         archive_options: standard_archive_options(controller),
     });
 
-    let mut builder = PicCanisterBuilder::new("icp_ledger");
-    builder.wasm_path = PicCanister::workspace_dir()
-        .join("target/ic/ledger.wasm")
-        .to_string_lossy()
-        .to_string();
-    builder.arg = encode_one(icp_ledger_arg).unwrap();
-    builder.controllers = Some(vec![controller]);
-    builder.deploy_to(&pic.clone())
+    PicCanisterBuilder::downloaded("ledger.wasm")
+        .with_arg(encode_one(icp_ledger_arg).unwrap())
+        .with_controllers(vec![controller])
+        .deploy_to(pic)
 }
 
 fn deploy_ckusdc_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanister {
@@ -630,14 +634,10 @@ fn deploy_ckusdc_ledger(pic: &Arc<PocketIc>, controller: Principal) -> PicCanist
         archive_options: standard_archive_options(controller),
     });
 
-    let mut builder = PicCanisterBuilder::new("ckusdc_ledger");
-    builder.wasm_path = PicCanister::workspace_dir()
-        .join("target/ic/ledger.wasm")
-        .to_string_lossy()
-        .to_string();
-    builder.arg = encode_one(ckusdc_ledger_arg).unwrap();
-    builder.controllers = Some(vec![controller]);
-    builder.deploy_to(&pic.clone())
+    PicCanisterBuilder::downloaded("ledger.wasm")
+        .with_arg(encode_one(ckusdc_ledger_arg).unwrap())
+        .with_controllers(vec![controller])
+        .deploy_to(pic)
 }
 
 /// Deploys a ledger whose minting account is `minting_account`, so a transfer
@@ -658,14 +658,10 @@ pub fn deploy_ledger_minted_by(env: &TestSetup, minting_account: Principal) -> P
         archive_options: standard_archive_options(env.controller),
     });
 
-    let mut builder = PicCanisterBuilder::new("minted_ledger");
-    builder.wasm_path = PicCanister::workspace_dir()
-        .join("target/ic/ledger.wasm")
-        .to_string_lossy()
-        .to_string();
-    builder.arg = encode_one(ledger_arg).unwrap();
-    builder.controllers = Some(vec![env.controller]);
-    builder.deploy_to(&env.pic.clone())
+    PicCanisterBuilder::downloaded("ledger.wasm")
+        .with_arg(encode_one(ledger_arg).unwrap())
+        .with_controllers(vec![env.controller])
+        .deploy_to(&env.pic)
 }
 
 pub fn test_user(id: u8) -> Principal {

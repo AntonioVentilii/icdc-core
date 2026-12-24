@@ -1,4 +1,4 @@
-use candid::{decode_one, encode_one, Nat, Principal};
+use candid::{Nat, Principal};
 use clearing::{
     api::{
         admin::{
@@ -8,14 +8,16 @@ use clearing::{
             results::RegisterIcrcAssetResult,
         },
         collateral::{params::DepositCollateralParams, results::DepositCollateralResult},
-        trade::{params::SubmitLimitOrderParams, results::SubmitMatchedTradeResult},
+        trade::{
+            params::{SubmitLimitOrderParams, SubmitMarketOrderParams, SubmitMatchedTradeParams},
+            results::SubmitMatchedTradeResult,
+        },
     },
     types::{
-        trade::{OrderId, Side},
+        trade::{OrderId, Side, TradeId},
         user::DepositId,
     },
 };
-use icrc_ledger_types::icrc2::approve::ApproveArgs;
 use shared::types::{
     engine::{
         EngineId, EngineResult, EngineRole, GrantEngineRoleParams, RegisterEngineParams,
@@ -28,7 +30,9 @@ use shared::types::{
 };
 
 use super::{
-    constants::VUSD_ASSET_ID, pic_canister::PicCanisterTrait as _, test_environment::TestSetup,
+    constants::{ICP_FEE, VUSD_ASSET_ID},
+    pic_canister::PicCanisterTrait as _,
+    test_environment::TestSetup,
 };
 
 /// Default expiry for test series, so series created through the plain helpers
@@ -38,7 +42,11 @@ use super::{
 /// is ~year 2255, chosen to outlast the project rather than the ~2033 that the
 /// old `2e18` literal would have hit, which was close enough to eventually turn
 /// into a spurious suite-wide failure.
-const DEFAULT_TEST_EXPIRY_NS: u64 = 9_000_000_000_000_000_000;
+pub const DEFAULT_TEST_EXPIRY_NS: u64 = 9_000_000_000_000_000_000;
+
+/// Expiry of the `Linear` series [`TradeHelperTrait::add_linear_series`] registers. Its marks carry
+/// the price to this date, and the figures the mark tests expect are computed from it.
+pub const LINEAR_TEST_EXPIRY_NS: u64 = 2_000_000_000_000_000_000;
 
 /// Arguments for [`TradeHelperTrait::setup_icrc_asset`] (keeps call sites readable for clippy).
 pub struct SetupIcrcAsset<'a> {
@@ -76,11 +84,6 @@ pub trait TradeHelperTrait {
         settlement_cap_value: u128,
         balance_domain: BalanceDomain,
     ) -> SeriesId;
-    /// Registers a binary series whose trading window opens `opens_in_ns` after
-    /// the current `PocketIC` time.
-    ///
-    /// The offset is relative because `add_series` rejects a start at or before
-    /// the registry's `now`, and `PocketIC`'s clock is not a fixed constant.
     /// Registers a `Call` or `Put` series on `underlying` with the given strike
     /// (6-decimal value) in the Settlement domain, returning its id.
     fn add_option_series(
@@ -91,6 +94,11 @@ pub trait TradeHelperTrait {
     ) -> SeriesId;
     /// Registers a categorical series with one outcome per name.
     fn add_categorical_series(&self, underlying: &str, outcomes: &[&str]) -> SeriesId;
+    /// Registers a binary series whose trading window opens `opens_in_ns` after
+    /// the current `PocketIC` time.
+    ///
+    /// The offset is relative because `add_series` rejects a start at or before
+    /// the registry's `now`, and `PocketIC`'s clock is not a fixed constant.
     fn add_scheduled_binary_series(
         &self,
         underlying: &str,
@@ -138,6 +146,24 @@ pub trait TradeHelperTrait {
         qty: i128,
         price_value: u128,
     ) -> SubmitMatchedTradeResult;
+    /// A trade a venue matched: the first of `parties` buys `qty` from the second at
+    /// `price_value`, in millionths of a dollar.
+    fn submit_matched_trade(
+        &self,
+        trade_id: &str,
+        series_id: &SeriesId,
+        parties: (Principal, Principal),
+        qty: i128,
+        price_value: u128,
+    ) -> SubmitMatchedTradeResult;
+    /// `taker` takes `qty` of the resting order, or all of it when `None`.
+    fn submit_market_order(
+        &self,
+        taker: Principal,
+        trade_id: &str,
+        order_id: &str,
+        qty: Option<i128>,
+    ) -> SubmitMatchedTradeResult;
     fn register_engine(&self, name: &str, allowed_roles: Vec<EngineRole>) -> EngineId;
     fn grant_engine_role(&self, engine_id: &EngineId, principal: Principal, role: EngineRole);
     fn fork_binary_series(
@@ -157,7 +183,7 @@ impl TradeHelperTrait for TestSetup {
                 self.controller,
                 "update_asset_metrics",
                 (UpdateAssetMetricsParams {
-                    asset_id: "vUSD".to_owned(),
+                    asset_id: VUSD_ASSET_ID.to_owned(),
                     metrics: AssetMetrics {
                         price_usd: DecimalValue::new(1_000_000, 6), // $1.00
                         latest_transfer_fee: Some(0),
@@ -178,7 +204,7 @@ impl TradeHelperTrait for TestSetup {
             price_usd_value: 15_000_000,
             price_decimals: 6,
             haircut_bps: 200, // 2% haircut
-            latest_transfer_fee: Some(10_000),
+            latest_transfer_fee: Some(ICP_FEE),
             allowed_balance_domains: vec![BalanceDomain::Settlement, BalanceDomain::Playground],
         });
     }
@@ -207,33 +233,8 @@ impl TradeHelperTrait for TestSetup {
             "Manual vUSD deposits are prohibited by policy. Use other collateral assets in tests."
         );
 
-        let ledger_canister = self
-            .ledgers
-            .get(asset_id)
-            .expect("Ledger not found")
-            .canister_id();
-
         // Approve (with buffer for fees)
-        let approve_amount = amount.clone() + 100_000_u64;
-        let approve_args = ApproveArgs {
-            from_subaccount: None,
-            spender: self.clearing.canister_id().into(),
-            amount: approve_amount,
-            expected_allowance: None,
-            expires_at: None,
-            fee: None,
-            memo: None,
-            created_at_time: None,
-        };
-        self.pic
-            .update_call(
-                ledger_canister,
-                user,
-                "icrc2_approve",
-                encode_one(approve_args).unwrap(),
-            )
-            .unwrap();
-        self.pic.tick();
+        self.approve_clearing(user, asset_id, amount.clone() + 100_000_u64);
 
         // Deposit
         let deposit_res: DepositCollateralResult = self
@@ -325,45 +326,14 @@ impl TradeHelperTrait for TestSetup {
         expiry_ns: u64,
     ) -> SeriesId {
         let series_params = AddSeriesParams {
-            resolution: Resolution::new("Resolved per oracle at expiry"),
-            underlying: underlying.to_owned(),
             balance_domain,
             expiry_ns,
             start_ns,
-            payoff_type: PayoffType::Binary,
             strike: Some(Price::new(strike_value, 6)),
-            settlement_cap: None,
-            price_precision: 6,
-            payout_unit: PayoutUnit::usd(),
-            oracle_source: "Chainlink".to_owned(),
-            title: format!("{underlying} Binary"),
-            description: Description::plain("Test"),
-            outcomes: None,
-            icon_url: None,
-            banner_url: None,
-            trading_access: vec![],
-            engine_id: None,
-            locale: None,
+            ..series_params(underlying, PayoffType::Binary)
         };
 
-        let res_bytes = self
-            .pic
-            .update_call(
-                self.registry.canister_id(),
-                self.controller,
-                "add_series",
-                encode_one(series_params).unwrap(),
-            )
-            .expect("Registry add_series call failed");
-
-        let add_series_res: AddSeriesResult =
-            decode_one(&res_bytes).unwrap_or_else(|_| panic!("Failed to decode add_series result"));
-        let series_id = match add_series_res {
-            AddSeriesResult::Ok(id) => id,
-            AddSeriesResult::Err(e) => panic!("Add series failed: {e:?}"),
-        };
-        self.pic.tick();
-        series_id
+        register_series(self, series_params)
     }
 
     fn add_linear_series(
@@ -373,25 +343,10 @@ impl TradeHelperTrait for TestSetup {
         balance_domain: BalanceDomain,
     ) -> SeriesId {
         let series_params = AddSeriesParams {
-            resolution: Resolution::new("Settles to oracle spot at expiry"),
-            underlying: underlying.to_owned(),
             balance_domain,
-            expiry_ns: 2_000_000_000_000_000_000,
-            start_ns: None,
-            payoff_type: PayoffType::Linear,
-            strike: None,
+            expiry_ns: LINEAR_TEST_EXPIRY_NS,
             settlement_cap: Some(Price::new(settlement_cap_value, 6)),
-            price_precision: 6,
-            payout_unit: PayoutUnit::usd(),
-            oracle_source: "Chainlink".to_owned(),
-            title: format!("{underlying} Forward"),
-            description: Description::plain("Test"),
-            outcomes: None,
-            icon_url: None,
-            banner_url: None,
-            trading_access: vec![],
-            engine_id: None,
-            locale: None,
+            ..series_params(underlying, PayoffType::Linear)
         };
 
         register_series(self, series_params)
@@ -401,19 +356,6 @@ impl TradeHelperTrait for TestSetup {
         register_series(
             self,
             AddSeriesParams {
-                resolution: Resolution::new("Resolved per oracle at expiry"),
-                underlying: underlying.to_owned(),
-                balance_domain: BalanceDomain::Settlement,
-                expiry_ns: DEFAULT_TEST_EXPIRY_NS,
-                start_ns: None,
-                payoff_type: PayoffType::Categorical,
-                strike: None,
-                settlement_cap: None,
-                price_precision: 6,
-                payout_unit: PayoutUnit::usd(),
-                oracle_source: "Chainlink".to_owned(),
-                title: format!("{underlying} Categorical"),
-                description: Description::plain("Test"),
                 outcomes: Some(
                     outcomes
                         .iter()
@@ -425,11 +367,7 @@ impl TradeHelperTrait for TestSetup {
                         })
                         .collect(),
                 ),
-                icon_url: None,
-                banner_url: None,
-                trading_access: vec![],
-                engine_id: None,
-                locale: None,
+                ..series_params(underlying, PayoffType::Categorical)
             },
         )
     }
@@ -443,25 +381,8 @@ impl TradeHelperTrait for TestSetup {
         register_series(
             self,
             AddSeriesParams {
-                resolution: Resolution::new("Settles to oracle spot at expiry"),
-                underlying: underlying.to_owned(),
-                balance_domain: BalanceDomain::Settlement,
-                expiry_ns: DEFAULT_TEST_EXPIRY_NS,
-                start_ns: None,
-                title: format!("{underlying} {payoff_type:?}"),
-                payoff_type,
                 strike: Some(Price::new(strike_value, 6)),
-                settlement_cap: None,
-                price_precision: 6,
-                payout_unit: PayoutUnit::usd(),
-                oracle_source: "Chainlink".to_owned(),
-                description: Description::plain("Test"),
-                outcomes: None,
-                icon_url: None,
-                banner_url: None,
-                trading_access: vec![],
-                engine_id: None,
-                locale: None,
+                ..series_params(underlying, payoff_type)
             },
         )
     }
@@ -593,6 +514,53 @@ impl TradeHelperTrait for TestSetup {
             .unwrap()
     }
 
+    fn submit_matched_trade(
+        &self,
+        trade_id: &str,
+        series_id: &SeriesId,
+        (buyer, seller): (Principal, Principal),
+        qty: i128,
+        price_value: u128,
+    ) -> SubmitMatchedTradeResult {
+        self.clearing
+            .update(
+                self.controller,
+                "submit_matched_trade",
+                (SubmitMatchedTradeParams {
+                    trade_id: TradeId::from(trade_id.to_owned()),
+                    series_id: series_id.clone(),
+                    outcome_id: None,
+                    buyer: buyer.into(),
+                    seller: seller.into(),
+                    qty,
+                    price: Price::new(price_value, 6),
+                    buyer_unblock_amount: None,
+                    seller_unblock_amount: None,
+                },),
+            )
+            .unwrap()
+    }
+
+    fn submit_market_order(
+        &self,
+        taker: Principal,
+        trade_id: &str,
+        order_id: &str,
+        qty: Option<i128>,
+    ) -> SubmitMatchedTradeResult {
+        self.clearing
+            .update(
+                taker,
+                "submit_market_order",
+                (SubmitMarketOrderParams {
+                    trade_id: TradeId::from(trade_id.to_owned()),
+                    matching_order_id: OrderId::from(order_id.to_owned()),
+                    qty,
+                },),
+            )
+            .unwrap()
+    }
+
     fn register_engine(&self, name: &str, allowed_roles: Vec<EngineRole>) -> EngineId {
         let res: RegisterEngineResult = self
             .registry
@@ -654,38 +622,48 @@ impl TradeHelperTrait for TestSetup {
             locale: None,
         };
 
-        let res_bytes = self
-            .pic
-            .update_call(
-                self.registry.canister_id(),
-                caller,
-                "fork_series",
-                encode_one(fork_params).unwrap(),
-            )
-            .expect("Registry fork_series call failed");
-
-        decode_one(&res_bytes).unwrap_or_else(|_| panic!("Failed to decode fork_series result"))
+        self.registry
+            .update(caller, "fork_series", (fork_params,))
+            .expect("Registry fork_series call failed")
     }
 }
 
 /// Registers a series in the registry as the controller and returns its id.
-fn register_series(env: &TestSetup, params: AddSeriesParams) -> SeriesId {
-    let res_bytes = env
-        .pic
-        .update_call(
-            env.registry.canister_id(),
-            env.controller,
-            "add_series",
-            encode_one(params).unwrap(),
-        )
+pub fn register_series(env: &TestSetup, params: AddSeriesParams) -> SeriesId {
+    let added: AddSeriesResult = env
+        .registry
+        .update(env.controller, "add_series", (params,))
         .expect("Registry add_series call failed");
-
-    let add_series_res: AddSeriesResult =
-        decode_one(&res_bytes).unwrap_or_else(|_| panic!("Failed to decode add_series result"));
-    let series_id = match add_series_res {
+    let series_id = match added {
         AddSeriesResult::Ok(id) => id,
         AddSeriesResult::Err(e) => panic!("Add series failed: {e:?}"),
     };
     env.pic.tick();
     series_id
+}
+
+/// The parameters of a series with nothing special about it: a test writes only the fields it is
+/// about, over these.
+pub fn series_params(underlying: &str, payoff_type: PayoffType) -> AddSeriesParams {
+    AddSeriesParams {
+        resolution: Resolution::new("Resolved per oracle at expiry"),
+        underlying: underlying.to_owned(),
+        balance_domain: BalanceDomain::Settlement,
+        expiry_ns: DEFAULT_TEST_EXPIRY_NS,
+        start_ns: None,
+        title: format!("{underlying} {payoff_type:?}"),
+        payoff_type,
+        strike: None,
+        settlement_cap: None,
+        price_precision: 6,
+        payout_unit: PayoutUnit::usd(),
+        oracle_source: "Chainlink".to_owned(),
+        description: Description::plain("Test"),
+        outcomes: None,
+        icon_url: None,
+        banner_url: None,
+        trading_access: vec![],
+        engine_id: None,
+        locale: None,
+    }
 }

@@ -1,29 +1,24 @@
 use candid::{Nat, Principal};
 use clearing::{
-    api::trade::{
-        errors::TradeError,
-        params::{SubmitMarketOrderParams, SubmitMatchedTradeParams},
-        results::SubmitMatchedTradeResult,
-    },
+    api::trade::{errors::TradeError, results::SubmitMatchedTradeResult},
     types::{
         margin::Position,
-        trade::{LimitOrder, OrderId, Side, TradeId},
-        user::User,
+        trade::{LimitOrder, OrderId, Side},
     },
 };
 use shared::types::{
     engine::{
         Engine, EngineError, EngineId, EngineResult, EngineRole, SetEngineTradingRulesParams,
     },
-    series::{AddSeriesParams, AddSeriesResult},
-    BalanceDomain, DecimalValue, Description, OrderSizeRule, PayoffType, PayoutUnit, Price,
-    Resolution, SeriesId, TradingRules, TradingRulesError,
+    series::AddSeriesParams,
+    BalanceDomain, DecimalValue, OrderSizeRule, PayoffType, SeriesId, TradingRules,
+    TradingRulesError,
 };
 
 use crate::utils::{
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
-    trade_helper::TradeHelperTrait as _,
+    trade_helper::{register_series, series_params, TradeHelperTrait as _},
 };
 
 /// The rules engine `eng_0` sets: sizes 10 to 200 in steps of 10, share cost
@@ -58,38 +53,13 @@ fn set_rules(
 }
 
 fn add_engine_series(env: &TestSetup, engine_id: &EngineId) -> SeriesId {
-    let result: AddSeriesResult = env
-        .registry
-        .update(
-            env.controller,
-            "add_series",
-            (AddSeriesParams {
-                resolution: Resolution::new("Resolved per oracle at expiry"),
-                underlying: "RULES".to_owned(),
-                balance_domain: BalanceDomain::Settlement,
-                expiry_ns: 3_000_000_000_000_000_000,
-                start_ns: None,
-                payoff_type: PayoffType::Binary,
-                strike: None,
-                settlement_cap: None,
-                price_precision: 6,
-                payout_unit: PayoutUnit::usd(),
-                oracle_source: "Chainlink".to_owned(),
-                title: "Rules Binary".to_owned(),
-                description: Description::plain("Test"),
-                outcomes: None,
-                icon_url: None,
-                banner_url: None,
-                trading_access: vec![],
-                engine_id: Some(engine_id.clone()),
-                locale: None,
-            },),
-        )
-        .unwrap();
-    match result {
-        AddSeriesResult::Ok(id) => id,
-        AddSeriesResult::Err(e) => panic!("add_series failed: {e:?}"),
-    }
+    register_series(
+        env,
+        AddSeriesParams {
+            engine_id: Some(engine_id.clone()),
+            ..series_params("RULES", PayoffType::Binary)
+        },
+    )
 }
 
 fn is_size_refusal(result: &SubmitMatchedTradeResult) -> bool {
@@ -109,26 +79,6 @@ fn is_floor_refusal(result: &SubmitMatchedTradeResult) -> bool {
         SubmitMatchedTradeResult::Err(TradeError::ShareCostBelowFloor { min_share_cost })
             if *min_share_cost == DecimalValue::new(5, 2)
     )
-}
-
-fn market_order(
-    env: &TestSetup,
-    taker: Principal,
-    trade_id: &str,
-    order_id: &str,
-    qty: Option<i128>,
-) -> SubmitMatchedTradeResult {
-    env.clearing
-        .update(
-            taker,
-            "submit_market_order",
-            (SubmitMarketOrderParams {
-                trade_id: TradeId::from(trade_id.to_owned()),
-                matching_order_id: OrderId::from(order_id.to_owned()),
-                qty,
-            },),
-        )
-        .unwrap()
 }
 
 fn net_qty(env: &TestSetup, user: Principal) -> i128 {
@@ -181,23 +131,7 @@ fn matched_trade(
     seller: Principal,
     qty: i128,
 ) -> SubmitMatchedTradeResult {
-    env.clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from(trade_id.to_owned()),
-                series_id: series_id.clone(),
-                outcome_id: None,
-                buyer: User(buyer),
-                seller: User(seller),
-                qty,
-                price: Price::new(500_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap()
+    env.submit_matched_trade(trade_id, series_id, (buyer, seller), qty, 500_000)
 }
 
 /// A funded maker and taker, and a series of an engine with the `eng_0` rules.
@@ -205,7 +139,6 @@ fn ruled_market() -> (TestSetup, Principal, Principal, SeriesId) {
     let env = TestSetup::with_icp();
     let maker = test_user(54);
     let taker = test_user(55);
-    env.setup_vusd();
     let deposit = Nat::from(10_000_000_000_u128);
     env.deposit_collateral(
         maker,
@@ -246,15 +179,14 @@ fn opening_orders_on_an_engine_series_follow_its_rules() {
     ));
 
     // The taker sells at the maker's price: 4 shares commit 2.
-    assert!(is_size_refusal(&market_order(
-        &env,
+    assert!(is_size_refusal(&env.submit_market_order(
         taker,
         "small_fill",
         "maker",
         Some(4)
     )));
     assert!(matches!(
-        market_order(&env, taker, "full_fill", "maker", None),
+        env.submit_market_order(taker, "full_fill", "maker", None),
         SubmitMatchedTradeResult::Ok(_)
     ));
     assert_eq!(net_qty(&env, maker), 20);
@@ -315,8 +247,7 @@ fn a_resting_order_admitted_as_a_close_is_checked_when_it_would_open() {
 
     // The taker's side passes (10 shares at 0.97 commit 9.70, a call of 10);
     // the maker's does not, and the order stays on the book untouched.
-    assert!(is_floor_refusal(&market_order(
-        &env,
+    assert!(is_floor_refusal(&env.submit_market_order(
         taker,
         "exit_fill",
         "exit",

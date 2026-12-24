@@ -1,4 +1,4 @@
-use candid::{decode_one, encode_one, Principal};
+use candid::Principal;
 use shared::types::{
     engine::{
         Engine, EngineError, EngineId, EngineResult, EngineRole, GrantEngineRoleParams,
@@ -6,13 +6,13 @@ use shared::types::{
         UpdateEngineAdminsParams, UpdateEngineParams,
     },
     series::{AddSeriesParams, AddSeriesResult, SeriesError},
-    BalanceDomain, Description, PayoffType, PayoutUnit, Resolution, Series,
+    PayoffType, Series,
 };
 
 use crate::utils::{
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
-    trade_helper::TradeHelperTrait as _,
+    trade_helper::{series_params, TradeHelperTrait as _},
 };
 
 fn add_series_as(
@@ -21,38 +21,14 @@ fn add_series_as(
     engine_id: Option<EngineId>,
 ) -> AddSeriesResult {
     let params = AddSeriesParams {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        underlying: "ETH".to_owned(),
-        balance_domain: BalanceDomain::Settlement,
-        expiry_ns: 3_000_000_000_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Binary,
-        strike: None,
-        settlement_cap: None,
-        price_precision: 6,
-        payout_unit: PayoutUnit::usd(),
-        oracle_source: "Chainlink".to_owned(),
-        title: "ETH Binary".to_owned(),
-        description: Description::plain("Test"),
-        outcomes: None,
-        icon_url: None,
-        banner_url: None,
-        trading_access: vec![],
         engine_id,
-        locale: None,
+        ..series_params("ETH", PayoffType::Binary)
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            caller,
-            "add_series",
-            encode_one(params).unwrap(),
-        )
-        .expect("add_series call failed");
-
-    decode_one(&res_bytes).unwrap()
+    setup
+        .registry
+        .update(caller, "add_series", (params,))
+        .expect("add_series call failed")
 }
 
 #[test]

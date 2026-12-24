@@ -8,14 +8,10 @@
 use candid::{Nat, Principal};
 use clearing::{
     api::{
-        account::results::GetAccountStateResult,
         settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
         trade::{
             errors::TradeError,
-            params::{
-                CancelLimitOrderParams, StartPositionTransferParams, SubmitMarketOrderParams,
-                SubmitMatchedTradeParams,
-            },
+            params::{CancelLimitOrderParams, StartPositionTransferParams},
             results::{PositionTransferResult, SubmitMatchedTradeResult},
         },
     },
@@ -23,13 +19,13 @@ use clearing::{
         margin::Position,
         novation::{PositionTransferError, TransferLeg, TransferRejection},
         state::PositionProof,
-        trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
+        trade::{LimitOrder, OrderId, Side, TransferId},
     },
 };
 use shared::types::{BalanceDomain, PayoffType, Price, SeriesId, SettlementInput};
 
 use crate::utils::{
-    balances::settlement_equity,
+    balances::cash_and_reserved,
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
@@ -51,7 +47,6 @@ struct Options {
 impl Options {
     fn new() -> Self {
         let env = TestSetup::with_icp();
-        env.setup_vusd();
         let (alice, bob) = (test_user(54), test_user(55));
         for user in [alice, bob] {
             env.deposit_collateral(user, "ICP", Nat::from(100_000_000_000_u128), Some(DOMAIN));
@@ -69,13 +64,7 @@ impl Options {
 
     /// `(cash, reserved margin)` of `user`, in USD base units.
     fn account(&self, user: Principal) -> (i128, u128) {
-        match settlement_equity(&self.env, user) {
-            GetAccountStateResult::Ok(response) => (
-                response.state.get_cash_balance_usd(DOMAIN),
-                response.state.get_reserved_margin_usd(DOMAIN),
-            ),
-            GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
-        }
+        cash_and_reserved(&self.env, user)
     }
 
     fn position(&self, user: Principal, series: &SeriesId) -> i128 {
@@ -94,18 +83,7 @@ impl Options {
     }
 
     fn market_order(&self, taker: Principal, trade: &str, order: &str) -> SubmitMatchedTradeResult {
-        self.env
-            .clearing
-            .update(
-                taker,
-                "submit_market_order",
-                (SubmitMarketOrderParams {
-                    trade_id: TradeId::from(trade.to_owned()),
-                    matching_order_id: OrderId::from(order.to_owned()),
-                    qty: None,
-                },),
-            )
-            .unwrap()
+        self.env.submit_market_order(taker, trade, order, None)
     }
 
     /// A trade matched by a venue: `buyer` buys `qty` from `seller` at `price` dollars.
@@ -119,23 +97,7 @@ impl Options {
         price: u128,
     ) -> SubmitMatchedTradeResult {
         self.env
-            .clearing
-            .update(
-                self.env.controller,
-                "submit_matched_trade",
-                (SubmitMatchedTradeParams {
-                    trade_id: TradeId::from(trade.to_owned()),
-                    series_id: series.clone(),
-                    outcome_id: None,
-                    buyer: buyer.into(),
-                    seller: seller.into(),
-                    qty,
-                    price: Price::new(price * 1_000_000, 6),
-                    buyer_unblock_amount: None,
-                    seller_unblock_amount: None,
-                },),
-            )
-            .unwrap()
+            .submit_matched_trade(trade, series, (buyer, seller), qty, price * 1_000_000)
     }
 
     fn cancel(&self, user: Principal, order: &str) {
@@ -423,24 +385,8 @@ fn the_upgrade_closes_options_opened_by_the_earlier_rule() {
     } = &options;
     let binary = env.add_binary_series("ETH-USD", 1_000_000, DOMAIN);
     // A binary position on each side: the long reserves $6, the short $4.
-    let matched: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            env.controller,
-            "submit_matched_trade",
-            (SubmitMatchedTradeParams {
-                trade_id: TradeId::from("binary".to_owned()),
-                series_id: binary.clone(),
-                outcome_id: None,
-                buyer: (*alice).into(),
-                seller: (*bob).into(),
-                qty: 10,
-                price: Price::new(600_000, 6),
-                buyer_unblock_amount: None,
-                seller_unblock_amount: None,
-            },),
-        )
-        .unwrap();
+    let matched: SubmitMatchedTradeResult =
+        env.submit_matched_trade("binary", &binary, (*alice, *bob), 10, 600_000);
     assert!(
         matches!(matched, SubmitMatchedTradeResult::Ok(_)),
         "{matched:?}"
