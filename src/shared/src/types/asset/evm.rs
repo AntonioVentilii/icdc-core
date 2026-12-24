@@ -9,11 +9,6 @@ use crate::types::asset::AssetError;
 ///
 /// IDs may be found on: <https://chainlist.org/>
 pub type ChainId = u64;
-impl From<Chain> for ChainId {
-    fn from(chain: Chain) -> Self {
-        chain.id()
-    }
-}
 
 /// Represents a supported EVM-compatible blockchain network.
 ///
@@ -75,12 +70,6 @@ pub struct NativeEvmAsset {
     /// The number of decimals the native asset uses.
     pub decimals: u8,
 }
-impl NativeEvmAsset {
-    #[must_use]
-    pub fn decimals(&self) -> u32 {
-        u32::from(self.decimals)
-    }
-}
 impl fmt::Display for NativeEvmAsset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "native-{}", self.chain_id)
@@ -103,11 +92,6 @@ pub struct ErcToken {
     pub decimals: u8,
 }
 impl ErcToken {
-    #[must_use]
-    pub fn decimals(&self) -> u32 {
-        u32::from(self.decimals)
-    }
-
     /// Returns the canonical USDC token for a given chain.
     #[must_use]
     pub fn usdc(chain: Chain) -> Self {
