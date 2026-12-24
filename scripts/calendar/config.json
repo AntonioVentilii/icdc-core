@@ -1,5 +1,5 @@
 {
-	"comment": "Event calendar loader configuration. Weights are provisional until calibrated from realized variance (docs/risk/margin-model.md section 6.3) and must stay within the endpoint bounds [0, 10].",
+	"comment": "Event calendar loader configuration. Weights are provisional until calibrated from realized variance (docs/risk/margin-model.md section 6.3) and must stay within the endpoint's bounds (EVENT_WEIGHT_BOUNDS).",
 	"weights": {
 		"central_bank_decision": 3,
 		"us_cpi": 2,

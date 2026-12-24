@@ -19,7 +19,7 @@ scripts/calendar/load.sh --file calendar.json --network ic --identity risk-admin
 ```
 
 - `build.mjs` exits non-zero if any source fails. `--allow-partial` accepts a partial calendar; `--sources fomc,ecb` limits the run to some sources. A source whose key is missing (`FRED_API_KEY`) is reported as `skipped`, not failed, and the rest still builds.
-- `load.sh` is idempotent: an event already on the canister (same time and label) is skipped, so it can be rerun after every refresh. To change an existing event's weight, remove it first with `remove_calendar_event`. It keeps at most 512 live events per underlying, as the canister enforces; events that ended more than a day ago are pruned by the canister and do not count.
+- `load.sh` is idempotent: an event already on the canister (same time and label) is skipped, so it can be rerun after every refresh. To change an existing event's weight, remove it first with `remove_calendar_event`. It sends no more live events than the canister keeps per underlying (`MAX_EVENTS_PER_UNDERLYING` in `src/clearing/src/risk/calendar.rs`); events that ended more than a day ago are pruned by the canister and do not count.
 - The identity must hold the risk administrator role, and every underlying must already be configured with `set_underlying_risk_params`.
 - Past events are dropped at build time, and again at load time for anything less than 10 minutes away, because the canister rejects a whole batch if one event is already in the past. If a batch is still rejected for a past or duplicate event, `load.sh` re-reads the canister and retries once.
 - Holidays can be loaded as events with a weight below 1 (the canister clamps each day at 0).
