@@ -16,8 +16,9 @@ type AddSeriesParams = record {
 	// The payoff model for the series.
 	payoff_type : PayoffType;
 	// The Engine on whose behalf this series is created.
-	// Controllers may omit this (`None`). Non-controller callers must provide
-	// a valid `EngineId` on which they hold the `Creator` role.
+	// Controllers may omit this (`None`), and so may anyone who creates a social
+	// market. Any other caller must provide a valid `EngineId` on which they
+	// hold the `Creator` role.
 	engine_id : opt text;
 	// The unit in which the contract payoff is expressed.
 	payout_unit : PayoutUnit;
@@ -51,8 +52,8 @@ type AddSeriesParams = record {
 	outcomes : opt vec Outcome;
 	// An optional icon URL for the market.
 	icon_url : opt text;
-	// Initial trading access policies for the new series.
-	// **Must not be empty**: pass at least `[Open]`.
+	// Initial trading access policies for the new series. A social market must be
+	// `Restricted`.
 	//
 	// Controls who may submit orders on this market once it is registered.
 	// Pass `[Restricted { groups: [g1, g2, ...] }]` to limit trading to
@@ -238,8 +239,9 @@ type ForkSeriesParams = record {
 	// Optional title override. Falls back to the source series title.
 	title : opt text;
 	// The Engine on whose behalf this fork is created.
-	// Controllers may omit this (`None`). Non-controller callers must provide
-	// a valid `EngineId` on which they hold the `Creator` role.
+	// Controllers may omit this (`None`), and so may anyone who forks a social
+	// market. Any other caller must provide a valid `EngineId` on which they
+	// hold the `Creator` role.
 	engine_id : opt text;
 	// Optional locale override. Falls back to the source series locale when
 	// `None`. See `Series.locale` for the full semantics.

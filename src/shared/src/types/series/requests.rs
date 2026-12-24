@@ -120,8 +120,8 @@ pub struct AddSeriesParams {
     pub icon_url: Option<String>,
     /// An optional banner URL for the market.
     pub banner_url: Option<String>,
-    /// Initial trading access policies for the new series.
-    /// **Must not be empty**: pass at least `[Open]`.
+    /// Initial trading access policies for the new series. A social market must be
+    /// `Restricted`.
     ///
     /// Controls who may submit orders on this market once it is registered.
     /// Pass `[Restricted { groups: [g1, g2, ...] }]` to limit trading to
@@ -131,8 +131,9 @@ pub struct AddSeriesParams {
     /// Policies can be updated after creation via `update_trading_access`.
     pub trading_access: Vec<TradingAccess>,
     /// The Engine on whose behalf this series is created.
-    /// Controllers may omit this (`None`). Non-controller callers must provide
-    /// a valid `EngineId` on which they hold the `Creator` role.
+    /// Controllers may omit this (`None`), and so may anyone who creates a social
+    /// market. Any other caller must provide a valid `EngineId` on which they
+    /// hold the `Creator` role.
     pub engine_id: Option<EngineId>,
     /// Optional [BCP 47](https://www.rfc-editor.org/info/bcp47) locale tag for
     /// `title`, `description`, and any `outcomes[].title`/`description`.
@@ -161,8 +162,9 @@ pub struct ForkSeriesParams {
     /// Trading access policies for the forked series. Must be `Restricted`.
     pub trading_access: Vec<TradingAccess>,
     /// The Engine on whose behalf this fork is created.
-    /// Controllers may omit this (`None`). Non-controller callers must provide
-    /// a valid `EngineId` on which they hold the `Creator` role.
+    /// Controllers may omit this (`None`), and so may anyone who forks a social
+    /// market. Any other caller must provide a valid `EngineId` on which they
+    /// hold the `Creator` role.
     pub engine_id: Option<EngineId>,
     /// Optional locale override. Falls back to the source series locale when
     /// `None`. See `Series.locale` for the full semantics.
