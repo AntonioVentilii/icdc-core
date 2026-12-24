@@ -14,7 +14,6 @@ use serde::{Deserialize, Serialize};
 pub struct Resolution {
     /// Human-readable clause describing how the market settles.
     pub clause: String,
-    // Future (#64): pub rules: Option<ResolutionRules>,
 }
 
 impl Resolution {
