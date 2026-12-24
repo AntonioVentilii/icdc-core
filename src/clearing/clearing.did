@@ -1822,8 +1822,8 @@ type SettleSeriesResult = variant {
 	Ok;
 	// Failed to initiate settlement.
 	Err : SettlementError;
-	// The settlement is in progress but incomplete due to processing limits.
-	// The caller should call `settle_series` again to continue.
+	// The settlement is in progress but incomplete due to processing limits. It
+	// carries on by itself; call `settle_series` again to see whether it is done.
 	Processing
 };
 // A page of settled (resolved) series ids.
@@ -2836,8 +2836,8 @@ service : (Config) -> {
 	//
 	// Iterates `SETTLEMENT_PLANS` in sorted order starting after
 	// `params.start_after`. For each `Finalised` plan it synthesizes one
-	// `EventType::Settled` event per `SettlementPosition` whose `(user,
-	// series_id)` pair has no pre-existing `Settled` event in `EVENTS`. The
+	// `EventType::Settled` event per `SettlementPosition`, unless the series
+	// already has a `Settled` event in `EVENTS`. The
 	// synthesized event's `timestamp` is the plan's original
 	// `idempotency_ns` so backfilled rows sort alongside the live events
 	// that would have been written at settlement time.
@@ -3200,8 +3200,7 @@ service : (Config) -> {
 	// [`PositionTransferError::TransferNotFound`], and
 	// [`PositionTransferError::TransferInProgress`] while another call drives the same transfer.
 	resume_position_transfer : (text) -> (PositionTransferResult);
-	// Admin function to manually resume a stuck settlement plan, e.g., if the timer was dropped during
-	// upgrade.
+	// Admin function to manually resume a stuck settlement plan, without waiting for the heartbeat.
 	resume_settlement : (text) -> (SettleSeriesResult);
 	// Verifies the declared SHA-256 of an upload and proposes its activation through the timelock.
 	// Returns the pending action id.
@@ -3265,9 +3264,9 @@ service : (Config) -> {
 	// 4. Finalising the plan and removing the series data.
 	//
 	// **Note on Chunking:** To avoid instruction limits, this method processes positions in batches
-	// of 100 per call. If there are many positions, the method will return
-	// [`SettleSeriesResult::Processing`]. The caller must repeatedly call `settle_series` with the
-	// same parameters until it returns [`SettleSeriesResult::Ok`].
+	// of 100. If there are many positions, the method will return
+	// [`SettleSeriesResult::Processing`] and the plan carries on by itself; calling `settle_series`
+	// again with the same parameters is safe, and answers [`SettleSeriesResult::Ok`] once it is done.
 	//
 	// **Authorization:** Every call is gated to canister controllers or the designated oracle for
 	// the series. Unauthorized callers are rejected even if a plan already exists.

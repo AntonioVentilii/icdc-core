@@ -56,16 +56,16 @@ use crate::{
 /// 4. Finalising the plan and removing the series data.
 ///
 /// **Note on Chunking:** To avoid instruction limits, this method processes positions in batches
-/// of 100 per call. If there are many positions, the method will return
-/// [`SettleSeriesResult::Processing`]. The caller must repeatedly call `settle_series` with the
-/// same parameters until it returns [`SettleSeriesResult::Ok`].
+/// of 100. If there are many positions, the method will return
+/// [`SettleSeriesResult::Processing`] and the plan carries on by itself; calling `settle_series`
+/// again with the same parameters is safe, and answers [`SettleSeriesResult::Ok`] once it is done.
 ///
 /// **Authorization:** Every call is gated to canister controllers or the designated oracle for
 /// the series. Unauthorized callers are rejected even if a plan already exists.
 #[update(guard = "caller_is_not_anonymous")]
 pub async fn settle_series(params: SettleSeriesParams) -> SettleSeriesResult {
     match authorize_settlement(msg_caller(), &params.series_id).await {
-        Ok(()) => settle_series_inner(params).await,
+        Ok(()) => settle_series_inner(params),
         Err(error) => SettleSeriesResult::Err(error),
     }
 }
@@ -271,22 +271,22 @@ pub fn list_settled_series(params: ListSettledSeriesParams) -> SettledSeriesPage
     })
 }
 
-/// Admin function to manually resume a stuck settlement plan, e.g., if the timer was dropped during
-/// upgrade.
+/// Admin function to manually resume a stuck settlement plan, without waiting for the heartbeat.
 #[update(guard = "caller_is_controller")]
-pub async fn resume_settlement(series_id: SeriesId) -> SettleSeriesResult {
-    let plan = SETTLEMENT_PLANS.with(|m| m.borrow().get(&series_id).cloned());
-    if let Some(p) = plan {
-        let params = SettleSeriesParams {
-            series_id: p.series_id,
-            settlement: p.settlement,
-        };
-        settle_series_inner(params).await
-    } else {
-        SettleSeriesResult::Err(SettlementError::Common(CommonError::Internal(
+#[must_use]
+pub fn resume_settlement(series_id: SeriesId) -> SettleSeriesResult {
+    let Some(settlement) =
+        SETTLEMENT_PLANS.with(|m| m.borrow().get(&series_id).map(|p| p.settlement.clone()))
+    else {
+        return SettleSeriesResult::Err(SettlementError::Common(CommonError::Internal(
             "Plan not found".to_owned(),
-        )))
-    }
+        )));
+    };
+
+    settle_series_inner(SettleSeriesParams {
+        series_id,
+        settlement,
+    })
 }
 
 /// Returns resume parameters for every settlement plan that has not yet reached
@@ -322,7 +322,7 @@ pub(crate) fn resume_pending_settlements() {
     for (index, params) in pending_settlement_params().into_iter().enumerate() {
         let slot = u32::try_from(index).unwrap_or(u32::MAX).saturating_add(1);
         set_timer(RESUME_STAGGER_STEP * slot, async move {
-            let _ = settle_series_inner(params).await;
+            settle_series_inner(params);
         });
     }
 }
@@ -357,123 +357,116 @@ pub(crate) fn start_settlement_heartbeat() {
 ///
 /// This function is also used by the timer-based self-resumption so that
 /// background processing does not re-enter the IC update guard.
-pub(crate) async fn settle_series_inner(params: SettleSeriesParams) -> SettleSeriesResult {
-    let (insurance_fund_fee_ratio, protocol_fee_ratio) = CONFIG.with(|c| {
-        let c = c.borrow();
-        (c.insurance_fund_fee_ratio, c.protocol_fee_ratio)
-    });
-
-    let result: Result<SettleSeriesResult, SettlementError> = (async {
-        let SettleSeriesParams {
-            series_id,
-            settlement,
-        } = params;
-
-        // ---------- Phase A: build or resume plan ----------
-        let existing_plan = SETTLEMENT_PLANS.with(|m| m.borrow().get(&series_id).cloned());
-
-        let mut plan = if let Some(existing) = existing_plan {
-            if existing.status == PlanStatus::Finalised {
-                return Ok(SettleSeriesResult::ok());
-            }
-
-            if existing.settlement != settlement {
-                // A plan has already been locked on this series with a
-                // different settlement input. Rather than flattening this into
-                // `InvalidInput`, return the structured variant so the oracle
-                // tooling can diff the two.
-                return Err(SettlementError::InconsistentSettlement {
-                    existing: Box::new(existing.settlement.clone()),
-                    requested: Box::new(settlement),
-                });
-            }
-            existing
-        } else {
-            // We need the full series object for prepare_settlement_impl
-            let series = SERIES.with(|s| {
-                s.borrow()
-                    .get(&series_id)
-                    .cloned()
-                    .ok_or_else(|| SettlementError::SeriesNotFound(series_id.clone()))
-            })?;
-
-            prepare_settlement_impl(
-                &series,
-                &series_id,
-                &settlement,
-                insurance_fund_fee_ratio,
-                protocol_fee_ratio,
-            )?
-        };
-
-        if plan.status == PlanStatus::Finalised {
-            return Ok(SettleSeriesResult::ok());
-        }
-
-        // ---------- Phase B: apply internal accounting updates ----------
-        if !plan.accounting_applied {
-            if plan.status == PlanStatus::Planned {
-                plan.status = PlanStatus::Executing;
-            }
-
-            // The plan is stored with its cursor whatever the outcome: the positions already
-            // applied are never applied again.
-            let applied = apply_settlement_accounting_logic(&mut plan);
-            SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
-            applied?;
-        }
-
-        // ---------- Phase B1: the plan's fees, once its accounting is applied ----------
-        // Shared after the accounting, which may itself have moved the default fund's cash,
-        // and once: a plan that stops here is resumed with its fees still to share.
-        if plan.accounting_applied && plan.fees_credited != Some(true) {
-            plan_fee_credit(
-                plan.balance_domain,
-                add(plan.fee_usd, plan.insurance_fee_usd)?,
-            )?
-            .write();
-            plan.fees_credited = Some(true);
-            SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
-        }
-
-        // ---------- Phase B2: the accounts the settlement left in default ----------
-        let defaults_resolved = plan.accounting_applied && {
-            let resolved = resolve_settlement_defaults(&mut plan, now_ns());
-            SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
-            resolved?
-        };
-
-        // ---------- Phase C: finalise ----------
-        if defaults_resolved {
-            plan.status = PlanStatus::Finalised;
-            SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan));
-
-            // Clean up: remove the series from active series list
-            SERIES.with(|s| s.borrow_mut().remove(&series_id));
-
-            Ok(SettleSeriesResult::ok())
-        } else {
-            // Automatic self-resumption: schedule a timer to continue processing
-            // in the background. Calls settle_series_inner directly to bypass the
-            // IC update guard (the original caller was already authorized).
-            let params_clone = SettleSeriesParams {
-                series_id: series_id.clone(),
-                settlement: settlement.clone(),
-            };
-
-            set_timer(Duration::from_millis(50), async move {
-                let _ = settle_series_inner(params_clone).await;
+pub(crate) fn settle_series_inner(params: SettleSeriesParams) -> SettleSeriesResult {
+    match advance_settlement(&params) {
+        Ok(true) => SettleSeriesResult::ok(),
+        Ok(false) => {
+            // The next batch runs from a timer, which has no caller to pass the update guard:
+            // the call that started the settlement was already authorized.
+            set_timer(RESUME_STAGGER_STEP, async move {
+                settle_series_inner(params);
             });
 
-            Ok(SettleSeriesResult::processing())
+            SettleSeriesResult::processing()
         }
-    })
-    .await;
-
-    match result {
-        Ok(res) => res,
         Err(e) => SettleSeriesResult::Err(e),
     }
+}
+
+/// Runs one batch of a settlement, building its plan on the first, and returns whether the
+/// series is settled.
+///
+/// # Errors
+/// [`SettlementError::InconsistentSettlement`] when the plan holds another settlement input,
+/// [`SettlementError::SeriesNotFound`] when a new plan has no series here, and whatever the plan,
+/// its accounting, its fees or its defaults refuse. The plan is stored where it stopped, so a
+/// later call resumes from there.
+fn advance_settlement(params: &SettleSeriesParams) -> Result<bool, SettlementError> {
+    let SettleSeriesParams {
+        series_id,
+        settlement,
+    } = params;
+    let store = |plan: &SettlementPlan| {
+        SETTLEMENT_PLANS.with(|m| m.borrow_mut().insert(series_id.clone(), plan.clone()));
+    };
+
+    // ---------- Phase A: build or resume plan ----------
+    let existing_plan = SETTLEMENT_PLANS.with(|m| m.borrow().get(series_id).cloned());
+
+    let mut plan = if let Some(existing) = existing_plan {
+        if existing.status == PlanStatus::Finalised {
+            return Ok(true);
+        }
+
+        if existing.settlement != *settlement {
+            // Both inputs are returned rather than flattened into `InvalidInput`, so the oracle
+            // tooling can diff the two.
+            return Err(SettlementError::InconsistentSettlement {
+                existing: Box::new(existing.settlement),
+                requested: Box::new(settlement.clone()),
+            });
+        }
+        existing
+    } else {
+        let series = SERIES.with(|s| {
+            s.borrow()
+                .get(series_id)
+                .cloned()
+                .ok_or_else(|| SettlementError::SeriesNotFound(series_id.clone()))
+        })?;
+        let (insurance_fund_fee_ratio, protocol_fee_ratio) = CONFIG.with(|c| {
+            let c = c.borrow();
+            (c.insurance_fund_fee_ratio, c.protocol_fee_ratio)
+        });
+
+        prepare_settlement_impl(
+            &series,
+            series_id,
+            settlement,
+            insurance_fund_fee_ratio,
+            protocol_fee_ratio,
+        )?
+    };
+
+    // ---------- Phase B: apply internal accounting updates ----------
+    if !plan.accounting_applied {
+        plan.status = PlanStatus::Executing;
+
+        // The plan is stored with its cursor whatever the outcome: the positions already
+        // applied are never applied again.
+        let applied = apply_settlement_accounting_logic(&mut plan);
+        store(&plan);
+        if !applied? {
+            return Ok(false);
+        }
+    }
+
+    // ---------- Phase B1: the plan's fees, once its accounting is applied ----------
+    // Shared after the accounting, which may itself have moved the default fund's cash,
+    // and once: a plan that stops here is resumed with its fees still to share.
+    if plan.fees_credited != Some(true) {
+        plan_fee_credit(
+            plan.balance_domain,
+            add(plan.fee_usd, plan.insurance_fee_usd)?,
+        )?
+        .write();
+        plan.fees_credited = Some(true);
+        store(&plan);
+    }
+
+    // ---------- Phase B2: the accounts the settlement left in default ----------
+    let resolved = resolve_settlement_defaults(&mut plan, now_ns());
+    store(&plan);
+    if !resolved? {
+        return Ok(false);
+    }
+
+    // ---------- Phase C: finalise ----------
+    plan.status = PlanStatus::Finalised;
+    store(&plan);
+    SERIES.with(|s| s.borrow_mut().remove(series_id));
+
+    Ok(true)
 }
 
 /// Core synchronous logic for building a settlement plan and removing positions.
@@ -576,59 +569,26 @@ pub(crate) fn apply_settlement_accounting_logic(
     // accounting loop so we don't hold both ACCOUNT_STATES and EVENTS
     // borrows simultaneously.
     let mut emitted: Vec<Event> = Vec::new();
-
-    // Price field on a Settled event records what the series resolved to.
-    // For Price settlements we surface the actual settlement price; for
-    // Outcome settlements there's no scalar, so encode 1.0 as a neutral
-    // placeholder so consumers can still read `decimal` without special-casing.
-    let settlement_price: Price = match &plan.settlement {
-        SettlementInput::Price(p) => p.clone(),
-        SettlementInput::Outcome(_) => Price::new(1, 0),
-    };
+    let domain = plan.balance_domain;
 
     let outcome = ACCOUNT_STATES.with(|accounts| {
         let mut accounts = accounts.borrow_mut();
 
         while plan.accounting_cursor < plan.positions.len() {
-            let idx = plan.accounting_cursor;
-            let pos = &plan.positions[idx];
+            let pos = &plan.positions[plan.accounting_cursor];
 
             let Some(account) = accounts.get_mut(&pos.user) else {
                 return Err(SettlementError::PositionWithoutAccount(pos.user));
             };
-            {
-                let domain = plan.balance_domain;
-                // 1. Update cash balance (PnL)
-                let new_cash = add_signed(account.get_cash_balance_usd(domain), pos.cashflow_usd)?;
-                account.set_cash_balance_usd(domain, new_cash);
 
-                // 2. Release margin
-                let current_reserved = account.get_reserved_margin_usd(domain);
-                account.set_reserved_margin_usd(
-                    domain,
-                    current_reserved.saturating_sub(pos.reserved_margin_usd),
-                );
+            let new_cash = add_signed(account.get_cash_balance_usd(domain), pos.cashflow_usd)?;
+            account.set_cash_balance_usd(domain, new_cash);
 
-                // 3. Record a per-user Settled event so the trade-history query can surface the
-                //    settlement. `qty` carries the signed cashflow (positive = winner, negative =
-                //    loser).
-                let event_id = NEXT_EVENT_ID.with(|id| {
-                    let mut id = id.borrow_mut();
-                    let current = *id;
-                    *id += 1;
-                    current
-                });
-                emitted.push(Event {
-                    event_id,
-                    clearing_id: canister_id(),
-                    series_id: plan.series_id.clone(),
-                    user: pos.user,
-                    qty: pos.cashflow_usd,
-                    price: settlement_price.clone(),
-                    event_type: EventType::Settled,
-                    timestamp: now_ns(),
-                });
-            }
+            let reserved = account.get_reserved_margin_usd(domain);
+            account
+                .set_reserved_margin_usd(domain, reserved.saturating_sub(pos.reserved_margin_usd));
+
+            emitted.push(settled_event(plan, pos, now_ns()));
 
             plan.accounting_cursor += 1;
 
@@ -656,6 +616,31 @@ pub(crate) fn apply_settlement_accounting_logic(
         plan.accounting_applied = true;
     }
     Ok(newly_applied)
+}
+
+/// The `Settled` event of one position of `plan`, which the trade-history query surfaces: `qty`
+/// carries the signed cashflow (positive for a winner, negative for a loser).
+fn settled_event(plan: &SettlementPlan, pos: &SettlementPosition, timestamp: u64) -> Event {
+    Event {
+        event_id: NEXT_EVENT_ID.with(|id| {
+            let mut id = id.borrow_mut();
+            let current = *id;
+            *id += 1;
+            current
+        }),
+        clearing_id: canister_id(),
+        series_id: plan.series_id.clone(),
+        user: pos.user,
+        qty: pos.cashflow_usd,
+        // An outcome has no scalar, so 1.0 stands for it: consumers read `decimal` without
+        // special-casing.
+        price: match &plan.settlement {
+            SettlementInput::Price(price) => price.clone(),
+            SettlementInput::Outcome(_) => Price::new(1, 0),
+        },
+        event_type: EventType::Settled,
+        timestamp,
+    }
 }
 
 /// Takes the accounts of a plan whose accounting is applied through the default waterfall
@@ -693,8 +678,8 @@ pub(crate) fn resolve_settlement_defaults(
 ///
 /// Iterates `SETTLEMENT_PLANS` in sorted order starting after
 /// `params.start_after`. For each `Finalised` plan it synthesizes one
-/// `EventType::Settled` event per `SettlementPosition` whose `(user,
-/// series_id)` pair has no pre-existing `Settled` event in `EVENTS`. The
+/// `EventType::Settled` event per `SettlementPosition`, unless the series
+/// already has a `Settled` event in `EVENTS`. The
 /// synthesized event's `timestamp` is the plan's original
 /// `idempotency_ns` so backfilled rows sort alongside the live events
 /// that would have been written at settlement time.
@@ -758,33 +743,10 @@ pub fn backfill_settlement_events(
                     // Use the original settlement-initiation timestamp so
                     // backfilled rows have meaningful chronology rather than the
                     // backfill execution time.
-                    let timestamp = plan
-                        .idempotency_ns
-                        .to_created_at_time_ns()
-                        .unwrap_or_else(now_ns);
-
-                    let price: Price = match &plan.settlement {
-                        SettlementInput::Price(p) => p.clone(),
-                        SettlementInput::Outcome(_) => Price::new(1, 0),
-                    };
+                    let timestamp = plan.idempotency_ns.created_at_time_ns();
 
                     for pos in &plan.positions {
-                        let event_id = NEXT_EVENT_ID.with(|id| {
-                            let mut id = id.borrow_mut();
-                            let current = *id;
-                            *id += 1;
-                            current
-                        });
-                        emitted.push(Event {
-                            event_id,
-                            clearing_id: canister_id(),
-                            series_id: series_id.clone(),
-                            user: pos.user,
-                            qty: pos.cashflow_usd,
-                            price: price.clone(),
-                            event_type: EventType::Settled,
-                            timestamp,
-                        });
+                        emitted.push(settled_event(plan, pos, timestamp));
                         result.events_emitted += 1;
                     }
 
@@ -838,12 +800,15 @@ mod tests {
         api::settlement::{
             api::{
                 apply_settlement_accounting_logic, cache_untraded_series,
-                resolve_settlement_defaults,
+                resolve_settlement_defaults, settle_series_inner,
             },
             errors::SettlementError,
             get_settlement_plan, list_series_settlement_statuses, list_settled_series,
-            params::{ListSeriesSettlementStatusesParams, ListSettledSeriesParams},
+            params::{
+                ListSeriesSettlementStatusesParams, ListSettledSeriesParams, SettleSeriesParams,
+            },
             prepare_settlement_impl,
+            results::SettleSeriesResult,
         },
         memory::{
             ACCOUNT_STATES, COLLATERAL_ASSETS, POSITIONS, RISK_STATE, SERIES, SETTLEMENT_PLANS,
@@ -1651,27 +1616,40 @@ mod tests {
     }
 
     #[test]
-    fn inconsistent_settlement_variant_preserves_both_inputs() {
-        use crate::api::settlement::errors::SettlementError;
-
+    fn a_plan_refuses_another_settlement_and_returns_both() {
+        let series_id = SeriesId::from("inconsistent_settlement".to_owned());
         let original = SettlementInput::Price(Price::new(100, 0));
         let requested = SettlementInput::Outcome("YES".to_owned().into());
+        let _ = SettlementPlan::get_or_create(SettlementPlanParams {
+            series_id: series_id.clone(),
+            settlement: original.clone(),
+            oracle_source: "ORACLE".to_owned(),
+            fee: 0,
+            insurance_fee: 0,
+            positions: Vec::new(),
+            balance_domain: BalanceDomain::Settlement,
+        });
 
-        let err = SettlementError::InconsistentSettlement {
-            existing: Box::new(original.clone()),
-            requested: Box::new(requested.clone()),
+        let result = settle_series_inner(SettleSeriesParams {
+            series_id: series_id.clone(),
+            settlement: requested.clone(),
+        });
+
+        let SettleSeriesResult::Err(SettlementError::InconsistentSettlement {
+            existing,
+            requested: refused,
+        }) = result
+        else {
+            panic!("expected InconsistentSettlement, got {result:?}");
         };
+        assert_eq!(*existing, original);
+        assert_eq!(*refused, requested);
+        assert_eq!(
+            SETTLEMENT_PLANS.with(|m| m.borrow()[&series_id].status.clone()),
+            PlanStatus::Planned
+        );
 
-        match err {
-            SettlementError::InconsistentSettlement {
-                existing,
-                requested: req,
-            } => {
-                assert_eq!(*existing, original);
-                assert_eq!(*req, requested);
-            }
-            other => panic!("expected InconsistentSettlement, got {other:?}"),
-        }
+        SETTLEMENT_PLANS.with(|m| m.borrow_mut().remove(&series_id));
     }
 
     /// `prepare_settlement_impl` must cancel every open limit order on the
