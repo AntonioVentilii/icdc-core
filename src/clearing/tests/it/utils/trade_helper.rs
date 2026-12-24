@@ -27,7 +27,9 @@ use shared::types::{
 };
 
 use super::{
-    constants::VUSD_ASSET_ID, pic_canister::PicCanisterTrait as _, test_environment::TestSetup,
+    constants::{ICP_FEE, VUSD_ASSET_ID},
+    pic_canister::PicCanisterTrait as _,
+    test_environment::TestSetup,
 };
 
 /// Default expiry for test series, so series created through the plain helpers
@@ -160,7 +162,7 @@ impl TradeHelperTrait for TestSetup {
                 self.controller,
                 "update_asset_metrics",
                 (UpdateAssetMetricsParams {
-                    asset_id: "vUSD".to_owned(),
+                    asset_id: VUSD_ASSET_ID.to_owned(),
                     metrics: AssetMetrics {
                         price_usd: DecimalValue::new(1_000_000, 6), // $1.00
                         latest_transfer_fee: Some(0),
@@ -181,7 +183,7 @@ impl TradeHelperTrait for TestSetup {
             price_usd_value: 15_000_000,
             price_decimals: 6,
             haircut_bps: 200, // 2% haircut
-            latest_transfer_fee: Some(10_000),
+            latest_transfer_fee: Some(ICP_FEE),
             allowed_balance_domains: vec![BalanceDomain::Settlement, BalanceDomain::Playground],
         });
     }
