@@ -1,4 +1,4 @@
-use candid::{decode_one, encode_one, Nat, Principal};
+use candid::{Nat, Principal};
 use clearing::{
     api::{
         admin::{
@@ -15,7 +15,6 @@ use clearing::{
         user::DepositId,
     },
 };
-use icrc_ledger_types::icrc2::approve::ApproveArgs;
 use shared::types::{
     engine::{
         EngineId, EngineResult, EngineRole, GrantEngineRoleParams, RegisterEngineParams,
@@ -211,33 +210,8 @@ impl TradeHelperTrait for TestSetup {
             "Manual vUSD deposits are prohibited by policy. Use other collateral assets in tests."
         );
 
-        let ledger_canister = self
-            .ledgers
-            .get(asset_id)
-            .expect("Ledger not found")
-            .canister_id();
-
         // Approve (with buffer for fees)
-        let approve_amount = amount.clone() + 100_000_u64;
-        let approve_args = ApproveArgs {
-            from_subaccount: None,
-            spender: self.clearing.canister_id().into(),
-            amount: approve_amount,
-            expected_allowance: None,
-            expires_at: None,
-            fee: None,
-            memo: None,
-            created_at_time: None,
-        };
-        self.pic
-            .update_call(
-                ledger_canister,
-                user,
-                "icrc2_approve",
-                encode_one(approve_args).unwrap(),
-            )
-            .unwrap();
-        self.pic.tick();
+        self.approve_clearing(user, asset_id, amount.clone() + 100_000_u64);
 
         // Deposit
         let deposit_res: DepositCollateralResult = self
@@ -641,35 +615,19 @@ impl TradeHelperTrait for TestSetup {
             locale: None,
         };
 
-        let res_bytes = self
-            .pic
-            .update_call(
-                self.registry.canister_id(),
-                caller,
-                "fork_series",
-                encode_one(fork_params).unwrap(),
-            )
-            .expect("Registry fork_series call failed");
-
-        decode_one(&res_bytes).unwrap_or_else(|_| panic!("Failed to decode fork_series result"))
+        self.registry
+            .update(caller, "fork_series", (fork_params,))
+            .expect("Registry fork_series call failed")
     }
 }
 
 /// Registers a series in the registry as the controller and returns its id.
 pub fn register_series(env: &TestSetup, params: AddSeriesParams) -> SeriesId {
-    let res_bytes = env
-        .pic
-        .update_call(
-            env.registry.canister_id(),
-            env.controller,
-            "add_series",
-            encode_one(params).unwrap(),
-        )
+    let added: AddSeriesResult = env
+        .registry
+        .update(env.controller, "add_series", (params,))
         .expect("Registry add_series call failed");
-
-    let add_series_res: AddSeriesResult =
-        decode_one(&res_bytes).unwrap_or_else(|_| panic!("Failed to decode add_series result"));
-    let series_id = match add_series_res {
+    let series_id = match added {
         AddSeriesResult::Ok(id) => id,
         AddSeriesResult::Err(e) => panic!("Add series failed: {e:?}"),
     };

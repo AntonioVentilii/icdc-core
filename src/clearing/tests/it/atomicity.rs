@@ -2,7 +2,9 @@ use candid::Nat;
 use clearing::{
     api::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
-        trade::{errors::TradeError, params::*, results::*},
+        trade::{
+            errors::TradeError, params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult,
+        },
     },
     types::{margin::Position, user::User},
 };

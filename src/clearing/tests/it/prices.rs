@@ -103,11 +103,10 @@ pub(crate) fn btc_at(dollars: u64) -> MockResponse {
     })
 }
 
-fn xrc_mock_path() -> String {
-    PicCanister::workspace_dir()
-        .join("target/ic/xrc_mock.wasm")
-        .to_string_lossy()
-        .to_string()
+/// The mock of the Exchange Rate Canister, answering `response`.
+fn xrc_mock(response: MockResponse) -> PicCanisterBuilder {
+    PicCanisterBuilder::downloaded("xrc_mock.wasm")
+        .with_arg(encode_one(XrcMockInitPayload { response }).unwrap())
 }
 
 pub(crate) struct Prices<'a> {
@@ -124,13 +123,7 @@ impl<'a> Prices<'a> {
         let admin = test_user(63);
         risk.make_admin(admin);
 
-        let mut builder = PicCanisterBuilder::new("xrc_mock");
-        builder.wasm_path = xrc_mock_path();
-        builder.arg = encode_one(XrcMockInitPayload {
-            response: btc_at(dollars),
-        })
-        .unwrap();
-        let xrc = builder.deploy_to(&env.pic);
+        let xrc = xrc_mock(btc_at(dollars)).deploy_to(&env.pic);
 
         let prices = Self { risk, admin, xrc };
         prices.add_collateral();
@@ -251,12 +244,13 @@ impl<'a> Prices<'a> {
     }
 
     pub(crate) fn answer(&self, response: MockResponse) {
-        let env = self.env();
-        env.pic
+        let mock = xrc_mock(response);
+        self.env()
+            .pic
             .reinstall_canister(
                 self.xrc.canister_id(),
-                fs::read(xrc_mock_path()).unwrap(),
-                encode_one(XrcMockInitPayload { response }).unwrap(),
+                fs::read(mock.wasm_path).unwrap(),
+                mock.arg,
                 None,
             )
             .unwrap();

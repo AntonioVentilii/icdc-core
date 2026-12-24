@@ -214,6 +214,18 @@ impl PicCanisterBuilder {
         }
     }
 
+    /// A canister whose WASM the build downloads to `target/ic`.
+    pub fn downloaded(wasm: &str) -> Self {
+        Self {
+            wasm_path: PicCanister::workspace_dir()
+                .join("target/ic")
+                .join(wasm)
+                .to_string_lossy()
+                .to_string(),
+            ..Self::default()
+        }
+    }
+
     /// Sets a custom argument for the backend canister.
     pub fn with_arg(mut self, arg: Vec<u8>) -> Self {
         self.arg = arg;
@@ -223,6 +235,18 @@ impl PicCanisterBuilder {
     /// Sets custom controllers for the backend canister.
     pub fn with_controllers(mut self, controllers: Vec<Principal>) -> Self {
         self.controllers = Some(controllers);
+        self
+    }
+
+    /// Installs on a canister that already exists.
+    pub fn with_canister(mut self, canister_id: Principal) -> Self {
+        self.canister_id = Some(canister_id);
+        self
+    }
+
+    /// Sets the cycles the canister starts with.
+    pub fn with_cycles(mut self, cycles: u128) -> Self {
+        self.cycles = cycles;
         self
     }
 

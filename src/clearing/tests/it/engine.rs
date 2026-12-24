@@ -1,4 +1,4 @@
-use candid::{decode_one, encode_one, Principal};
+use candid::Principal;
 use shared::types::{
     engine::{
         Engine, EngineError, EngineId, EngineResult, EngineRole, GrantEngineRoleParams,
@@ -42,17 +42,10 @@ fn add_series_as(
         locale: None,
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            caller,
-            "add_series",
-            encode_one(params).unwrap(),
-        )
-        .expect("add_series call failed");
-
-    decode_one(&res_bytes).unwrap()
+    setup
+        .registry
+        .update(caller, "add_series", (params,))
+        .expect("add_series call failed")
 }
 
 #[test]

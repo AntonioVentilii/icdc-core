@@ -1,4 +1,3 @@
-use candid::{decode_one, encode_one};
 use shared::types::{
     engine::EngineRole,
     groups::GroupId,
@@ -11,6 +10,14 @@ use crate::utils::{
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
 };
+
+/// Forks as the controller, with parameters `fork_binary_series` does not take.
+fn fork(setup: &TestSetup, params: ForkSeriesParams) -> AddSeriesResult {
+    setup
+        .registry
+        .update(setup.controller, "fork_series", (params,))
+        .expect("fork_series call failed")
+}
 
 #[test]
 fn fork_series_creates_distinct_restricted_series() {
@@ -110,17 +117,7 @@ fn fork_must_be_restricted() {
         locale: None,
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            setup.controller,
-            "fork_series",
-            encode_one(fork_params).unwrap(),
-        )
-        .expect("fork_series call failed");
-
-    let res: AddSeriesResult = decode_one(&res_bytes).unwrap();
+    let res = fork(&setup, fork_params);
     assert!(
         matches!(res, AddSeriesResult::Err(SeriesError::ForkMustBeRestricted)),
         "Fork with Open access should be rejected"
@@ -143,17 +140,7 @@ fn fork_nonexistent_source() {
         locale: None,
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            setup.controller,
-            "fork_series",
-            encode_one(fork_params).unwrap(),
-        )
-        .expect("fork_series call failed");
-
-    let res: AddSeriesResult = decode_one(&res_bytes).unwrap();
+    let res = fork(&setup, fork_params);
     assert!(
         matches!(res, AddSeriesResult::Err(SeriesError::SourceSeriesNotFound)),
         "Fork of nonexistent source should fail"
@@ -207,17 +194,7 @@ fn fork_empty_trading_access_rejected() {
         locale: None,
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            setup.controller,
-            "fork_series",
-            encode_one(fork_params).unwrap(),
-        )
-        .expect("fork_series call failed");
-
-    let res: AddSeriesResult = decode_one(&res_bytes).unwrap();
+    let res = fork(&setup, fork_params);
     assert!(
         matches!(res, AddSeriesResult::Err(SeriesError::ForkMustBeRestricted)),
         "Empty trading_access should be rejected for forks"
@@ -246,17 +223,7 @@ fn fork_mixed_open_and_restricted_rejected() {
         locale: None,
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            setup.controller,
-            "fork_series",
-            encode_one(fork_params).unwrap(),
-        )
-        .expect("fork_series call failed");
-
-    let res: AddSeriesResult = decode_one(&res_bytes).unwrap();
+    let res = fork(&setup, fork_params);
     assert!(
         matches!(res, AddSeriesResult::Err(SeriesError::ForkMustBeRestricted)),
         "Mixed Open+Restricted should be rejected for forks"
@@ -282,17 +249,7 @@ fn fork_title_too_long_rejected() {
         locale: None,
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            setup.controller,
-            "fork_series",
-            encode_one(fork_params).unwrap(),
-        )
-        .expect("fork_series call failed");
-
-    let res: AddSeriesResult = decode_one(&res_bytes).unwrap();
+    let res = fork(&setup, fork_params);
     assert!(
         matches!(res, AddSeriesResult::Err(SeriesError::TitleTooLong)),
         "Fork with title > 128 chars should be rejected"
@@ -318,17 +275,7 @@ fn fork_description_too_long_rejected() {
         locale: None,
     };
 
-    let res_bytes = setup
-        .pic
-        .update_call(
-            setup.registry.canister_id(),
-            setup.controller,
-            "fork_series",
-            encode_one(fork_params).unwrap(),
-        )
-        .expect("fork_series call failed");
-
-    let res: AddSeriesResult = decode_one(&res_bytes).unwrap();
+    let res = fork(&setup, fork_params);
     assert!(
         matches!(res, AddSeriesResult::Err(SeriesError::DescriptionTooLong)),
         "Fork with description > 1024 chars should be rejected"
