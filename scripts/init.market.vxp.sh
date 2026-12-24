@@ -14,7 +14,7 @@ resolve_maker_identity
 fetch_and_parse_markets || exit 0
 
 # --- 2. REQUIRED COLLATERAL ---
-REQ_BASE_UNITS=$(compute_required_base_units "$VICI_XP_DECIMALS")
+REQ_BASE_UNITS=$(compute_required_base_units "$VICI_XP_DECIMALS" "$VICI_XP_PRICE_USD_BASE" "$VICI_XP_HAIRCUT_BPS")
 echo "Required $VICI_XP_SYMBOL: $REQ_BASE_UNITS ledger base units"
 
 # --- 3. BALANCE CHECK (no faucet for VXP) ---

@@ -195,18 +195,20 @@ cleanup_market_tmps() {
 }
 
 # Echo the collateral required (in ledger base units) to back every ladder.
-# Usage: compute_required_base_units DECIMALS
-# Usage: compute_required_base_units DECIMALS [UNITS]
+# Usage: compute_required_base_units DECIMALS PRICE_USD_BASE HAIRCUT_BPS [UNITS]
+#   The price and the haircut are the ones the asset is initialised with.
 #   UNITS defaults to TOTAL_UNITS (all active markets); pass a smaller count when
 #   only seeding a subset (e.g. deck-only) so the collateral isn't over-sized.
 compute_required_base_units() {
-  local decimals=$1
-  local units=${2:-$TOTAL_UNITS}
+  local decimals=$1 price=$2 haircut_bps=$3
+  local units=${4:-$TOTAL_UNITS}
   # For binary/categorical products total system margin per contract is ~1 USD,
   # so we scale by ORDER_QTY (contracts/units per order) across all ladders.
-  local req_tokens
-  req_tokens=$(echo "$units * $NUM_ORDERS_PER_SIDE * 2 * $ORDER_QTY * $ORDER_VALUE_USD * $WIGGLE_ROOM" | bc)
-  echo "scale=0; $req_tokens * (10^$decimals) / 1" | bc | cut -d'.' -f1
+  local req_usd
+  req_usd=$(echo "$units * $NUM_ORDERS_PER_SIDE * 2 * $ORDER_QTY * $ORDER_VALUE_USD * $WIGGLE_ROOM" | bc)
+  # What backs an order is the value after the haircut, not the count of tokens.
+  local usd_per_token="($price * (10000 - $haircut_bps) / 10000 / 10^$USD_DECIMALS)"
+  echo "scale=12; x = $req_usd / $usd_per_token * 10^$decimals; scale=0; x / 1" | bc
 }
 
 # Echo a principal's ICRC-1 balance in base units (0 on failure).

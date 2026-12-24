@@ -77,10 +77,10 @@ dfx canister call clearing register_icrc_asset "(record {
     allowed_balance_domains = $CLEARING_DOMAINS_SETTLEMENT;
 })" --network "$NETWORK"
 
-echo "Setting price for $ICP_SYMBOL (\$$(echo "scale=6; $ICP_PRICE_E6 / (10^$USD_DECIMALS)" | bc))..."
+echo "Setting price for $ICP_SYMBOL (\$$(echo "scale=6; $ICP_PRICE_USD_BASE / (10^$USD_DECIMALS)" | bc))..."
 dfx canister call clearing update_asset_price "(record {
     asset_id = \"$ICP_SYMBOL\";
-    price = record { decimal = record { value = $ICP_PRICE_E6 : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
+    price = record { decimal = record { value = $ICP_PRICE_USD_BASE : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
 })" --network "$NETWORK"
 
 # 2b. Vici XP / VXP (ViciXp domain only)
@@ -94,10 +94,10 @@ dfx canister call clearing register_icrc_asset "(record {
     allowed_balance_domains = $CLEARING_DOMAINS_VICI_XP;
 })" --network "$NETWORK"
 
-echo "Setting price for $VICI_XP_SYMBOL (\$$(echo "scale=6; $VICI_XP_PRICE_E6 / (10^$USD_DECIMALS)" | bc))..."
+echo "Setting price for $VICI_XP_SYMBOL (\$$(echo "scale=6; $VICI_XP_PRICE_USD_BASE / (10^$USD_DECIMALS)" | bc))..."
 dfx canister call clearing update_asset_price "(record {
     asset_id = \"$VICI_XP_SYMBOL\";
-    price = record { decimal = record { value = $VICI_XP_PRICE_E6 : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
+    price = record { decimal = record { value = $VICI_XP_PRICE_USD_BASE : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
 })" --network "$NETWORK"
 
 # 2c. TESTICP (playground-only)
@@ -112,10 +112,10 @@ dfx canister call clearing register_icrc_asset "(record {
 })" --network "$NETWORK"
 
 # 3. Update Asset Price ($TESTICP_SYMBOL)
-echo "Setting price for $TESTICP_SYMBOL (\$$(echo "scale=6; $TESTICP_PRICE_E6 / (10^$USD_DECIMALS)" | bc))..."
+echo "Setting price for $TESTICP_SYMBOL (\$$(echo "scale=6; $TESTICP_PRICE_USD_BASE / (10^$USD_DECIMALS)" | bc))..."
 dfx canister call clearing update_asset_price "(record { 
     asset_id = \"$TESTICP_SYMBOL\"; 
-    price = record { decimal = record { value = $TESTICP_PRICE_E6 : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
+    price = record { decimal = record { value = $TESTICP_PRICE_USD_BASE : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
 })" --network "$NETWORK"
 
 # 4. TICRC1 (playground-only)
@@ -130,10 +130,10 @@ dfx canister call clearing register_icrc_asset "(record {
 })" --network "$NETWORK"
 
 # 5. Update Asset Price ($TICRC1_SYMBOL)
-echo "Setting price for $TICRC1_SYMBOL (\$$(echo "scale=6; $TICRC1_PRICE_E6 / (10^$USD_DECIMALS)" | bc))..."
+echo "Setting price for $TICRC1_SYMBOL (\$$(echo "scale=6; $TICRC1_PRICE_USD_BASE / (10^$USD_DECIMALS)" | bc))..."
 dfx canister call clearing update_asset_price "(record { 
     asset_id = \"$TICRC1_SYMBOL\"; 
-    price = record { decimal = record { value = $TICRC1_PRICE_E6 : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
+    price = record { decimal = record { value = $TICRC1_PRICE_USD_BASE : nat; decimals = $USD_DECIMALS : nat8 }; oracle_id = null; timestamp = null };
 })" --network "$NETWORK"
 
 # 6. vUSD: internal ledger only (Config.internal_ledger in clearing install args).

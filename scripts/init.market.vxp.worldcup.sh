@@ -79,7 +79,7 @@ if [[ "$NUM_MATCHED" -eq 0 ]]; then
 fi
 
 # --- 3. REQUIRED COLLATERAL (sized to the matched markets only) ---
-REQ_BASE_UNITS=$(compute_required_base_units "$VICI_XP_DECIMALS" "$NUM_MATCHED")
+REQ_BASE_UNITS=$(compute_required_base_units "$VICI_XP_DECIMALS" "$VICI_XP_PRICE_USD_BASE" "$VICI_XP_HAIRCUT_BPS" "$NUM_MATCHED")
 echo "Required $VICI_XP_SYMBOL: $REQ_BASE_UNITS ledger base units"
 
 # --- 4. BALANCE CHECK (no faucet for VXP) ---
