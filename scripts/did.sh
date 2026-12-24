@@ -37,21 +37,18 @@ require_candid_extractor() {
 }
 
 function generate_did() {
-  local canister=$1
+  local canister=$1 did_file=$2
 
-  local crate_name="${canister//-/_}"
+  cargo build --target wasm32-unknown-unknown --release --package "$canister" </dev/null
 
-  canister_root="src/$canister"
-
-  cargo build --manifest-path="$canister_root/Cargo.toml" \
-    --target wasm32-unknown-unknown \
-    --release --package "$canister"
-
-  candid-extractor "target/wasm32-unknown-unknown/release/$crate_name.wasm" >"$canister_root/$canister.did"
+  candid-extractor "target/wasm32-unknown-unknown/release/$canister.wasm" >"$did_file"
 }
 
 require_candid_extractor
 
-generate_did clearing
-generate_did registry
-generate_did minter
+# Read first, so a failure stops the script instead of generating nothing.
+canisters="$(scripts/list.did.sh)"
+
+while IFS=$'\t' read -r canister did_file; do
+  generate_did "$canister" "$did_file"
+done <<<"$canisters"
