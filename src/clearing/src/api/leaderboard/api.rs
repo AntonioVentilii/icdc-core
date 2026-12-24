@@ -29,7 +29,7 @@ type LeaderboardIndex = BTreeMap<(LeaderboardWindow, u64), BTreeMap<User, PnlAgg
 /// capped to keep a single query within the replica's instruction budget and
 /// argument-size limit. A league of any realistic size is far below this;
 /// anything longer is truncated to the first `MAX_LEADERBOARD_MEMBERS`.
-const MAX_LEADERBOARD_MEMBERS: usize = 10_000;
+pub(crate) const MAX_LEADERBOARD_MEMBERS: usize = 10_000;
 
 /// Returns ranked standings for a calendar window (this week / this month / all
 /// time), derived from settled-position `PnL`, with each entry's prior-window

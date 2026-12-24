@@ -15,6 +15,7 @@ use super::{
 };
 use crate::{
     account::service::AccountService,
+    api::leaderboard::api::MAX_LEADERBOARD_MEMBERS,
     assets::asset::{handler::get_handler, params::AssetBalanceOfParams},
     guards::{caller_is_equity_reader, caller_is_not_anonymous},
     memory::{ACCOUNT_STATES, ASSET_METRICS, COLLATERAL_ASSETS, POSITIONS},
@@ -27,12 +28,9 @@ use crate::{
 };
 
 /// Upper bound on the caller-supplied principal set in [`aggregate_lean`] and
-/// [`aggregate_total_equity`]. The
-/// set is caller-controlled and scanned in full, so it is capped to keep a
-/// single query within the replica's instruction and argument-size budgets,
-/// mirroring the leaderboard's league cap. Any realistic set is far below this;
-/// anything longer is truncated to the first `MAX_AGGREGATE_PRINCIPALS`.
-const MAX_AGGREGATE_PRINCIPALS: usize = 10_000;
+/// [`aggregate_total_equity`]: the cap of a league, whose reason is the same. A longer set is cut
+/// to its first `MAX_AGGREGATE_PRINCIPALS`.
+const MAX_AGGREGATE_PRINCIPALS: usize = MAX_LEADERBOARD_MEMBERS;
 
 /// Retrieves the current user's account state (query only).
 ///
