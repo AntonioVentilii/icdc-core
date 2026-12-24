@@ -4,7 +4,10 @@ use shared::types::{AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig}
 
 use crate::{
     api::account::results::{AccountStateResponse, AssetWorth},
-    types::{errors::AmountOverflow, margin::AccountState},
+    types::{
+        errors::AmountOverflow,
+        margin::{priced_collateral, AccountState},
+    },
     utils::amounts::{collateral_value, CollateralValue},
 };
 
@@ -28,11 +31,7 @@ impl AccountService {
             .into_iter()
             .flatten()
             .map(|(asset_id, balance)| {
-                let priced = configs
-                    .get(asset_id)
-                    .filter(|config| config.is_enabled)
-                    .zip(metrics.get(asset_id));
-                let (value, haircut_bps) = match priced {
+                let (value, haircut_bps) = match priced_collateral(asset_id, configs, metrics) {
                     Some((config, metric)) => (
                         collateral_value(*balance, config, metric)?,
                         metric.haircut_bps,

@@ -45,6 +45,19 @@ pub struct AccountState {
     pub reserved_margins_usd: BTreeMap<BalanceDomain, u128>,
 }
 
+/// The configuration and the metrics of an asset that counts as collateral: listed, enabled and
+/// with a price. `None` for any other, which is worth nothing.
+pub fn priced_collateral<'a>(
+    asset_id: &AssetId,
+    configs: &'a BTreeMap<AssetId, CollateralAssetConfig>,
+    metrics: &'a BTreeMap<AssetId, AssetMetrics>,
+) -> Option<(&'a CollateralAssetConfig, &'a AssetMetrics)> {
+    configs
+        .get(asset_id)
+        .filter(|config| config.is_enabled)
+        .zip(metrics.get(asset_id))
+}
+
 impl AccountState {
     #[must_use]
     pub fn new(user: User) -> Self {
@@ -145,13 +158,9 @@ impl AccountState {
         domain_balances.iter().try_fold(
             self.get_cash_balance_usd(domain),
             |equity, (asset_id, balance)| {
-                let (Some(config), Some(metric)) = (configs.get(asset_id), metrics.get(asset_id))
-                else {
+                let Some((config, metric)) = priced_collateral(asset_id, configs, metrics) else {
                     return Ok(equity);
                 };
-                if !config.is_enabled {
-                    return Ok(equity);
-                }
                 add_signed(
                     equity,
                     signed(collateral_value(*balance, config, metric)?.usd)?,
