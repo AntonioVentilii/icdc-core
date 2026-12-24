@@ -3,7 +3,7 @@ use core::time::Duration;
 use candid::{Nat, Principal};
 use clearing::{
     api::{
-        account::{params::GetAccountStateParams, results::GetAccountStateResult},
+        account::results::GetAccountStateResult,
         settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
         trade::{
             errors::TradeError, params::SubmitMatchedTradeParams, results::SubmitMatchedTradeResult,
@@ -17,10 +17,21 @@ use clearing::{
 use shared::types::{BalanceDomain, OutcomeId, Price, SeriesId, SettlementInput};
 
 use crate::utils::{
+    balances::settlement_equity,
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
 };
+
+/// `user`'s cash in the Settlement domain, in USD base units.
+fn settlement_cash(env: &TestSetup, user: Principal) -> i128 {
+    match settlement_equity(env, user) {
+        GetAccountStateResult::Ok(response) => response
+            .state
+            .get_cash_balance_usd(BalanceDomain::Settlement),
+        GetAccountStateResult::Err(e) => panic!("account state read failed: {e:?}"),
+    }
+}
 
 #[test]
 fn exhaustive_settlement_journey() {
@@ -111,28 +122,10 @@ fn exhaustive_settlement_journey() {
     assert!(matches!(res1, SettleSeriesResult::Ok));
     env.pic.tick();
 
-    let get_cash = |user: Principal| -> i128 {
-        let resp: GetAccountStateResult = env
-            .clearing
-            .update(
-                user,
-                "get_account_state",
-                (GetAccountStateParams {
-                    refresh: None,
-                    domain: Some(BalanceDomain::Settlement),
-                },),
-            )
-            .unwrap();
-        match resp {
-            GetAccountStateResult::Ok(r) => r.state.get_cash_balance_usd(BalanceDomain::Settlement),
-            GetAccountStateResult::Err(e) => panic!("Account state error: {e:?}"),
-        }
-    };
-
     // A: PnL +25.00 USD. Fees -0.06. Final Cash = 24.94
-    assert_eq!(get_cash(user_a), 249_400);
+    assert_eq!(settlement_cash(&env, user_a), 249_400);
     // B: PnL -20.00 USD. Fees -0.015. Final Cash = -20.015
-    assert_eq!(get_cash(user_b), -200_150);
+    assert_eq!(settlement_cash(&env, user_b), -200_150);
 
     // 7. Settle Series 2 at 0.2
     let res2: SettleSeriesResult = env
@@ -150,12 +143,12 @@ fn exhaustive_settlement_journey() {
     env.pic.tick();
 
     // Final Cash Check (PnL - Fees)
-    assert_eq!(get_cash(user_c), -500_750);
-    assert_eq!(get_cash(user_d), 298_800);
-    assert_eq!(get_cash(user_e), 148_200);
+    assert_eq!(settlement_cash(&env, user_c), -500_750);
+    assert_eq!(settlement_cash(&env, user_d), 298_800);
+    assert_eq!(settlement_cash(&env, user_e), 148_200);
 
     // Sum of all PnL should be 0 minus total fees
-    let total_final_cash: i128 = users.iter().map(|u| get_cash(*u)).sum();
+    let total_final_cash: i128 = users.iter().map(|u| settlement_cash(&env, *u)).sum();
     // Total fees: 0.45 USD
     assert_eq!(total_final_cash, -4_500);
 }
@@ -224,26 +217,8 @@ fn linear_forward_settles_with_signed_pnl() {
     assert!(matches!(res, SettleSeriesResult::Ok));
     env.pic.tick();
 
-    let get_cash = |user: Principal| -> i128 {
-        let resp: GetAccountStateResult = env
-            .clearing
-            .update(
-                user,
-                "get_account_state",
-                (GetAccountStateParams {
-                    refresh: None,
-                    domain: Some(BalanceDomain::Settlement),
-                },),
-            )
-            .unwrap();
-        match resp {
-            GetAccountStateResult::Ok(r) => r.state.get_cash_balance_usd(BalanceDomain::Settlement),
-            GetAccountStateResult::Err(e) => panic!("Account state error: {e:?}"),
-        }
-    };
-
-    let long_pnl = get_cash(long);
-    let short_pnl = get_cash(short);
+    let long_pnl = settlement_cash(&env, long);
+    let short_pnl = settlement_cash(&env, short);
 
     // Delta-one payoff S_T - F: long profits, short takes the mirror loss.
     assert!(long_pnl > 0, "long should profit, got {long_pnl}");
