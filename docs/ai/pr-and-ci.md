@@ -192,8 +192,10 @@ npm run did               # regenerates clearing.did, registry.did, minter.did
 ```
 
 The integration tests need no PocketIC install: the `pocket-ic` crate
-downloads the server it matches. To use your own, install it with
-`scripts/pic-install` and point `POCKET_IC_BIN` at it.
+downloads the server it matches on the first run. The tests wait a minute
+for it, so on a slow connection they fail with "Timed out waiting for
+PocketIC server": install it first with `scripts/pic-install` and export
+`POCKET_IC_BIN="$PWD/target/pocket-ic"`.
 
 ## 6. CI jobs you must keep green
 
