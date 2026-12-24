@@ -60,7 +60,7 @@ impl LeaderboardWindow {
                 let (year, month) = civil_from_days(days);
                 // A monotonic month index; the absolute value is irrelevant, it
                 // only has to increase by exactly one each calendar month.
-                year * 12 + u64::from(month - 1)
+                year * 12 + month - 1
             }
             LeaderboardWindow::AllTime => 0,
         }
@@ -120,11 +120,7 @@ impl PnlAggregate {
 /// Howard Hinnant's `civil_from_days`
 /// (<http://howardhinnant.github.io/date_algorithms.html#civil_from_days>),
 /// specialized to the non-negative epoch days a canister timestamp produces.
-#[expect(
-    clippy::expect_used,
-    reason = "baseline of the quality gate: return an error instead, see docs/ai/patterns.md"
-)]
-fn civil_from_days(days: u64) -> (u64, u32) {
+fn civil_from_days(days: u64) -> (u64, u64) {
     // Shift epoch to 0000-03-01 so leap days fall at the end of the 400-year era.
     let z = days + 719_468;
     let era = z / 146_097;
@@ -136,10 +132,7 @@ fn civil_from_days(days: u64) -> (u64, u32) {
     let month = if mp < 10 { mp + 3 } else { mp - 9 }; // [1, 12]
                                                        // March–December belong to `year`; January/February roll into the next.
     let year = if month <= 2 { year + 1 } else { year };
-    (
-        year,
-        u32::try_from(month).expect("civil_from_days yields month in 1..=12"),
-    )
+    (year, month)
 }
 
 #[cfg(test)]

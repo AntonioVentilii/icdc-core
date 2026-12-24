@@ -85,30 +85,27 @@ pub fn update_engine(params: UpdateEngineParams) -> EngineResult {
         .with(|store| {
             let mut store = store.borrow_mut();
 
-            {
-                let engine = store
-                    .get(&params.engine_id)
-                    .ok_or(EngineError::EngineNotFound)?;
-                if !is_engine_admin(engine, &caller) {
-                    return Err(EngineError::Unauthorized);
-                }
-                if let Some(ref name) = params.name {
-                    if name.chars().count() > MAX_ENGINE_NAME_LEN {
-                        return Err(EngineError::NameTooLong);
-                    }
-                    let conflict = store
-                        .iter()
-                        .any(|(id, e)| id != &params.engine_id && e.name == *name);
-                    if conflict {
-                        return Err(EngineError::EngineAlreadyExists);
-                    }
-                }
+            let name_taken = params.name.as_ref().is_some_and(|name| {
+                store
+                    .iter()
+                    .any(|(id, other)| id != &params.engine_id && other.name == *name)
+            });
+
+            let engine = store
+                .get_mut(&params.engine_id)
+                .ok_or(EngineError::EngineNotFound)?;
+
+            if !is_engine_admin(engine, &caller) {
+                return Err(EngineError::Unauthorized);
             }
 
-            #[expect(clippy::unwrap_used, reason = "baseline of the quality gate: return an error instead, see docs/ai/patterns.md")]
-            let engine = store.get_mut(&params.engine_id).unwrap();
-
             if let Some(name) = params.name {
+                if name.chars().count() > MAX_ENGINE_NAME_LEN {
+                    return Err(EngineError::NameTooLong);
+                }
+                if name_taken {
+                    return Err(EngineError::EngineAlreadyExists);
+                }
                 engine.name = name;
             }
 
