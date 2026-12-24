@@ -1,6 +1,6 @@
 use candid::{CandidType, Deserialize};
 use serde::Serialize;
-use shared::{impl_from_result, types::SeriesId};
+use shared::types::SeriesId;
 
 use super::errors::SettlementError;
 use crate::types::plans::SettlementStatusView;
@@ -28,8 +28,6 @@ impl SettleSeriesResult {
         SettleSeriesResult::Processing
     }
 }
-
-impl_from_result!(SettleSeriesResult, (), SettlementError);
 
 /// Outcome of one chunk of the settlement-event backfill.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, Default)]
