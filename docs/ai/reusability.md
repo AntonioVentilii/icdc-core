@@ -111,7 +111,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 ## Scripts (`scripts/`)
 
-- `utils.sh`: `check_network` (accept `local`, `staging` or `ic`, with or without leading dashes).
+- `utils.sh`: `check_network` (accept `local`, `staging` or `ic`, with or without leading dashes), `ensure_accepted` (stop when a canister answered `Err`, which `dfx canister call` does not count as a failure).
 - `init.common.sh`: shared init configuration (token IDs, decimals, prices).
 - `init.market.common.sh`: `resolve_maker_identity`, `place_outcome_orders`, `fetch_and_parse_markets`, `deposit_all_collateral`, `compute_required_base_units`, `read_ledger_balance`, `place_scalar_orders_random`, `place_categorical_orders_random` and their helpers. Market seeders (`init.market.*.sh`) build on these.
 - `list.did.sh [REVISION]`: prints each canister built here with its `.did` file (the `src/` entries of `dfx.json`, at a git revision if given), one `<canister><TAB><path>` per line. Every script that walks the Candid interfaces (`lint.did.sh`, `check.did.compat.sh`, `check.did.live.sh`) reads them from it.

@@ -32,37 +32,23 @@ check_network() {
   exit 1
 }
 
-# Parse basic arguments to find network
-while [[ $# -gt 0 ]]; do
-  case $1 in
-  local | staging | ic)
-    NETWORK="$1"
-    shift
-    ;;
-  --local)
-    NETWORK="local"
-    shift
-    ;;
-  --staging)
-    NETWORK="staging"
-    shift
-    ;;
-  --ic)
-    NETWORK="ic"
-    shift
-    ;;
-  *)
-    # Check if it's an invalid network argument
-    if [[ "$1" == --* ]]; then
-      check_network "${1#--}"
-    fi
-    shift
-    ;;
-  esac
-done
+# Stops the script when a canister refused a call. `dfx canister call` exits 0 on an `Err` answer,
+# which is a value like any other to it. `accepted` names an error that means the work was already
+# done, so that a second run goes on.
+# Usage: ensure_accepted WHAT ANSWER [ACCEPTED_ERROR]
+ensure_accepted() {
+  local what=$1 answer=$2 accepted=${3:-}
 
-# Final validation (in case it was set directly but incorrectly, or not caught by loop)
-check_network "$NETWORK"
+  [[ "$answer" == *"Err"* ]] || return 0
+  [[ -z "$accepted" || "$answer" != *"$accepted"* ]] || return 0
+  echo "ERROR: $what was refused: $answer" >&2
+  exit 1
+}
+
+# Every argument names the network, with or without leading dashes; the last one wins.
+for arg in "$@"; do
+  check_network "$arg"
+done
 
 export NETWORK
 echo "Using network: $NETWORK"
