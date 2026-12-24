@@ -4,16 +4,15 @@
 
 use std::collections::BTreeMap;
 
-use candid::Principal;
-use shared::types::{
-    BalanceDomain, Description, PayoffType, PayoutUnit, Price, Resolution, Series, SeriesId,
-    SettlementInput,
-};
+use shared::types::{BalanceDomain, PayoffType, Price, Series, SeriesId, SettlementInput};
 
 use crate::{
     api::{
         settlement::api::{apply_settlement_accounting_logic, prepare_settlement_impl},
-        trade::{submit_market_order_impl, tests::utils::*},
+        trade::{
+            submit_market_order_impl,
+            tests::utils::{create_test_user, setup_test_state, test_series},
+        },
     },
     memory::{ACCOUNT_STATES, EXECUTED_TRADES, LIMIT_ORDERS, POSITIONS, SETTLEMENT_PLANS},
     payoffs::get_order_reserve,
@@ -39,30 +38,9 @@ const FUNDS: u128 = 1_000_000_000;
 /// An option struck at $100.
 fn option_series(kind: PayoffType) -> Series {
     Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: SeriesId::from(format!("option-{kind:?}")),
-        underlying: "BTC".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: kind,
         strike: Some(Price::new(100_0000_0000, 8)),
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Option".to_owned(),
-        description: Description::plain("An option"),
-        icon_url: None,
-        banner_url: None,
         balance_domain: DOMAIN,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(SeriesId::from(format!("option-{kind:?}")), kind)
     }
 }
 

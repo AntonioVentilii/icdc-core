@@ -1,8 +1,5 @@
 use candid::Principal;
-use shared::types::{
-    BalanceDomain, Description, PayoffType, PayoutUnit, Price, Resolution, Series, SeriesId,
-    SettlementInput,
-};
+use shared::types::{BalanceDomain, PayoffType, Price, Series, SeriesId, SettlementInput};
 
 use crate::{
     api::{
@@ -11,7 +8,7 @@ use crate::{
             errors::TradeError,
             tests::utils::{
                 create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
-                verify_cash_balance, verify_position_qty, verify_reserved_margin,
+                test_series, verify_cash_balance, verify_position_qty, verify_reserved_margin,
             },
         },
     },
@@ -19,7 +16,16 @@ use crate::{
         ACCOUNT_STATES, EVENTS, EXECUTED_TRADES, INCOMING_TRANSFERS, LIMIT_ORDERS,
         OUTGOING_TRANSFERS, POSITIONS, SETTLEMENT_PLANS, TRANSFER_LOCKS,
     },
-    trade::{novation::*, service::execute_trade_impl, types::ExecuteTradeParams},
+    trade::{
+        novation::{
+            abort_transfer, accept_transfer, cancel_transfer, commit_transfer,
+            has_position_in_transfer, kept_answer, known_transfer, pending_transfers,
+            position_lock, prepare_transfer, rebuild_transfer_locks, series_lock, validate_legs,
+            TransferRequest,
+        },
+        service::execute_trade_impl,
+        types::ExecuteTradeParams,
+    },
     types::{
         errors::AmountOverflow,
         event::EventType,
@@ -44,30 +50,13 @@ const NOW: u64 = 1_000;
 
 fn series(payoff_type: PayoffType) -> Series {
     Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: SeriesId::from(format!("novation-{payoff_type:?}")),
-        underlying: "BTC".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type,
         strike: Some(Price::new(50_000, 0)),
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
         created_at_ns: 0,
-        title: "Novation".to_owned(),
-        description: Description::plain("A series"),
-        icon_url: None,
-        banner_url: None,
         balance_domain: DOMAIN,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(
+            SeriesId::from(format!("novation-{payoff_type:?}")),
+            payoff_type,
+        )
     }
 }
 

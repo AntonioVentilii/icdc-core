@@ -44,7 +44,7 @@ fn trade(
 
 /// Seeds `EVENTS` and rebuilds the per-series price-history index from it, the
 /// same projection `post_upgrade` performs.
-fn seed(events: Vec<Event>) {
+pub(crate) fn seed_history(events: Vec<Event>) {
     EVENTS.with(|e| {
         let mut e = e.borrow_mut();
         e.clear();
@@ -72,7 +72,7 @@ fn history(
 fn buckets_trades_into_hourly_candles() {
     let series = SeriesId::from("series".to_owned());
 
-    seed(vec![
+    seed_history(vec![
         trade(0, &series, 10, 1, 0),        // hour 0
         trade(1, &series, 20, 2, HOUR / 2), // hour 0
         trade(2, &series, 15, 3, HOUR + 5), // hour 1
@@ -103,7 +103,7 @@ fn ohlc_tracks_extremes_independent_of_open_close() {
     let series = SeriesId::from("series".to_owned());
 
     // Within one hour: prices go 30 → 50 (high) → 20 (low) → 40 (close).
-    seed(vec![
+    seed_history(vec![
         trade(0, &series, 30, 1, 0),
         trade(1, &series, 50, 1, 1),
         trade(2, &series, 20, 1, 2),
@@ -125,7 +125,7 @@ fn ohlc_tracks_extremes_independent_of_open_close() {
 fn daily_interval_groups_trades_across_hours() {
     let series = SeriesId::from("series".to_owned());
 
-    seed(vec![
+    seed_history(vec![
         trade(0, &series, 10, 1, 0),          // day 0, 00:00
         trade(1, &series, 12, 1, 5 * HOUR),   // day 0, 05:00
         trade(2, &series, 14, 1, DAY + HOUR), // day 1
@@ -145,7 +145,7 @@ fn daily_interval_groups_trades_across_hours() {
 fn windows_by_inclusive_start_and_exclusive_end() {
     let series = SeriesId::from("series".to_owned());
 
-    seed(vec![
+    seed_history(vec![
         trade(0, &series, 10, 1, 0),        // hour 0
         trade(1, &series, 20, 1, HOUR),     // hour 1
         trade(2, &series, 30, 1, 2 * HOUR), // hour 2
@@ -170,7 +170,7 @@ fn collapses_buyer_and_seller_rows_to_one_trade() {
 
     // One trade emits two rows sharing an event_id; the index keeps the buyer
     // (qty > 0) row, so the candle counts it once with the positive volume.
-    seed(vec![
+    seed_history(vec![
         trade(7, &series, 25, 5, 0),
         trade(7, &series, 25, -5, 0),
     ]);
@@ -191,7 +191,7 @@ fn ignores_non_executed_events() {
     let mut liquidated = trade(2, &series, 88, 1, 2 * HOUR);
     liquidated.event_type = EventType::Liquidated;
 
-    seed(vec![trade(0, &series, 10, 1, 0), settled, liquidated]);
+    seed_history(vec![trade(0, &series, 10, 1, 0), settled, liquidated]);
 
     let candles = history(&series, PriceHistoryInterval::Hour, None, None);
 
@@ -205,7 +205,7 @@ fn ignores_non_executed_events() {
 fn unknown_or_untraded_series_returns_empty_history() {
     // A series that only ever settled has no executed rows, so no index entry.
     let traded = SeriesId::from("traded".to_owned());
-    seed(vec![trade(0, &traded, 10, 1, 0)]);
+    seed_history(vec![trade(0, &traded, 10, 1, 0)]);
 
     assert!(
         history(
@@ -234,7 +234,7 @@ fn caps_to_the_most_recent_points() {
     let events = (0..=1_000_u64)
         .map(|i| trade(i, &series, u128::from(i), 1, i * DAY))
         .collect();
-    seed(events);
+    seed_history(events);
 
     let candles = history(&series, PriceHistoryInterval::Day, None, None);
 
@@ -266,7 +266,7 @@ fn oldest_kept_bucket_at_the_cap_is_fully_aggregated() {
         let event_id = 5 + offset as u64;
         events.push(trade(event_id, &series, u128::from(day), 1, day * DAY));
     }
-    seed(events);
+    seed_history(events);
 
     let candles = history(&series, PriceHistoryInterval::Day, None, None);
 

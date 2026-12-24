@@ -1,15 +1,16 @@
 use candid::Principal;
-use shared::types::{
-    BalanceDomain, Description, PayoffType, PayoutUnit, Price, Resolution, Series, SeriesId,
-};
+use shared::types::{PayoffType, Price, Series, SeriesId};
 
 use crate::{
     api::trade::{
         api::list_series_trade_history,
         params::ListSeriesTradeHistoryParams,
-        tests::utils::{create_test_user, execute_trade_checked, setup_test_state},
+        tests::{
+            price_history::seed_history,
+            utils::{create_test_user, execute_trade_checked, setup_test_state, test_series},
+        },
     },
-    memory::{rebuild_series_trade_history, EVENTS, SERIES_TRADE_HISTORY},
+    memory::{EVENTS, SERIES_TRADE_HISTORY},
     trade::types::ExecuteTradeParams,
     types::{
         event::{Event, EventType},
@@ -43,17 +44,6 @@ fn event(
     }
 }
 
-/// Seeds `EVENTS` and rebuilds the per-series price-history index from it, the
-/// same projection `post_upgrade` performs.
-fn seed(events: Vec<Event>) {
-    EVENTS.with(|e| {
-        let mut e = e.borrow_mut();
-        e.clear();
-        *e = events;
-    });
-    rebuild_series_trade_history();
-}
-
 fn query(series_id: &SeriesId, start_after: Option<u64>, limit: Option<u64>) -> Vec<u64> {
     list_series_trade_history(ListSeriesTradeHistoryParams {
         series_id: series_id.clone(),
@@ -71,7 +61,7 @@ fn filters_by_series_and_executed_only() {
     let target = SeriesId::from("series_a".to_owned());
     let other = SeriesId::from("series_b".to_owned());
 
-    seed(vec![
+    seed_history(vec![
         executed(0, &target, 100),
         executed(1, &other, 110),
         event(2, &target, EventType::Settled, 1, 120),
@@ -96,7 +86,7 @@ fn collapses_buyer_and_seller_rows_to_one_point() {
 
     // One trade emits two rows sharing an event_id: buyer (qty > 0) and seller
     // (qty < 0). The price history keeps a single point per trade.
-    seed(vec![
+    seed_history(vec![
         event(7, &series, EventType::Executed, 5, 100),
         event(7, &series, EventType::Executed, -5, 100),
     ]);
@@ -118,7 +108,7 @@ fn orders_by_event_id() {
     let series = SeriesId::from("series".to_owned());
 
     // Seed in a jumbled order; the index is sorted by event_id (execution order).
-    seed(vec![
+    seed_history(vec![
         executed(5, &series, 100),
         executed(2, &series, 90),
         executed(9, &series, 110),
@@ -131,7 +121,7 @@ fn orders_by_event_id() {
 fn paginates_with_exclusive_cursor() {
     let series = SeriesId::from("series".to_owned());
 
-    seed(vec![
+    seed_history(vec![
         executed(0, &series, 100),
         executed(1, &series, 200),
         executed(2, &series, 300),
@@ -168,7 +158,7 @@ fn paginates_with_exclusive_cursor() {
 fn full_page_at_exact_boundary_has_no_cursor() {
     let series = SeriesId::from("series".to_owned());
 
-    seed(vec![executed(0, &series, 100), executed(1, &series, 200)]);
+    seed_history(vec![executed(0, &series, 100), executed(1, &series, 200)]);
 
     let page = list_series_trade_history(ListSeriesTradeHistoryParams {
         series_id: series.clone(),
@@ -183,7 +173,7 @@ fn full_page_at_exact_boundary_has_no_cursor() {
 fn zero_limit_still_makes_forward_progress() {
     let series = SeriesId::from("series".to_owned());
 
-    seed(vec![executed(0, &series, 100), executed(1, &series, 200)]);
+    seed_history(vec![executed(0, &series, 100), executed(1, &series, 200)]);
 
     // A limit of 0 is clamped to 1 so the caller is never stranded.
     let page = list_series_trade_history(ListSeriesTradeHistoryParams {
@@ -200,7 +190,7 @@ fn zero_limit_still_makes_forward_progress() {
 
 #[test]
 fn unknown_series_returns_empty_page() {
-    seed(vec![executed(0, &SeriesId::from("series".to_owned()), 100)]);
+    seed_history(vec![executed(0, &SeriesId::from("series".to_owned()), 100)]);
 
     let page = list_series_trade_history(ListSeriesTradeHistoryParams {
         series_id: SeriesId::from("nope".to_owned()),
@@ -220,30 +210,8 @@ fn live_execution_populates_index() {
     let series_id = SeriesId::from("live_index_test".to_owned());
 
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
-        underlying: "BTC".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Binary,
         strike: Some(Price::new(50_000, 0)),
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Live Index Test".to_owned(),
-        description: Description::plain("Yes/No Market"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Binary)
     };
 
     // Start from a clean index so we only observe this test's trade.

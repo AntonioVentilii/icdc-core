@@ -47,9 +47,7 @@ impl EvmHandler {
                         message: e,
                     })?;
 
-                let balance = res.0.to_u128().ok_or(AssetError::MathOverflow)?;
-
-                Ok(balance)
+                res.0.to_u128().ok_or(AssetError::MathOverflow)
             }
 
             EvmAssetRef::Erc20(token) => {
@@ -78,10 +76,8 @@ impl EvmHandler {
                         message: e,
                     })?;
 
-                let balance = u128::from_str_radix(res.trim_start_matches("0x"), 16)
-                    .map_err(|_| AssetError::MathOverflow)?;
-
-                Ok(balance)
+                u128::from_str_radix(res.trim_start_matches("0x"), 16)
+                    .map_err(|_| AssetError::MathOverflow)
             }
         }
     }

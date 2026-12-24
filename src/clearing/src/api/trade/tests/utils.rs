@@ -1,5 +1,8 @@
 use candid::Principal;
-use shared::types::{BalanceDomain, OutcomeId, Series, SeriesId, SettlementInput};
+use shared::types::{
+    BalanceDomain, Description, OutcomeId, PayoffType, PayoutUnit, Resolution, Series, SeriesId,
+    SettlementInput,
+};
 
 use crate::{
     api::settlement::api::{apply_settlement_accounting_logic, prepare_settlement_impl},
@@ -81,4 +84,35 @@ pub(crate) fn verify_position_qty(
 
 pub(crate) fn create_test_user(id: u8) -> User {
     User(Principal::from_slice(&[id]))
+}
+
+/// A series of `payoff_type` with nothing special about it: a test writes only the fields it is
+/// about, over this one.
+pub(crate) fn test_series(series_id: SeriesId, payoff_type: PayoffType) -> Series {
+    Series {
+        resolution: Resolution::new("Resolved per oracle at expiry"),
+        series_id,
+        underlying: "BTC".to_owned(),
+        expiry_ns: 2_000_000_000,
+        start_ns: None,
+        payoff_type,
+        strike: None,
+        settlement_cap: None,
+        price_precision: 8,
+        payout_unit: PayoutUnit::usd(),
+        outcomes: None,
+        oracle_source: "oracle".to_owned(),
+        creator: Principal::anonymous(),
+        created_at_ns: 1_000_000_000,
+        title: "Test".to_owned(),
+        description: Description::plain("Test"),
+        icon_url: None,
+        banner_url: None,
+        balance_domain: BalanceDomain::Settlement,
+        trading_access: vec![],
+        engine_id: None,
+        forked_from: None,
+        trading_rules: None,
+        locale: None,
+    }
 }

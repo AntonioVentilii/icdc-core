@@ -1,13 +1,14 @@
-use candid::Principal;
 use shared::types::{
-    BalanceDomain, Description, Outcome, OutcomeId, PayoffType, PayoutUnit, Price, Resolution,
-    Series, SeriesId, SettlementInput,
+    BalanceDomain, Outcome, OutcomeId, PayoffType, Price, Series, SeriesId, SettlementInput,
 };
 
 use crate::{
     api::trade::{
         api::{mint_complete_set_logic, redeem_complete_set_logic},
-        tests::utils::*,
+        tests::utils::{
+            create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
+            test_series, verify_cash_balance, verify_position_qty, verify_reserved_margin,
+        },
     },
     memory::{ACCOUNT_STATES, EVENTS, POSITIONS, SETTLEMENT_LEADERBOARD},
     trade::types::ExecuteTradeParams,
@@ -27,16 +28,7 @@ fn categorical_mint_redeem_complete_set() {
     let outcome_b = OutcomeId::from("B".to_owned());
 
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
         underlying: "ICP".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Categorical,
-        strike: None,
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
         outcomes: Some(vec![
             Outcome {
                 id: outcome_a.clone(),
@@ -51,32 +43,20 @@ fn categorical_mint_redeem_complete_set() {
                 icon_url: None,
             },
         ]),
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Cat Test".to_owned(),
-        description: Description::plain("Categorical test"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Categorical)
     };
 
     setup_test_state(vec![(user, 100_000)]);
 
-    mint_complete_set_logic(user, &series_id.clone(), &series.clone(), 5).expect("mint failed");
+    mint_complete_set_logic(user, &series_id, &series, 5).expect("mint failed");
     verify_cash_balance(user, 100_000); // Cash stays same
-    verify_position_qty(user, &series_id, Some(&outcome_a.clone()), 5);
-    verify_position_qty(user, &series_id, Some(&outcome_b.clone()), 5);
+    verify_position_qty(user, &series_id, Some(&outcome_a), 5);
+    verify_position_qty(user, &series_id, Some(&outcome_b), 5);
 
-    redeem_complete_set_logic(user, &series_id.clone(), &series, 2).expect("redeem failed");
+    redeem_complete_set_logic(user, &series_id, &series, 2).expect("redeem failed");
     verify_cash_balance(user, 100_000); // Cash stays same
-    verify_position_qty(user, &series_id, Some(&outcome_a.clone()), 3);
-    verify_position_qty(user, &series_id, Some(&outcome_b.clone()), 3);
+    verify_position_qty(user, &series_id, Some(&outcome_a), 3);
+    verify_position_qty(user, &series_id, Some(&outcome_b), 3);
 }
 
 #[test]
@@ -89,16 +69,7 @@ fn categorical_lifecycle_scenario() {
     let outcome_c = OutcomeId::from("C".to_owned());
 
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
         underlying: "EVENT_2024".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Categorical,
-        strike: None,
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
         outcomes: Some(vec![
             Outcome {
                 id: outcome_a.clone(),
@@ -119,28 +90,16 @@ fn categorical_lifecycle_scenario() {
                 icon_url: None,
             },
         ]),
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Lifecycle Test".to_owned(),
-        description: Description::plain("Full scenario test"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Categorical)
     };
 
     setup_test_state(vec![(seller, 200_000), (buyer, 100_000)]);
 
-    mint_complete_set_logic(seller, &series_id.clone(), &series.clone(), 10).expect("mint failed");
+    mint_complete_set_logic(seller, &series_id, &series, 10).expect("mint failed");
     verify_cash_balance(seller, 200_000); // Cash stays same
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("trade_1".to_owned()),
             series_id: series_id.clone(),
@@ -159,10 +118,10 @@ fn categorical_lifecycle_scenario() {
     verify_cash_balance(seller, 206_666);
     verify_cash_balance(buyer, 100_000); // Cash stays same
 
-    verify_position_qty(seller, &series_id, Some(&outcome_a.clone()), 0);
-    verify_position_qty(seller, &series_id, Some(&outcome_b.clone()), 10);
-    verify_position_qty(seller, &series_id, Some(&outcome_c.clone()), 10);
-    verify_position_qty(buyer, &series_id, Some(&outcome_a.clone()), 10);
+    verify_position_qty(seller, &series_id, Some(&outcome_a), 0);
+    verify_position_qty(seller, &series_id, Some(&outcome_b), 10);
+    verify_position_qty(seller, &series_id, Some(&outcome_c), 10);
+    verify_position_qty(buyer, &series_id, Some(&outcome_a), 10);
 
     settle_series_checked(&series, &SettlementInput::Outcome(outcome_a.clone()));
 
@@ -171,9 +130,9 @@ fn categorical_lifecycle_scenario() {
                                          // accounts started with 300,000 between them and end with 300,000.
     verify_cash_balance(seller, 140_000);
 
-    verify_position_qty(buyer, &series_id, Some(&outcome_a.clone()), 0);
-    verify_position_qty(seller, &series_id, Some(&outcome_b.clone()), 0);
-    verify_position_qty(seller, &series_id, Some(&outcome_c.clone()), 0);
+    verify_position_qty(buyer, &series_id, Some(&outcome_a), 0);
+    verify_position_qty(seller, &series_id, Some(&outcome_b), 0);
+    verify_position_qty(seller, &series_id, Some(&outcome_c), 0);
 }
 
 #[test]
@@ -185,16 +144,7 @@ fn categorical_short_settlement() {
     let outcome_b = OutcomeId::from("B".to_owned());
 
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
         underlying: "EVENT".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Categorical,
-        strike: None,
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
         outcomes: Some(vec![
             Outcome {
                 id: outcome_a.clone(),
@@ -209,25 +159,13 @@ fn categorical_short_settlement() {
                 icon_url: None,
             },
         ]),
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Short Test".to_owned(),
-        description: Description::plain("Short test"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Categorical)
     };
 
     setup_test_state(vec![(seller, 100_000), (buyer, 100_000)]);
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("short_trade".to_owned()),
             series_id: series_id.clone(),
@@ -264,16 +202,7 @@ fn categorical_short_loss() {
     let outcome_b = OutcomeId::from("B".to_owned());
 
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
         underlying: "EVENT".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Categorical,
-        strike: None,
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
         outcomes: Some(vec![
             Outcome {
                 id: outcome_a.clone(),
@@ -288,25 +217,13 @@ fn categorical_short_loss() {
                 icon_url: None,
             },
         ]),
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Short Loss Test".to_owned(),
-        description: Description::plain("Short loss test"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Categorical)
     };
 
     setup_test_state(vec![(seller, 100_000), (buyer, 100_000)]);
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("short_loss_trade".to_owned()),
             series_id: series_id.clone(),
@@ -333,16 +250,7 @@ fn categorical_short_loss() {
 fn three_outcome_series(id: &str) -> (Series, [OutcomeId; 3]) {
     let ids = ["A", "B", "C"].map(|name| OutcomeId::from(name.to_owned()));
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: SeriesId::from(id.to_owned()),
         underlying: "EVENT".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Categorical,
-        strike: None,
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
         outcomes: Some(
             ids.iter()
                 .map(|id| Outcome {
@@ -353,19 +261,7 @@ fn three_outcome_series(id: &str) -> (Series, [OutcomeId; 3]) {
                 })
                 .collect(),
         ),
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Three outcomes".to_owned(),
-        description: Description::plain("Three outcomes"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(SeriesId::from(id.to_owned()), PayoffType::Categorical)
     };
     (series, ids)
 }

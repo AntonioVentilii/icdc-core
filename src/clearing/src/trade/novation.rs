@@ -704,15 +704,17 @@ fn ensure_margin_covered(
     changes: &[LegChange],
     afters: &[AccountAfter],
 ) -> Result<(), TransferRejection> {
-    let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-    let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
+    let raw_equity = |account: &AccountState| {
+        COLLATERAL_ASSETS.with(|configs| {
+            ASSET_METRICS.with(|metrics| {
+                account.calculate_raw_equity_i128(domain, &configs.borrow(), &metrics.borrow())
+            })
+        })
+    };
     ACCOUNT_STATES.with(|accounts| {
         let accounts = accounts.borrow();
         for (change, after) in changes.iter().zip(afters) {
-            let equity = match accounts.get(&change.user) {
-                Some(account) => account.calculate_raw_equity_i128(domain, &configs, &metrics)?,
-                None => 0,
-            };
+            let equity = accounts.get(&change.user).map_or(Ok(0), raw_equity)?;
             ensure_post_trade_margin(
                 change.user,
                 after.reserved_usd,
