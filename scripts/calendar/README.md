@@ -28,7 +28,7 @@ scripts/calendar/load.sh --file calendar.json --network ic --identity risk-admin
 
 Everything that may need tuning lives in `config.json`:
 
-- `weights`: provisional weight per event class (central-bank decision 3, US CPI 2, US payrolls 2). They are to be recalibrated from realized variance around past events, and must stay within the endpoint bounds `[0, 10]`.
+- `weights`: provisional weight per event class. They are to be recalibrated from realized variance around past events, and must stay within the endpoint's bounds (`EVENT_WEIGHT_BOUNDS`).
 - `underlyings`: the FX and crypto underlyings. Every FX underlying is quoted against USD, so it receives its own central bank's events plus the US events; crypto underlyings receive the US events.
 - `sources`: URL, time zone and release time per source, with `time_basis` stating whether the time is published by the source or a documented convention.
 - `unsupported`: publishers that cannot be read automatically today, and why.

@@ -676,7 +676,7 @@ Vici does not need to implement settlement logic.
 
 ### Optional internal ledger token
 
-- [ ] create `cvUSD` ICRC ledger + index
+- [x] create `cvUSD` ICRC ledger + index (named `vUSD`)
 - [ ] make clearing sole minter/burner
 - [ ] map realised cash accounting to `cvUSD`
 - [ ] burn `cvUSD` on withdrawal

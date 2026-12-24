@@ -151,7 +151,7 @@ sequenceDiagram
     Registry->>Registry: Verify trading_access is all Restricted
     Registry->>Registry: Read source series
     Registry->>Registry: Count existing forks by this caller for this source
-    Registry->>Registry: Enforce per-user fork limit (max 100)
+    Registry->>Registry: Enforce per-user fork limit
     Registry->>Registry: Copy defining params from source
     Registry->>Registry: Generate ID with forked_from + caller + index in hash (V4)
     Registry->>Registry: Store with forked_from = Some(source_id)
@@ -164,7 +164,7 @@ The forked series:
 - Gets a distinct ID because `forked_from`, the caller principal, and a per-caller monotonic fork index are all included in the V4 hash. This allows multiple forks of the same source by the same or different callers.
 - Must have `Restricted` trading access (enforcing that forks create closed circles).
 - Allows optional title/description overrides.
-- Limited to **100 forks per user per source series** (`MAX_FORKS_PER_SOURCE_PER_USER`).
+- Limited to `MAX_FORKS_PER_SOURCE_PER_USER` forks per user per source series.
 
 ## Registry API (Engines)
 

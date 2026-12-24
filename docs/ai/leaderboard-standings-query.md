@@ -89,7 +89,7 @@ service : {
   resume from; a ranking has no such per-entry key, so it pages by position over
   the window's deterministic order. As in those queries, a `limit` of 0 is
   clamped to 1 so a paging caller always makes forward progress.
-- The caller-supplied `members` set is capped at 10,000 principals (it is
+- The caller-supplied `members` set is capped at `MAX_LEADERBOARD_MEMBERS` principals (it is
   ranked in full); a longer list is truncated.
 
 ### Window semantics: calendar, not rolling
@@ -193,8 +193,5 @@ cursors, and limits).
   randomized equivalence test asserting the optimized read path (bounded
   selection + sort-free prior ranks) matches a naive full-sort reference over
   600 cases across all windows, league filters, cursors, and limits.
-
-`cargo test -p clearing --lib`: 81 passed (18 new). `npm run quality` and
-`npm run did` pass.
 
 [`Event`]: ../../src/clearing/src/types/event.rs
