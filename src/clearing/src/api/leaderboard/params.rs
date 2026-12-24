@@ -11,14 +11,14 @@ pub struct ListLeaderboardParams {
     pub window: LeaderboardWindow,
     /// When set, rank **only** within this set of principals (a league /
     /// affiliation member set) instead of the whole population, and include
-    /// every listed member (even those with no settlements in the window)
+    /// every listed member (even those that realised no cash in the window)
     /// with a zeroed aggregate, so the result covers the full league. When
-    /// `None`, the global standings are returned and only principals that
-    /// settled at least one position in the window appear.
+    /// `None`, the global standings are returned and only principals with
+    /// a settlement or a redemption in the window appear.
     ///
     /// The set is caller-controlled and ranked in full, so it is capped at
-    /// 10,000 principals. Any realistic league is well under this; a longer
-    /// list is truncated to the first 10,000.
+    /// `MAX_LEADERBOARD_MEMBERS` principals. Any realistic league is well under
+    /// this; a longer list is truncated.
     pub members: Option<Vec<Principal>>,
     /// Exclusive pagination cursor: the number of leading entries already
     /// returned (i.e. the previous page's `next_cursor`). `None` starts from
@@ -45,9 +45,9 @@ pub struct ListLeaderboardParams {
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct AggregateSettlementAccuracyParams {
     /// The principals to aggregate over (e.g. a league's member set). The set
-    /// is caller-controlled and scanned in full, so it is capped at 10,000.
-    /// Any realistic cohort is well under this; a longer list is truncated to
-    /// the first 10,000. Duplicate principals are de-duplicated and never
+    /// is caller-controlled and scanned in full, so it is capped at
+    /// `MAX_LEADERBOARD_MEMBERS`. Any realistic cohort is well under this; a
+    /// longer list is truncated. Duplicate principals are de-duplicated and never
     /// double-count.
     pub members: Vec<Principal>,
     /// Inclusive lower bound on a settlement's `timestamp` (ns since the Unix

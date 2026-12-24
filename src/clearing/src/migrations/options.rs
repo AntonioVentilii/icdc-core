@@ -12,7 +12,7 @@
 //!
 //! # Retirement
 //!
-//! Delete this module, and the read of the marker in `memory::restore_state`, once every deployed
+//! Delete this module, and its call in `memory::restore_state`, once every deployed
 //! clearing canister has been upgraded past the release that introduced it. The marker field
 //! stays in [`StableState`]. See `docs/ai/migrations.md` for the convention.
 

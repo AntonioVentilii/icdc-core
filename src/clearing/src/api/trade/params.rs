@@ -143,8 +143,8 @@ pub struct GetSeriesPriceHistoryParams {
 /// Totals each series' market-wide traded volume in one call so a front end can
 /// label a page of market cards without a per-card round-trip. Unknown or
 /// untraded ids simply total zero. Callers should request a bounded page of
-/// series (the set they render): the read sums each series' trade tape, so the
-/// work scales with the trades on the requested series.
+/// series (the set they render): the read takes one stored total per series, so
+/// the work scales with the series requested, not with their trades.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct ListSeriesTradedVolumesParams {
     /// The series to total. Results are returned one per id, in this order.

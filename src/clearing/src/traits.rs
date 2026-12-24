@@ -17,7 +17,6 @@ impl ClearingAccountExt for User {
     }
 
     fn clearing_account(&self) -> Account {
-        // Delegate to custody_subaccount (single canonical derivation)
         Account {
             owner: canister_self(),
             subaccount: Some(self.clearing_subaccount()),

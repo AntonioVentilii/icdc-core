@@ -43,7 +43,7 @@ pub enum Black76Error {
     NonPositiveForward,
     /// The strike is not strictly positive.
     NonPositiveStrike,
-    /// The discount factor is not in `(0, 1]`.
+    /// The discount factor is not strictly positive.
     DiscountOutOfRange,
     /// The total standard deviation is negative.
     NegativeStdev,

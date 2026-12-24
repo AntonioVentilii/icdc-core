@@ -126,7 +126,7 @@ impl EvmHandler {
         Ok(address)
     }
 
-    /// Resolves a [`AssetAccount`] into a concrete [`Account`].
+    /// Resolves an [`AssetAccount`] into an EVM address.
     async fn resolve_account(&self, account: AssetAccount) -> Result<String, AssetError> {
         match account {
             AssetAccount::UserClearing(u) => self.get_or_fetch_address(u.principal()).await,

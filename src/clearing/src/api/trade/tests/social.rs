@@ -55,7 +55,7 @@ fn social_trade_scenario() {
     // SETUP: Users have ZERO balance
     setup_test_state(vec![(seller, 0), (buyer, 0)]);
 
-    let price = Price::new(50, 0); // 50% probability
+    let price = Price::new(50, 2);
     let qty = 1;
 
     // TRADE: Should succeed even with 0 balance

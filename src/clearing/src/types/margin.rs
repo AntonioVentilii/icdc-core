@@ -127,8 +127,8 @@ impl AccountState {
 
     /// Returns the raw (unclamped, signed) equity for a specific domain.
     ///
-    /// Use this when you need to simulate post-settlement equity by adding a
-    /// cashflow before applying the `max(0, ...)` floor.
+    /// Use this where a negative equity matters: the margin check after a trade or a
+    /// position transfer, and the default waterfall.
     ///
     /// # Errors
     /// [`AmountOverflow`] when a value or the total does not fit.

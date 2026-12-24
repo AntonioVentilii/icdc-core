@@ -107,8 +107,8 @@ pub struct SeriesTradeHistoryPage {
 ///
 /// `close` is the bucket's consensus the front end maps to a 0..1 YES
 /// probability (the last trade price in the bucket); `open`/`high`/`low` let it
-/// draw candles. Prices on one series share the series' precision, so `high` and
-/// `low` are the per-bucket max and min by numeric value.
+/// draw candles. `high` and `low` compare the values as written, so they hold only
+/// while the prices of the series use the same decimals.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SeriesPriceCandle {
     /// Start of the bucket (ns since the Unix epoch); see

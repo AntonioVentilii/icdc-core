@@ -183,7 +183,8 @@ pub fn get_unit_payoff(
 /// when it is positive, what it pays when it is negative.
 ///
 /// For Binary/Categorical products (Full Collateral model):
-/// - Long: Payout = Qty * `UnitPayoff` (where `UnitPayoff` is 0 or 1)
+/// - Long: Payout = Qty * `UnitPayoff` (where `UnitPayoff` is 0 or 1 for Categorical, and the
+///   resolved price, from 0 to 1, for Binary)
 /// - Short: Payout = Qty * (1.0 - `UnitPayoff`)
 ///
 /// Total System Payout (Long + Short) always equals 1 unit of collateral. `Linear` splits its cap

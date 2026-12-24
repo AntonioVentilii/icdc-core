@@ -7,8 +7,8 @@
 //! message that validated it, so no other call can ever observe a half-moved
 //! account. The custody sweep follows, asset by asset, and it runs against a
 //! source nobody can feed any more: both principals are locked for the lifetime
-//! of the plan, so no deposit, withdrawal, trade, or transfer can touch either
-//! of them until the sweep finishes.
+//! of the plan, so no deposit, withdrawal, order or transfer of theirs is taken
+//! until the sweep finishes.
 //!
 //! Custody funds therefore sit in exactly one of two places: the old owner's
 //! subaccounts (sweep outstanding, plan not finalised) or the new owner's. A
@@ -281,9 +281,9 @@ fn validate_and_rekey(
 
 /// Lists the assets whose custody subaccount has to follow the account.
 ///
-/// Every asset the account has ever held is swept, zero internal balance
-/// included, because the ledger is the authority on what is actually in the
-/// subaccount. Custody that this canister cannot move on-chain (any non-ICRC
+/// Every asset the account holds a balance of in some domain is swept, and how
+/// much moves is read from the ledger, which is the authority on what is
+/// actually in the subaccount. Custody that this canister cannot move on-chain (any non-ICRC
 /// asset, whose funds live at a per-principal EVM address) rejects the whole
 /// reassignment rather than stranding a balance.
 fn custody_assets(old_owner: User) -> Result<Vec<AssetId>, ReassignAccountError> {
@@ -774,7 +774,7 @@ mod tests {
         assert_eq!(
             swept,
             vec!["ICP".to_owned(), "ckUSDC".to_owned()],
-            "every custody asset the account ever held is queued for the sweep"
+            "every custody asset the account holds is queued for the sweep"
         );
 
         ACCOUNT_STATES.with(|accounts| {

@@ -43,6 +43,7 @@ pub struct RegisterIcrcAssetParams {
     pub ledger_id: Principal,
     pub haircut_bps: u16,
     pub oracle_id: Option<String>,
+    /// Whether it takes deposits and counts as collateral from now on.
     pub is_enabled: bool,
     /// Non-empty. Duplicates are removed. Order is normalized for stable storage.
     pub allowed_balance_domains: Vec<BalanceDomain>,

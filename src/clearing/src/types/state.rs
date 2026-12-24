@@ -49,9 +49,11 @@ pub struct PositionProof {
 /// Global configuration for the Clearing canister.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
-    /// The global insurance fund fee ratio in basis points (1 bp = 0.01%).
+    /// One of the two parts of the settlement fee, in basis points (1 bp = 0.01%). They are
+    /// charged together, and the default fund, the protocol tranche and the Treasury share the
+    /// sum.
     pub insurance_fund_fee_ratio: u16,
-    /// The global protocol fee ratio (Treasury) in basis points.
+    /// The other part of the settlement fee, in basis points.
     pub protocol_fee_ratio: u16,
     /// The principal of the EVM RPC canister.
     pub evm_rpc: Principal,
@@ -95,7 +97,8 @@ pub struct StableState {
     pub settlement_plans: BTreeMap<SeriesId, SettlementPlan>,
     /// Active limit orders.
     pub limit_orders: BTreeMap<OrderId, LimitOrder>,
-    /// Accumulated fees in the insurance fund, per asset.
+    /// What the insurance fund held, per asset, in a state saved before the default fund took its
+    /// place. Always saved empty since (`migrations::default_fund`).
     pub insurance_fund: BTreeMap<AssetId, u128>,
     /// Accumulated fees in the treasury (main fund), per asset.
     pub treasury: BTreeMap<AssetId, u128>,

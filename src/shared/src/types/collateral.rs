@@ -26,7 +26,8 @@ pub struct CollateralAssetConfig {
     pub symbol: String,
     /// The number of decimal places defined by the underlying ledger.
     pub decimals: u8,
-    /// Whether the asset is currently enabled for deposits.
+    /// Whether the asset takes deposits and counts as collateral: the balances of a
+    /// disabled one are worth nothing in the equity.
     pub is_enabled: bool,
     /// Identifier of the oracle responsible for updating this asset's metrics.
     pub oracle_id: Option<String>,

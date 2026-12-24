@@ -592,9 +592,10 @@ pub fn get_series(series_id: SeriesId) -> Option<Series> {
 /// series is not registered.
 ///
 /// Clients could derive this from `start_ns`/`expiry_ns` themselves, but only
-/// against their own clock. This evaluates the window with the canister's
-/// `time()`, which is the same clock the trading gate uses, so a countdown built
-/// on it cannot disagree with whether an order will actually be accepted.
+/// against their own clock. This evaluates the window with the registry's
+/// `time()` and the rule the trading gate applies ([`Series::status`]). The gate is
+/// in the clearing and reads its own clock when the order arrives, so the two can
+/// differ for a moment around the open and the close.
 ///
 /// Settlement state is not folded in: it lives in the clearing canister. A series
 /// reported [`SeriesStatus::Expired`] here may or may not be settled yet.
@@ -634,8 +635,9 @@ pub fn list_series(pagination: PaginationParams) -> SeriesPage {
 /// Implementation of `list_series_with` with an injectable caller and clock for
 /// unit tests.
 ///
-/// `now` is the cutoff for every clock-dependent filter (`only_unexpired` and
-/// `tradeable_now`), applied together via [`ListSeriesParams::matches_time`].
+/// `now` is the cutoff for every clock-dependent filter (`only_unexpired`,
+/// `tradeable_now` and `due`), applied together via
+/// [`ListSeriesParams::matches_time`].
 /// The public query passes the canister's `time()`; tests pass an explicit
 /// value.
 #[must_use]

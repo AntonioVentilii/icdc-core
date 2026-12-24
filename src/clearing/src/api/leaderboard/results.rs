@@ -17,14 +17,17 @@ pub struct LeaderboardEntry {
     pub rank: u64,
     /// The principal's rank in the immediately preceding period (last week /
     /// last month), for ↑/↓ movement. `None` when the window has no prior
-    /// period (all-time) or the principal did not appear in it.
+    /// period (all-time) or, in a global query, when the principal did not
+    /// appear in it. In a league every member has one, an absent member that of
+    /// a zero result.
     pub prior_rank: Option<u64>,
     /// Net realized `PnL` over the window, in internal USD (`vUSD`) base units:
-    /// the signed sum of the principal's settlement cashflows.
+    /// the signed sum of the cash the principal's settlements and redemptions
+    /// of complete sets realised.
     pub realized_pnl: i128,
-    /// Number of settled positions in the window.
+    /// Number of settled positions and redemptions in the window.
     pub settled_count: u64,
-    /// Number of those settlements that were net positive. `win_count /
+    /// Number of those that were net positive. `win_count /
     /// settled_count` is the window accuracy.
     pub win_count: u64,
 }
@@ -34,19 +37,20 @@ pub struct LeaderboardEntry {
 /// Mirrors the aggregate-only contract of [`LeaderboardEntry`]: window totals
 /// (settled / win counts plus net realized `PnL`) and never a per-settlement
 /// breakdown. `win_count / settled_count` is the window accuracy. Only
-/// principals with at least one settlement in the window are returned: a
-/// member with no settlement contributes nothing to a cohort's accuracy, and
+/// principals with a settlement or a redemption in the window are returned: a
+/// member with neither contributes nothing to a cohort's accuracy, and
 /// the caller already knows the full set it asked for.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct SettlementAccuracyEntry {
     /// The aggregated principal.
     pub principal: Principal,
-    /// Number of settled positions in the window.
+    /// Number of settled positions and redemptions in the window.
     pub settled_count: u64,
-    /// Number of those settlements that were net positive (`cashflow_usd > 0`).
+    /// Number of those that were net positive.
     pub win_count: u64,
     /// Net realized `PnL` over the window, in internal USD (`vUSD`) base units:
-    /// the signed sum of the principal's settlement cashflows.
+    /// the signed sum of the cash the principal's settlements and redemptions
+    /// of complete sets realised.
     pub realized_pnl: i128,
 }
 

@@ -17,7 +17,7 @@ pub const EWMA_SEED_RETURNS: usize = 20;
 pub const MIN_RETURNS: usize = EWMA_SEED_RETURNS + 1;
 
 /// Minimum number of normalized daily returns before the long-run volatility and the floor are
-/// published (`hs_min_observations` of the design, section 13). Below it the estimate is
+/// published. Below it the estimate is
 /// provisional: a "long run" over a few weeks of data would mislead anyone backtesting against it.
 pub const LONG_RUN_MIN_RETURNS: usize = 250;
 
@@ -210,7 +210,8 @@ pub fn volatility_time_until(
     Ok(total)
 }
 
-/// `k_eff = k x global_k`. The staleness factor of section 3 joins in phase 2.
+/// `k x global_k`: the multiplier before the staleness factor (`RiskState::stale_factor`), which
+/// the caller applies.
 pub fn effective_multiplier(k: Fixed, global_k: Fixed) -> Result<Fixed, FixedError> {
     k.checked_mul(global_k)
 }

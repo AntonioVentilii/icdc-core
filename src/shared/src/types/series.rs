@@ -64,7 +64,7 @@ pub struct Outcome {
 /// Defines the payoff structure for a derivative contract.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum PayoffType {
-    /// A fixed payoff if the condition is met (all-or-nothing).
+    /// A yes or no question: a contract pays the resolved price, from 0 (no) to 1 (yes).
     Binary,
     /// Payoff based on the positive difference between underlying price and strike.
     Call,
@@ -74,9 +74,9 @@ pub enum PayoffType {
     Categorical,
     /// A linear (delta-one) payoff `net_qty · (S_T − F)`: outright forwards,
     /// non-deliverable forwards (NDFs), and dated futures. The agreed forward
-    /// rate `F` is the trade price (captured in reserved margin, like an option
-    /// premium); settlement is bounded to `[0, settlement_cap]` to keep the
-    /// system solvent without a running liquidation engine. See ADR 0001.
+    /// rate `F` is the trade price, which the reserved margin captures;
+    /// settlement is bounded to `[0, settlement_cap]`, so what the two legs
+    /// reserve together covers every payout. See ADR 0001.
     Linear,
 }
 impl PayoffType {
@@ -96,7 +96,7 @@ impl PayoffType {
 /// Input data for settling a series.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub enum SettlementInput {
-    /// Final price for scalar markets (Binary, Call, Put).
+    /// Final price for scalar markets (Binary, Call, Put, Linear).
     Price(Price),
     /// Resolved winner for categorical markets.
     Outcome(OutcomeId),
@@ -107,7 +107,7 @@ pub enum SettlementInput {
 pub struct Series {
     /// Unique identifier computed from series parameters.
     pub series_id: SeriesId,
-    /// The underlying asset ticker or identifier (e.g., "ICP/USD").
+    /// The underlying asset ticker or identifier (e.g., "ICP").
     pub underlying: String,
     /// Expiry timestamp in nanoseconds since UNIX epoch.
     pub expiry_ns: u64,

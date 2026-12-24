@@ -481,11 +481,11 @@ type PayoffType = variant {
 	Put;
 	// A linear (delta-one) payoff `net_qty · (S_T − F)`: outright forwards,
 	// non-deliverable forwards (NDFs), and dated futures. The agreed forward
-	// rate `F` is the trade price (captured in reserved margin, like an option
-	// premium); settlement is bounded to `[0, settlement_cap]` to keep the
-	// system solvent without a running liquidation engine. See ADR 0001.
+	// rate `F` is the trade price, which the reserved margin captures;
+	// settlement is bounded to `[0, settlement_cap]`, so what the two legs
+	// reserve together covers every payout. See ADR 0001.
 	Linear;
-	// A fixed payoff if the condition is met (all-or-nothing).
+	// A yes or no question: a contract pays the resolved price, from 0 (no) to 1 (yes).
 	Binary;
 	// Payoff based on the positive difference between underlying price and strike.
 	Call;
@@ -592,7 +592,7 @@ type Series = record {
 	// is reserved as `cap − entry`. Compulsory for `Linear`, `None` otherwise.
 	// Additive `opt` field, so no state migration is required (see ADR 0001).
 	settlement_cap : opt Price;
-	// The underlying asset ticker or identifier (e.g., "ICP/USD").
+	// The underlying asset ticker or identifier (e.g., "ICP").
 	underlying : text;
 	// Optional [BCP 47](https://www.rfc-editor.org/info/bcp47) language tag
 	// describing the language of `title`, `description`, and any
@@ -1051,9 +1051,10 @@ service : {
 	// series is not registered.
 	//
 	// Clients could derive this from `start_ns`/`expiry_ns` themselves, but only
-	// against their own clock. This evaluates the window with the canister's
-	// `time()`, which is the same clock the trading gate uses, so a countdown built
-	// on it cannot disagree with whether an order will actually be accepted.
+	// against their own clock. This evaluates the window with the registry's
+	// `time()` and the rule the trading gate applies ([`Series::status`]). The gate is
+	// in the clearing and reads its own clock when the order arrives, so the two can
+	// differ for a moment around the open and the close.
 	//
 	// Settlement state is not folded in: it lives in the clearing canister. A series
 	// reported [`SeriesStatus::Expired`] here may or may not be settled yet.

@@ -35,11 +35,11 @@ const MAX_LEADERBOARD_MEMBERS: usize = 10_000;
 /// time), derived from settled-position `PnL`, with each entry's prior-window
 /// rank for ↑/↓ deltas and stable cursor pagination.
 ///
-/// Principals are ranked by net realized `PnL` (the signed sum of their
-/// settlement cashflows in the window) descending, using competition ranking
-/// (ties share a rank). Pass `members` to rank within a league / affiliation
+/// Principals are ranked by net realized `PnL` (the signed sum of the cash
+/// their settlements and redemptions realised in the window) descending, using
+/// competition ranking (ties share a rank). Pass `members` to rank within a league / affiliation
 /// member set instead of the whole population; that set is ranked in
-/// isolation and every listed member is included even with no settlements in
+/// isolation and every listed member is included even with neither in
 /// the window, so the front end can read a user's rank within their league.
 ///
 /// Served from the `SETTLEMENT_LEADERBOARD` index, so a call ranks only the two
@@ -237,7 +237,7 @@ fn by_rank(a: &(Principal, PnlAggregate), b: &(Principal, PnlAggregate)) -> Orde
 /// listed member is included (those absent from the bucket get a zeroed
 /// aggregate), so a league ranking covers the full member set. Duplicate
 /// members are de-duplicated. With `members = None`, only principals present in
-/// the bucket (i.e. who settled at least one position in the period) are
+/// the bucket (i.e. with a settlement or a redemption in the period) are
 /// returned.
 fn collect_population(
     idx: &LeaderboardIndex,
@@ -290,7 +290,9 @@ fn competition_ranks(sorted: &[(Principal, PnlAggregate)]) -> Vec<u64> {
 }
 
 /// Prior-period rank for each principal on `page`, keyed by principal. A
-/// principal absent from the prior period is omitted (→ `None` prior rank).
+/// principal absent from the prior period is omitted from a global query (→
+/// `None` prior rank); in a league every member has a rank, an absent one that
+/// of a zero result.
 ///
 /// For a league query (`members = Some`) the population is bounded by the
 /// member set, so it is simply ranked in full. For a global query the prior
