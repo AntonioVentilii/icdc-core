@@ -1,7 +1,7 @@
 {
 	"path": ["src"],
 	"format": ["rust"],
-	"threshold": 7.0,
+	"threshold": 4.3,
 	"reporters": ["threshold"],
 	"gitignore": true
 }
