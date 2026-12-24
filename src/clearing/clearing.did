@@ -594,8 +594,9 @@ type FundWithdrawalPlan = record {
 	receipt : opt PaymentReceipt;
 	// Transfer attempts not yet proven to have moved nothing: counted when an
 	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
-	// saved before this field existed, whose history is unknown, so it is
-	// never refunded automatically.
+	// saved before this field existed, whose history is unknown: a refusal alone
+	// never refunds it, only a transfer the ledger calls too old and its searched
+	// history does not hold.
 	uncertain_attempts : opt nat32;
 	asset_id : text;
 	amount : nat;
@@ -2714,8 +2715,9 @@ type WithdrawalPlan = record {
 	reserved_domain : opt BalanceDomain;
 	// Transfer attempts not yet proven to have moved nothing: counted when an
 	// attempt starts, uncounted when the ledger refuses it. `None` on a plan
-	// saved before this field existed, whose history is unknown, so it is
-	// never refunded automatically.
+	// saved before this field existed, whose history is unknown: a refusal alone
+	// never refunds it, only a transfer the ledger calls too old and its searched
+	// history does not hold.
 	uncertain_attempts : opt nat32;
 	// The collateral asset being withdrawn.
 	asset_id : text;

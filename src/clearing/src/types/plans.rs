@@ -230,8 +230,9 @@ pub struct WithdrawalPlan {
     pub reserved_cash_usd: Option<i128>,
     /// Transfer attempts not yet proven to have moved nothing: counted when an
     /// attempt starts, uncounted when the ledger refuses it. `None` on a plan
-    /// saved before this field existed, whose history is unknown, so it is
-    /// never refunded automatically.
+    /// saved before this field existed, whose history is unknown: a refusal alone
+    /// never refunds it, only a transfer the ledger calls too old and its searched
+    /// history does not hold.
     pub uncertain_attempts: Option<u32>,
     /// The balance domain `reserved_amount` was debited from, so a refund goes
     /// back there whatever domain a retry names. `None` on a plan saved before
@@ -437,8 +438,9 @@ pub struct FundWithdrawalPlan {
     pub receipt: Option<PaymentReceipt>,
     /// Transfer attempts not yet proven to have moved nothing: counted when an
     /// attempt starts, uncounted when the ledger refuses it. `None` on a plan
-    /// saved before this field existed, whose history is unknown, so it is
-    /// never refunded automatically.
+    /// saved before this field existed, whose history is unknown: a refusal alone
+    /// never refunds it, only a transfer the ledger calls too old and its searched
+    /// history does not hold.
     pub uncertain_attempts: Option<u32>,
     /// What the retry schedule of [`retry_decision`] counts so far. `None` until
     /// the first one.
