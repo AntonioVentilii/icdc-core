@@ -13,12 +13,15 @@
 //! release that introduced `Series::resolution` (no pre-resolution blob can then
 //! exist). See `docs/ai/migrations.md` for the convention.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use candid::Principal;
 use shared::{
     migrations::{upgrade_series, LegacySeries},
-    types::{Engine, EngineId, Group, GroupId, Oracle, Series, SeriesId, SocialLimits},
+    types::{
+        Engine, EngineId, EngineRole, Group, GroupId, Oracle, RoleGrant, Series, SeriesId,
+        SocialLimits,
+    },
 };
 
 /// Pre-`resolution` mirror of `StableStateV4` (latest pre-resolution schema).
@@ -63,6 +66,51 @@ pub fn upgrade_series_map(old: BTreeMap<SeriesId, LegacySeries>) -> BTreeMap<Ser
     old.into_iter()
         .map(|(id, series)| (id, upgrade_series(series)))
         .collect()
+}
+
+/// Migrates V3 flat creator/forker maps into a "Legacy" Engine (`eng_0`).
+#[must_use]
+pub fn migrate_v3_to_engines(
+    creators: &BTreeMap<Principal, bool>,
+    forkers: &BTreeMap<Principal, bool>,
+) -> (BTreeMap<EngineId, Engine>, u64) {
+    let all_principals: BTreeSet<Principal> =
+        creators.keys().chain(forkers.keys()).copied().collect();
+
+    if all_principals.is_empty() {
+        return (BTreeMap::new(), 0);
+    }
+
+    let engine_id = EngineId::from("eng_0".to_owned());
+    let role_grants: Vec<RoleGrant> = all_principals
+        .iter()
+        .map(|p| RoleGrant {
+            grantee: *p,
+            role: EngineRole::Creator,
+            granted_by: Principal::management_canister(),
+            granted_at_ns: 0,
+        })
+        .collect();
+
+    let engine = Engine {
+        engine_id: engine_id.clone(),
+        name: "Legacy".to_owned(),
+        description: Some("Auto-migrated from flat creator/forker maps".to_owned()),
+        icon_url: None,
+        creator: Principal::management_canister(),
+        admins: BTreeSet::new(),
+        allowed_roles: BTreeSet::from([EngineRole::Creator]),
+        role_grants,
+        social_limits: None,
+        trading_rules: None,
+        created_at_ns: 0,
+        updated_at_ns: 0,
+        updated_by: Principal::management_canister(),
+    };
+
+    let mut engines = BTreeMap::new();
+    engines.insert(engine_id, engine);
+    (engines, 1)
 }
 
 #[cfg(test)]

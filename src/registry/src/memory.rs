@@ -5,14 +5,12 @@ use candid::Principal;
 use ic_cdk::{storage, trap};
 use shared::{
     migrations::LegacySeries,
-    types::{
-        Engine, EngineId, EngineRole, Group, GroupId, Oracle, RoleGrant, Series, SeriesId,
-        SocialLimits,
-    },
+    types::{Engine, EngineId, Group, GroupId, Oracle, Series, SeriesId, SocialLimits},
 };
 
 use crate::migrations::{
-    upgrade_series_map, LegacyStableStateV2, LegacyStableStateV3, LegacyStableStateV4,
+    migrate_v3_to_engines, upgrade_series_map, LegacyStableStateV2, LegacyStableStateV3,
+    LegacyStableStateV4,
 };
 
 thread_local! {
@@ -55,50 +53,6 @@ pub(crate) struct StableStateV5 {
     /// Optional so a blob written before the list of clearings existed still decodes (see
     /// `docs/ai/migrations.md`).
     clearings: Option<BTreeSet<Principal>>,
-}
-
-/// Migrates V3 flat creator/forker maps into a "Legacy" Engine (`eng_0`).
-fn migrate_v3_to_engines(
-    creators: &BTreeMap<Principal, bool>,
-    forkers: &BTreeMap<Principal, bool>,
-) -> (BTreeMap<EngineId, Engine>, u64) {
-    let all_principals: BTreeSet<Principal> =
-        creators.keys().chain(forkers.keys()).copied().collect();
-
-    if all_principals.is_empty() {
-        return (BTreeMap::new(), 0);
-    }
-
-    let engine_id = EngineId::from("eng_0".to_owned());
-    let role_grants: Vec<RoleGrant> = all_principals
-        .iter()
-        .map(|p| RoleGrant {
-            grantee: *p,
-            role: EngineRole::Creator,
-            granted_by: Principal::management_canister(),
-            granted_at_ns: 0,
-        })
-        .collect();
-
-    let engine = Engine {
-        engine_id: engine_id.clone(),
-        name: "Legacy".to_owned(),
-        description: Some("Auto-migrated from flat creator/forker maps".to_owned()),
-        icon_url: None,
-        creator: Principal::management_canister(),
-        admins: BTreeSet::new(),
-        allowed_roles: BTreeSet::from([EngineRole::Creator]),
-        role_grants,
-        social_limits: None,
-        trading_rules: None,
-        created_at_ns: 0,
-        updated_at_ns: 0,
-        updated_by: Principal::management_canister(),
-    };
-
-    let mut engines = BTreeMap::new();
-    engines.insert(engine_id, engine);
-    (engines, 1)
 }
 
 pub fn save_state() {
