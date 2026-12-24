@@ -189,7 +189,6 @@ cleanup_market_tmps() {
 }
 
 # Echo the collateral required (in ledger base units) to back every ladder.
-# Usage: compute_required_base_units DECIMALS
 # Usage: compute_required_base_units DECIMALS [UNITS]
 #   UNITS defaults to TOTAL_UNITS (all active markets); pass a smaller count when
 #   only seeding a subset (e.g. deck-only) so the collateral isn't over-sized.
