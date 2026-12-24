@@ -23,8 +23,8 @@ The Series Registry is a neutral, public directory for derivative contract serie
 ### Queries
 
 - `get_series(series_id)`: Retrieves a specific series by its ID.
-- `list_series(pagination)`: Returns a paginated list of all series.
-- `list_series_with(params)`: Returns a paginated list of series filtered by custom criteria.
+- `list_series(pagination)`: Returns a paginated list of the series the caller may see.
+- `list_series_with(params)`: The same list, filtered by custom criteria.
 - `get_oracle(oracle_id)`: Retrieves oracle metadata.
 - `is_clearing(principal)` / `list_clearings()`: Whether a canister is a listed clearing, and the list. A clearing moves positions only to, and takes them only from, a listed one.
 

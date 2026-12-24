@@ -6,7 +6,7 @@
 
 ## 1. Why this exists
 
-Today the clearing engine collateralizes every position up front by its maximum possible loss. That is not margin, it is locked collateral, and it breaks down exactly where derivatives matter:
+The clearing engine was built to collateralize every position up front by its maximum possible loss, and `Binary`, `Categorical` and `Linear` series still work that way. That is not margin, it is locked collateral, and it breaks down exactly where derivatives matter:
 
 - A short forward or a short call has no finite maximum loss, so it cannot be collateralized at all without inventing an artificial cap.
 - Capital efficiency is poor: a participant posts the worst case instead of a realistic close-out loss.

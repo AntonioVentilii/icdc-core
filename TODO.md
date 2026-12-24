@@ -80,7 +80,7 @@
 ### 4. Advanced Collateral Management
 
 - **[SUGGESTION] Third-party Blocking**: Allow authorized external canisters (e.g., Auction engines, Governance, or Bridges) to lock user funds for specialized workflows.
-- **[SUGGESTION] Order-less Liquidity Locking**: Let users manually lock a portion of their collateral as "guaranteed liquidity" to earn a fee share or premium from the clearing engine's insurance fund.
+- **[SUGGESTION] Order-less Liquidity Locking**: Let users manually lock a portion of their collateral as "guaranteed liquidity" to earn a fee share or premium from the default fund.
 - **[SUGGESTION] Cross-chain Proofs**: Issue signed proofs of blocked collateral that can be verified on other chains/canisters for atomic swaps.
 
 ### 5. Delegated Authority
