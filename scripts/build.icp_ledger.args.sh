@@ -10,7 +10,6 @@ CALLER_ACCOUNT_ID=$(dfx ledger account-id)
 ARGS_FILE="$(jq -re .canisters.icp_ledger.init_arg_file dfx.json)"
 mkdir -p "$(dirname "$ARGS_FILE")"
 
-mkdir -p target/ic
 cat <<EOF >"$ARGS_FILE"
   (variant {
     Init = record {

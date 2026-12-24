@@ -1,9 +1,7 @@
 {
 	"rustup": {
-		"method": "curl",
-		"version": "1.28.1",
-		"url": "https://raw.githubusercontent.com/rust-lang/rustup/${VERSION}/rustup-init.sh",
-		"pipe": [["sh"]]
+		"note": "Installed by scripts/setup-rust",
+		"version": "1.28.1"
 	},
 	"rust": {
 		"method": "sh",
@@ -31,22 +29,6 @@
 	"cargo-binstall": {
 		"method": "sh",
 		"version": "1.29.0"
-	},
-	"solana": {
-		"method": "sh",
-		"version": "2.0.16"
-	},
-	"ic-wasm": {
-		"method": "cargo-binstall",
-		"version": "0.8.5"
-	},
-	"cargo-audit": {
-		"method": "cargo-binstall",
-		"version": "0.22.1"
-	},
-	"cargo-edit": {
-		"method": "cargo-binstall",
-		"version": "0.13.0"
 	},
 	"cargo-sort": {
 		"method": "cargo-binstall",

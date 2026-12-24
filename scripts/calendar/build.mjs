@@ -355,17 +355,11 @@ const parsers = {
 
 // FRED release dates (St. Louis Fed), which republish the BLS release schedule.
 async function fredReleaseDates(sourceId, source) {
-	const key = process.env.FRED_API_KEY;
-	if (!key) {
-		throw new Error(
-			`${sourceId}: FRED_API_KEY is not set (free key: https://fred.stlouisfed.org/docs/api/api_key.html)`
-		);
-	}
 	// FRED lists only the next scheduled date of a release, and none in the days right after a
 	// release. Read the most recent dates too, so the count check sees the series is alive; past
 	// dates are dropped later like every other source's.
 	const url = new URL(source.url);
-	url.searchParams.set('api_key', key);
+	url.searchParams.set('api_key', process.env.FRED_API_KEY);
 	url.searchParams.set('file_type', 'json');
 	url.searchParams.set('include_release_dates_with_no_data', 'true');
 	url.searchParams.set('sort_order', 'desc');
