@@ -29,7 +29,6 @@ fn vusd_cannot_be_deposited() {
     let env = TestSetup::default();
     let user = test_user(54);
 
-    env.setup_vusd();
     // Listed as collateral like any other asset, so that only the rule on the internal asset can
     // refuse it.
     env.rewrite_clearing_state(|state| {
@@ -69,9 +68,6 @@ fn complex_available_margin_check() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    env.setup_vusd();
-    env.pic.tick();
 
     // 1. Deposits for User A (15 ICP = $225 gross, $220.5 net)
     env.deposit_collateral(

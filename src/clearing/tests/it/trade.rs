@@ -50,7 +50,6 @@ fn list_orders_empty() {
 fn list_orders_of_one_series_leaves_out_the_others() {
     let env = TestSetup::with_icp();
     let maker = test_user(54);
-    env.setup_vusd();
     env.deposit_collateral(
         maker,
         "ICP",
@@ -72,12 +71,12 @@ fn list_orders_of_one_series_leaves_out_the_others() {
         env.controller,
         "list_orders",
         (ListOrdersParams {
-            series_id: Some(asked),
+            series_id: Some(asked.clone()),
         },),
     ));
 
-    let ids: Vec<_> = orders.into_iter().map(|order| order.order_id).collect();
-    assert_eq!(ids, [OrderId::from("on_asked".to_owned())]);
+    assert_eq!(orders.len(), 1);
+    assert_eq!(orders[0].series_id, asked);
 }
 
 #[test]
@@ -208,9 +207,6 @@ fn basic_matched_trade() {
     let user_a = test_user(54);
     let user_b = test_user(55);
 
-    // 1. Setup vUSD
-    env.setup_vusd();
-
     // 2. Add Series to Registry
     let series_id = env.add_binary_series("BTC", 1_000_000, BalanceDomain::Settlement);
 
@@ -309,9 +305,6 @@ fn crossing_limit_orders_rest_without_matching() {
     let user_a = test_user(54);
     let user_b = test_user(55);
 
-    // 1. Setup vUSD
-    env.setup_vusd();
-
     // 2. Add Binary Series
     let series_id = env.add_binary_series("BTC-USD", 1_000_000, BalanceDomain::Settlement);
 
@@ -378,9 +371,6 @@ fn insufficient_margin() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add Binary Series
     let series_id = env.add_binary_series("MARGIN-TEST", 1_000_000, BalanceDomain::Settlement);
@@ -475,9 +465,6 @@ fn limit_buy_sell() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
 
-    // 1. Setup vUSD
-    env.setup_vusd();
-
     // 2. Add Binary Series
     let series_id = env.add_binary_series("BUY-SELL-TEST", 1_000_000, BalanceDomain::Settlement);
 
@@ -516,9 +503,6 @@ fn limit_market_match() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add Binary Series
     let series_id = env.add_binary_series("LM-MATCH-TEST", 1_000_000, BalanceDomain::Settlement);
@@ -579,8 +563,6 @@ fn limit_market_partial_fill() {
     let env = TestSetup::with_icp();
     let user_a = test_user(56);
     let user_b = test_user(57);
-
-    env.setup_vusd();
 
     let series_id = env.add_binary_series("LM-PARTIAL-TEST", 1_000_000, BalanceDomain::Settlement);
 
@@ -672,9 +654,6 @@ fn multi_user_journey() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    // 1. Setup vUSD
-    env.setup_vusd();
 
     // 2. Add Binary Series
     let series_id = env.add_binary_series("MULTI-USER-TEST", 1_000_000, BalanceDomain::Settlement);
