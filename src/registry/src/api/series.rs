@@ -14,8 +14,8 @@ use shared::{
             PaginationParams, Series, SeriesError, SeriesPage, SeriesStatus,
             UpdateSeriesMetadataParams, UpdateSeriesResult,
         },
-        BalanceDomain, EngineId, EngineRole, NonMonetaryUnit, PayoffType, PayoutUnit, SeriesId,
-        SeriesIdParams, TradingAccess, TradingRules,
+        BalanceDomain, Description, EngineId, EngineRole, NonMonetaryUnit, Outcome, PayoffType,
+        PayoutUnit, Price, Resolution, SeriesId, SeriesIdParams, TradingAccess, TradingRules,
     },
 };
 
@@ -40,6 +40,110 @@ fn is_all_restricted(trading_access: &[TradingAccess]) -> bool {
         && trading_access
             .iter()
             .all(|ta| matches!(ta, TradingAccess::Restricted { .. }))
+}
+
+/// Whether a market is social: played for something other than money, in the domain kept for it.
+fn is_social_market(balance_domain: BalanceDomain, payout_unit: &PayoutUnit) -> bool {
+    balance_domain == BalanceDomain::Social && matches!(payout_unit, PayoutUnit::NonMonetary(_))
+}
+
+/// The tier of a caller who may create any series, or `None` for one who names no engine and can
+/// only create social markets.
+fn creator_tier(
+    caller: &Principal,
+    engine_id: Option<&EngineId>,
+) -> Result<Option<CreationTier>, SeriesError> {
+    if is_controller(caller) {
+        return Ok(Some(CreationTier::Creator));
+    }
+    let Some(engine_id) = engine_id else {
+        return Ok(None);
+    };
+    if !has_engine_role_on(caller, &EngineRole::Creator, engine_id) {
+        return Err(SeriesError::EngineRoleNotHeld);
+    }
+    Ok(Some(CreationTier::Creator))
+}
+
+fn check_description(description: &Description) -> Result<(), SeriesError> {
+    if description.plain.chars().count() > MAX_SERIES_DESCRIPTION_LEN {
+        return Err(SeriesError::DescriptionTooLong);
+    }
+    Ok(())
+}
+
+fn check_locale(locale: Option<&String>) -> Result<(), SeriesError> {
+    if locale.is_some_and(|tag| !is_valid_locale(tag)) {
+        return Err(SeriesError::InvalidLocale);
+    }
+    Ok(())
+}
+
+/// The limits on what a series says about itself, the same for a new series and for a fork.
+fn check_texts(
+    title: &str,
+    description: &Description,
+    resolution: &Resolution,
+    locale: Option<&String>,
+) -> Result<(), SeriesError> {
+    if title.chars().count() > MAX_SERIES_TITLE_LEN {
+        return Err(SeriesError::TitleTooLong);
+    }
+    check_description(description)?;
+    if resolution.clause.trim().is_empty() {
+        return Err(SeriesError::ResolutionClauseEmpty);
+    }
+    if resolution.clause.chars().count() > MAX_SERIES_RESOLUTION_CLAUSE_LEN {
+        return Err(SeriesError::ResolutionClauseTooLong);
+    }
+    check_locale(locale)
+}
+
+/// The terms a payoff needs and the ones it has no meaning for.
+///
+/// `Linear` (forward/NDF/future): a strictly positive `settlement_cap` is compulsory; the forward
+/// rate is the trade price, so a fixed `strike` and categorical `outcomes` are both rejected.
+/// Conversely, `settlement_cap` is meaningless on any other payoff.
+fn check_payoff_terms(
+    payoff_type: &PayoffType,
+    strike: Option<&Price>,
+    settlement_cap: Option<&Price>,
+    outcomes: Option<&[Outcome]>,
+) -> Result<(), SeriesError> {
+    if *payoff_type != PayoffType::Linear {
+        return match settlement_cap {
+            Some(_) => Err(SeriesError::SettlementCapOnlyForLinear),
+            None => Ok(()),
+        };
+    }
+
+    let cap = settlement_cap.ok_or(SeriesError::LinearRequiresSettlementCap)?;
+    if cap.value() == 0 {
+        return Err(SeriesError::InvalidSettlementCap);
+    }
+    if outcomes.is_some() {
+        return Err(SeriesError::LinearRejectsOutcomes);
+    }
+    if strike.is_some() {
+        return Err(SeriesError::LinearRejectsStrike);
+    }
+    Ok(())
+}
+
+/// A scheduled series must have a window it can actually be traded in, and "already live" must
+/// have exactly one encoding (`None`). Otherwise the same market could be registered twice under
+/// two different ids, since `start_ns` is hashed into the id.
+fn check_start(start_ns: Option<u64>, expiry_ns: u64, now: u64) -> Result<(), SeriesError> {
+    let Some(start_ns) = start_ns else {
+        return Ok(());
+    };
+    if start_ns <= now {
+        return Err(SeriesError::StartNotInFuture);
+    }
+    if start_ns >= expiry_ns {
+        return Err(SeriesError::StartNotBeforeExpiry);
+    }
+    Ok(())
 }
 
 /// The trading rules a new series of `engine_id` is listed with: the engine's
@@ -67,25 +171,17 @@ fn engine_trading_rules(engine_id: Option<&EngineId>) -> Option<TradingRules> {
 #[must_use]
 pub fn add_series(params: AddSeriesParams) -> AddSeriesResult {
     let caller = msg_caller();
-    let caller_is_ctrl = is_controller(&caller);
 
-    let is_social_market = params.balance_domain == BalanceDomain::Social
-        && matches!(params.payout_unit, PayoutUnit::NonMonetary(_));
-
-    let tier = if caller_is_ctrl {
-        CreationTier::Creator
-    } else if let Some(ref eid) = params.engine_id {
-        if !has_engine_role_on(&caller, &EngineRole::Creator, eid) {
-            return Err(SeriesError::EngineRoleNotHeld).into();
-        }
-        CreationTier::Creator
-    } else if is_social_market {
-        CreationTier::Social
-    } else {
-        return Err(SeriesError::EngineIdRequired).into();
-    };
-
-    add_series_impl(params, caller, time(), &tier)
+    creator_tier(&caller, params.engine_id.as_ref())
+        .and_then(|tier| match tier {
+            Some(tier) => Ok(tier),
+            None if is_social_market(params.balance_domain, &params.payout_unit) => {
+                Ok(CreationTier::Social)
+            }
+            None => Err(SeriesError::EngineIdRequired),
+        })
+        .and_then(|tier| add_series_impl(params, caller, time(), &tier))
+        .into()
 }
 
 /// Inner implementation, separated from the IC update endpoint for testability.
@@ -96,7 +192,7 @@ fn add_series_impl(
     caller: Principal,
     now: u64,
     tier: &CreationTier,
-) -> AddSeriesResult {
+) -> Result<SeriesId, SeriesError> {
     let AddSeriesParams {
         underlying,
         balance_domain,
@@ -119,97 +215,36 @@ fn add_series_impl(
         locale,
     } = params;
 
-    // --- Social-domain invariants (apply regardless of tier) ---
-
-    let is_social_market = balance_domain == BalanceDomain::Social
-        && matches!(payout_unit, PayoutUnit::NonMonetary(_));
-
     if balance_domain == BalanceDomain::Social {
         if !matches!(payout_unit, PayoutUnit::NonMonetary(_)) {
-            return Err(SeriesError::SocialMarketRequiresNonMonetaryPayout).into();
+            return Err(SeriesError::SocialMarketRequiresNonMonetaryPayout);
         }
         if !is_all_restricted(&trading_access) {
-            return Err(SeriesError::SocialMarketMustBeRestricted).into();
+            return Err(SeriesError::SocialMarketMustBeRestricted);
         }
     }
 
-    // --- Tier-specific validation ---
-
-    match &tier {
+    match tier {
         CreationTier::Creator => {
-            if !is_social_market && payout_unit != PayoutUnit::usd() {
-                return Err(SeriesError::UnsupportedPayoutUnit).into();
+            if balance_domain != BalanceDomain::Social && payout_unit != PayoutUnit::usd() {
+                return Err(SeriesError::UnsupportedPayoutUnit);
             }
         }
-        CreationTier::Social => {
-            if let Err(e) = check_social_rate_limits(&caller, now) {
-                return Err(e).into();
-            }
-        }
+        CreationTier::Social => check_social_rate_limits(&caller, now)?,
     }
-
-    // --- Common validation ---
 
     if let PayoutUnit::NonMonetary(NonMonetaryUnit::Social(ref reward)) = payout_unit {
-        if let Err(e) = reward.validate() {
-            return Err(e).into();
-        }
+        reward.validate()?;
     }
 
-    if title.chars().count() > MAX_SERIES_TITLE_LEN {
-        return Err(SeriesError::TitleTooLong).into();
-    }
-
-    if description.plain.chars().count() > MAX_SERIES_DESCRIPTION_LEN {
-        return Err(SeriesError::DescriptionTooLong).into();
-    }
-
-    if resolution.clause.trim().is_empty() {
-        return Err(SeriesError::ResolutionClauseEmpty).into();
-    }
-
-    if resolution.clause.chars().count() > MAX_SERIES_RESOLUTION_CLAUSE_LEN {
-        return Err(SeriesError::ResolutionClauseTooLong).into();
-    }
-
-    if let Some(ref tag) = locale {
-        if !is_valid_locale(tag) {
-            return Err(SeriesError::InvalidLocale).into();
-        }
-    }
-
-    // Linear (forward/NDF/future) invariants: a `settlement_cap` is compulsory
-    // and must be strictly positive; the forward rate is the trade price, so a
-    // fixed `strike` and categorical `outcomes` are both rejected. Conversely,
-    // `settlement_cap` is meaningless on any non-`Linear` payoff.
-    if payoff_type == PayoffType::Linear {
-        match settlement_cap.as_ref() {
-            None => return Err(SeriesError::LinearRequiresSettlementCap).into(),
-            Some(cap) if cap.value() == 0 => return Err(SeriesError::InvalidSettlementCap).into(),
-            Some(_) => {}
-        }
-        if outcomes.is_some() {
-            return Err(SeriesError::LinearRejectsOutcomes).into();
-        }
-        if strike.is_some() {
-            return Err(SeriesError::LinearRejectsStrike).into();
-        }
-    } else if settlement_cap.is_some() {
-        return Err(SeriesError::SettlementCapOnlyForLinear).into();
-    }
-
-    // A scheduled series must have a window it can actually be traded in, and
-    // "already live" must have exactly one encoding (`None`). Otherwise the same
-    // market could be registered twice under two different ids, since `start_ns`
-    // is hashed into the id.
-    if let Some(start_ns) = start_ns {
-        if start_ns <= now {
-            return Err(SeriesError::StartNotInFuture).into();
-        }
-        if start_ns >= expiry_ns {
-            return Err(SeriesError::StartNotBeforeExpiry).into();
-        }
-    }
+    check_texts(&title, &description, &resolution, locale.as_ref())?;
+    check_payoff_terms(
+        &payoff_type,
+        strike.as_ref(),
+        settlement_cap.as_ref(),
+        outcomes.as_deref(),
+    )?;
+    check_start(start_ns, expiry_ns, now)?;
 
     let trading_access = if trading_access.is_empty() {
         vec![TradingAccess::Open]
@@ -264,7 +299,7 @@ fn add_series_impl(
         locale,
     };
 
-    let res = SERIES_STORE.with(|store| {
+    SERIES_STORE.with(|store| {
         let mut store = store.borrow_mut();
 
         if store.contains_key(&series_id) {
@@ -272,15 +307,14 @@ fn add_series_impl(
         }
 
         store.insert(series_id.clone(), series);
+        Ok(())
+    })?;
 
-        Ok(series_id)
-    });
-
-    if res.is_ok() && matches!(tier, CreationTier::Social) {
+    if matches!(tier, CreationTier::Social) {
         record_social_creation(&caller, now);
     }
 
-    res.into()
+    Ok(series_id)
 }
 
 /// Forks (clones) an existing series into a new restricted-access market.
@@ -302,41 +336,31 @@ fn add_series_impl(
 #[must_use]
 pub fn fork_series(params: ForkSeriesParams) -> AddSeriesResult {
     let caller = msg_caller();
-    let now = time();
-    let caller_is_ctrl = is_controller(&caller);
 
     if !is_all_restricted(&params.trading_access) {
         return Err(SeriesError::ForkMustBeRestricted).into();
     }
 
-    // Authorization tiering: resolve the tier before hitting the store.
-    // Rate limits for the Social tier are re-checked inside `fork_series_impl`
-    // so that unit tests exercising `_impl` directly still enforce them.
-    let tier = if caller_is_ctrl {
-        CreationTier::Creator
-    } else if let Some(ref eid) = params.engine_id {
-        if !has_engine_role_on(&caller, &EngineRole::Creator, eid) {
-            return Err(SeriesError::EngineRoleNotHeld).into();
-        }
-        CreationTier::Creator
-    } else {
-        // Non-controller, no engine_id: only permitted if the source is a
-        // social market.
-        let source_is_social = SERIES_STORE.with(|store| {
-            store.borrow().get(&params.source_series_id).map(|s| {
-                s.balance_domain == BalanceDomain::Social
-                    && matches!(s.payout_unit, PayoutUnit::NonMonetary(_))
-            })
-        });
+    // Rate limits for the Social tier are checked inside `fork_series_impl`, so that unit tests
+    // exercising `_impl` directly still enforce them.
+    creator_tier(&caller, params.engine_id.as_ref())
+        .and_then(|tier| tier.map_or_else(|| social_fork_tier(&params.source_series_id), Ok))
+        .and_then(|tier| fork_series_impl(params, caller, time(), &tier))
+        .into()
+}
 
-        match source_is_social {
-            Some(true) => CreationTier::Social,
-            Some(false) => return Err(SeriesError::EngineIdRequired).into(),
-            None => return Err(SeriesError::SourceSeriesNotFound).into(),
+/// The tier of a caller who names no engine: a fork of a social market is open to anyone.
+fn social_fork_tier(source_id: &SeriesId) -> Result<CreationTier, SeriesError> {
+    SERIES_STORE.with(|store| {
+        let store = store.borrow();
+        let source = store
+            .get(source_id)
+            .ok_or(SeriesError::SourceSeriesNotFound)?;
+        if !is_social_market(source.balance_domain, &source.payout_unit) {
+            return Err(SeriesError::EngineIdRequired);
         }
-    };
-
-    fork_series_impl(params, caller, now, &tier)
+        Ok(CreationTier::Social)
+    })
 }
 
 fn fork_series_impl(
@@ -344,14 +368,12 @@ fn fork_series_impl(
     caller: Principal,
     now: u64,
     tier: &CreationTier,
-) -> AddSeriesResult {
+) -> Result<SeriesId, SeriesError> {
     if matches!(tier, CreationTier::Social) {
-        if let Err(e) = check_social_rate_limits(&caller, now) {
-            return Err(e).into();
-        }
+        check_social_rate_limits(&caller, now)?;
     }
 
-    let res: Result<SeriesId, SeriesError> = SERIES_STORE.with(|store| {
+    let series_id = SERIES_STORE.with(|store| {
         let mut store = store.borrow_mut();
 
         let source = store
@@ -368,23 +390,7 @@ fn fork_series_impl(
             .unwrap_or_else(|| source.resolution.clone());
         let locale = params.locale.or_else(|| source.locale.clone());
 
-        if title.chars().count() > MAX_SERIES_TITLE_LEN {
-            return Err(SeriesError::TitleTooLong);
-        }
-        if description.plain.chars().count() > MAX_SERIES_DESCRIPTION_LEN {
-            return Err(SeriesError::DescriptionTooLong);
-        }
-        if resolution.clause.trim().is_empty() {
-            return Err(SeriesError::ResolutionClauseEmpty);
-        }
-        if resolution.clause.chars().count() > MAX_SERIES_RESOLUTION_CLAUSE_LEN {
-            return Err(SeriesError::ResolutionClauseTooLong);
-        }
-        if let Some(ref tag) = locale {
-            if !is_valid_locale(tag) {
-                return Err(SeriesError::InvalidLocale);
-            }
-        }
+        check_texts(&title, &description, &resolution, locale.as_ref())?;
 
         let fork_index = store
             .values()
@@ -451,13 +457,13 @@ fn fork_series_impl(
 
         store.insert(series_id.clone(), series);
         Ok(series_id)
-    });
+    })?;
 
-    if res.is_ok() && matches!(tier, CreationTier::Social) {
+    if matches!(tier, CreationTier::Social) {
         record_social_creation(&caller, now);
     }
 
-    res.into()
+    Ok(series_id)
 }
 
 /// Validates that the caller has not exceeded social market rate limits.
@@ -543,16 +549,9 @@ fn update_series_metadata_impl(
 ) -> Result<Series, SeriesError> {
     // Validate inputs before taking the store borrow.
     if let Some(ref description) = params.description {
-        if description.plain.chars().count() > MAX_SERIES_DESCRIPTION_LEN {
-            return Err(SeriesError::DescriptionTooLong);
-        }
+        check_description(description)?;
     }
-
-    if let Some(Some(ref tag)) = params.locale {
-        if !is_valid_locale(tag) {
-            return Err(SeriesError::InvalidLocale);
-        }
-    }
+    check_locale(params.locale.as_ref().and_then(Option::as_ref))?;
 
     SERIES_STORE.with(|store| {
         let mut store = store.borrow_mut();

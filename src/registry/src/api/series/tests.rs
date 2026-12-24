@@ -27,19 +27,19 @@ fn test_principal(id: u8) -> Principal {
 }
 
 fn add_as_creator(params: AddSeriesParams, caller: Principal, now: u64) -> AddSeriesResult {
-    add_series_impl(params, caller, now, &CreationTier::Creator)
+    add_series_impl(params, caller, now, &CreationTier::Creator).into()
 }
 
 fn add_as_social(params: AddSeriesParams, caller: Principal, now: u64) -> AddSeriesResult {
-    add_series_impl(params, caller, now, &CreationTier::Social)
+    add_series_impl(params, caller, now, &CreationTier::Social).into()
 }
 
 fn fork_as_creator(params: ForkSeriesParams, caller: Principal, now: u64) -> AddSeriesResult {
-    fork_series_impl(params, caller, now, &CreationTier::Creator)
+    fork_series_impl(params, caller, now, &CreationTier::Creator).into()
 }
 
 fn fork_as_social(params: ForkSeriesParams, caller: Principal, now: u64) -> AddSeriesResult {
-    fork_series_impl(params, caller, now, &CreationTier::Social)
+    fork_series_impl(params, caller, now, &CreationTier::Social).into()
 }
 
 fn base_params() -> AddSeriesParams {
