@@ -24,7 +24,6 @@ use crate::utils::{
 fn a_settlement_over_one_batch_finishes_without_another_call() {
     let env = TestSetup::with_icp();
     let user = test_user(54);
-    env.setup_vusd();
     env.deposit_collateral(
         user,
         "ICP",
