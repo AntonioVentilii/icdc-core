@@ -96,7 +96,7 @@ pub struct PnlAggregate {
     /// Number of settled positions and redemptions contributing to this
     /// aggregate.
     pub settled_count: u64,
-    /// Number of those settlements that were net positive (`cashflow_usd > 0`).
+    /// Number of those that were net positive (`cashflow_usd > 0`).
     /// Lets a front end derive an accuracy / win-rate without exposing the
     /// per-settlement breakdown.
     pub win_count: u64,
