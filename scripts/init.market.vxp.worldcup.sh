@@ -18,7 +18,7 @@
 
 # Capture the deck file (first positional) before utils.sh consumes "$@".
 DECK_FILE="${1:-}"
-if [[ -z "$DECK_FILE" || "$DECK_FILE" == -* || "$DECK_FILE" == "local" || "$DECK_FILE" == "staging" || "$DECK_FILE" == "ic" ]]; then
+if [[ -z "$DECK_FILE" || "$DECK_FILE" == -* ]]; then
   echo "Usage: $0 <markets-deck-json> [--local|--staging|--ic]" >&2
   echo "  deck rows must carry a 0-1 \`consensus\`; see vici-app/scripts/data/markets.deck-2026.json" >&2
   exit 1
@@ -60,7 +60,10 @@ resolve_maker_identity
 load_consensus_map "$DECK_FILE"
 echo "Loaded ${#CONSENSUS_BY_TITLE[@]} consensus entries from $DECK_FILE."
 
+TARGET_DOMAIN="opt variant { ViciXp }"
+
 # --- 1. FETCH + PARSE ACTIVE MARKETS ---
+trap cleanup_market_tmps EXIT
 fetch_and_parse_markets || exit 0
 
 # --- 2. SELECT DECK MARKETS (scalar, matched by title) ---
@@ -74,7 +77,6 @@ echo "Matched $NUM_MATCHED of $NUM_SCALAR scalar markets to the deck (deck-only;
 
 if [[ "$NUM_MATCHED" -eq 0 ]]; then
   echo "No deck markets present in the registry, nothing to seed. (Deploy the deck first.)"
-  cleanup_market_tmps
   exit 0
 fi
 
@@ -82,30 +84,17 @@ fi
 REQ_BASE_UNITS=$(compute_required_base_units "$VICI_XP_DECIMALS" "$NUM_MATCHED")
 echo "Required $VICI_XP_SYMBOL: $REQ_BASE_UNITS ledger base units"
 
-# --- 4. BALANCE CHECK (no faucet for VXP) ---
-echo "Checking balance..."
-CUR_BAL_BASE=$(read_ledger_balance "$VICI_XP_LEDGER" "$MY_PRINCIPAL")
-echo "Current balance: $CUR_BAL_BASE base units"
+# --- 4. BALANCE CHECK (no faucet for VXP) AND DEPOSIT ---
+deposit_vxp "$REQ_BASE_UNITS" "$TARGET_DOMAIN"
 
-if [[ "$CUR_BAL_BASE" -lt "$REQ_BASE_UNITS" ]]; then
-  echo "Error: Current balance ($CUR_BAL_BASE base units) is less than required ($REQ_BASE_UNITS base units). Please ensure you have sufficient $VICI_XP_SYMBOL tokens."
-  cleanup_market_tmps
-  exit 1
-fi
-echo "Balance sufficient ($CUR_BAL_BASE base units)."
-
-# --- 5. DEPOSIT COLLATERAL ---
-deposit_all_collateral "$VICI_XP_SYMBOL" "$VICI_XP_LEDGER" "$VICI_XP_TRANSFER_FEE" "opt variant { ViciXp }" "$CUR_BAL_BASE"
-
-# --- 6. PLACE ORDERS (consensus mid, deck markets only) ---
+# --- 5. PLACE ORDERS (consensus mid, deck markets only) ---
 for SID in "${MATCHED_SIDS[@]}"; do
   TITLE=$(get_title "$SID")
   CONS=${CONSENSUS_BY_TITLE["$TITLE"]}
   MID_VAL=$(consensus_to_mid "$CONS")
-  SPREAD_VAL=$(random_spread_val)
+  SPREAD_VAL=$(random_spread_val "$SID")
   echo "Processing Scalar Market: $TITLE ($SID), consensus $CONS => mid $MID_VAL"
   place_outcome_orders "$SID" "null" "$MID_VAL" "$SPREAD_VAL"
 done
 
-cleanup_market_tmps
 echo "Finished."

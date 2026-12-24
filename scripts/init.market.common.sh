@@ -36,7 +36,7 @@ resolve_maker_identity() {
 
 # Place a ladder of NUM_ORDERS_PER_SIDE buy + sell limit orders around MID_VAL.
 # Usage: place_outcome_orders SERIES_ID OUTCOME_ID MID_VAL SPREAD_VAL
-#   OUTCOME_ID is "null" for scalar (Binary/Call/Put) markets, else the id.
+#   OUTCOME_ID is "null" for scalar (Binary) markets, else the id.
 #   MID_VAL / SPREAD_VAL are in USD_DECIMALS minor units (0.5 => 5000 @ 4dp).
 place_outcome_orders() {
   local SID=$1
@@ -85,102 +85,52 @@ place_outcome_orders() {
   done
 }
 
-# Fetch the first 100 active series and parse them into temp files. Sets globals:
+# Fetch the first 100 series of the balance domain TARGET_DOMAIN that trade right now and parse them into temp files. Sets globals:
 #   TMP_TITLES TMP_SCALAR TMP_CAT_INFO  (temp file paths)
 #   NUM_SCALAR NUM_CATEGORICAL_OUTCOMES TOTAL_UNITS
-#   SCALAR_MARKETS  (newline-separated series ids of Binary/Call/Put markets)
+#   SCALAR_MARKETS  (newline-separated series ids of Binary markets)
 #   CAT_SERIES_IDS  (newline-separated series ids of Categorical markets)
+# TARGET_DOMAIN (e.g. 'opt variant { ViciXp }') is the domain the collateral is deposited in: it
+# backs orders in no other. Options are left out: the ladder sells as well as buys, and the clearing
+# refuses a short option until its margin engine runs.
 # Returns 1 (after cleanup) when there are no active markets.
 fetch_and_parse_markets() {
   echo "Fetching active markets from Registry..."
-  local NOW_NS
-  NOW_NS=$(date +%s%N)
-
   local ALL_SERIES
-  ALL_SERIES=$(dfx canister call registry list_series "(record { limit = opt 100 : opt nat64; cursor = null })" --network "$NETWORK") || {
+  ALL_SERIES=$(dfx canister call registry list_series_with "(record { tradeable_now = opt true; balance_domain = $TARGET_DOMAIN; pagination = opt record { limit = opt (100 : nat64); cursor = null } })" --query --output json --network "$NETWORK") || {
     echo "Failed to fetch series from Registry"
     exit 1
   }
-
-  # Insert record boundaries so awk can keep title/series_id/payoff together.
-  local PARSABLE_DATA="${ALL_SERIES//record \{/$'\n---RECORD---\n'}"
 
   TMP_TITLES=$(mktemp)
   TMP_SCALAR=$(mktemp)
   TMP_CAT_INFO=$(mktemp)
 
-  echo "$PARSABLE_DATA" | awk -v now="$NOW_NS" '
-BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
-{
-    # Update sid ONLY if found in this record
-    if (match($0, /series_id = "[^"]+"/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/series_id = "/, "", temp);
-        sub(/"/, "", temp);
-        sid = temp;
-        # Reset payoff when we find a new series_id
-        current_payoff = "";
-    }
-
-    # title extraction: find title = "..."
-    if (match($0, /title = "[^"]+"/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/title = "/, "", temp);
-        sub(/"/, "", temp);
-        title = temp;
-    } else title = "";
-
-    # expiry extraction: find expiry_ns = ...
-    if (match($0, /expiry_ns = [0-9_]+/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/expiry_ns = /, "", temp);
-        gsub("_", "", temp);
-        expiry = temp;
-    } else expiry = 0;
-
-    # payoff_type extraction: find variant { X }
-    if (match($0, /payoff_type = variant \{ [^}]+ \}/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/payoff_type = variant \{ /, "", temp);
-        sub(/ \}/, "", temp);
-        gsub(/^[ \t]+|[ \t]+$/, "", temp); # Trim
-        current_payoff = temp;
-    }
-
-    if (sid != "" && (expiry > now || expiry == 0)) {
-        if (title != "") print sid "|" title > "'"$TMP_TITLES"'"
-
-        if (current_payoff ~ /^(Binary|Call|Put)$/) {
-            print sid > "'"$TMP_SCALAR"'"
-        } else if (current_payoff == "Categorical") {
-            # id extraction (for outcomes) - look for " id =" (with space) to distinguish from series_id
-            outcomes_part = $0;
-            while (match(outcomes_part, / id = "[^"]+"/)) {
-                temp = substr(outcomes_part, RSTART, RLENGTH);
-                sub(/ id = "/, "", temp);
-                sub(/"/, "", temp);
-                oid = temp;
-                print sid, oid > "'"$TMP_CAT_INFO"'"
-                outcomes_part = substr(outcomes_part, RSTART + RLENGTH);
-            }
-        }
-    }
-}
-'
+  # An optional value comes as a list with nothing or one value in it, hence the flatten. The caller
+  # reads a refusal of this function as "no markets", so a failed parse ends the script here.
+  {
+    jq -r '.items[] | "\(.series_id)|\(.title | gsub("\n"; " "))"' <<<"$ALL_SERIES" >"$TMP_TITLES" &&
+      jq -r '.items[] | select(.payoff_type | has("Binary")) | .series_id' <<<"$ALL_SERIES" >"$TMP_SCALAR" &&
+      jq -r '.items[] | select(.payoff_type | has("Categorical")) | .series_id as $sid
+        | .outcomes | flatten[] | "\($sid) \(.id)"' <<<"$ALL_SERIES" >"$TMP_CAT_INFO"
+  } || {
+    echo "Failed to read the series of the Registry (is jq installed?)" >&2
+    exit 1
+  }
 
   NUM_SCALAR=$(wc -l <"$TMP_SCALAR" | tr -d '[:space:]')
   NUM_CATEGORICAL_OUTCOMES=$(wc -l <"$TMP_CAT_INFO" | tr -d '[:space:]')
   TOTAL_UNITS=$((NUM_SCALAR + NUM_CATEGORICAL_OUTCOMES))
 
   if [[ "$TOTAL_UNITS" -eq 0 ]]; then
-    echo "No active markets found in Registry."
+    echo "No active markets of that domain found in Registry."
     cleanup_market_tmps
     return 1
   fi
 
   echo "Found $NUM_SCALAR scalar markets and $NUM_CATEGORICAL_OUTCOMES categorical outcomes."
 
-  SCALAR_MARKETS=$(sort -u "$TMP_SCALAR" 2>/dev/null || true)
+  SCALAR_MARKETS=$(cat "$TMP_SCALAR")
   CAT_SERIES_IDS=$(awk '{print $1}' <"$TMP_CAT_INFO" | sort -u)
 }
 
@@ -190,8 +140,9 @@ get_title() {
   grep "^$SID|" "$TMP_TITLES" | head -n1 | cut -d'|' -f2- || echo "Unknown Market"
 }
 
+# Safe in an EXIT trap set before the fetch: a file not created yet has no path.
 cleanup_market_tmps() {
-  rm -f "$TMP_CAT_INFO" "$TMP_TITLES" "$TMP_SCALAR"
+  rm -f "${TMP_CAT_INFO:-}" "${TMP_TITLES:-}" "${TMP_SCALAR:-}"
 }
 
 # Echo the collateral required (in ledger base units) to back every ladder.
@@ -257,24 +208,52 @@ deposit_all_collateral() {
 })" --network "$NETWORK"
 }
 
-# Echo a random mid in USD_DECIMALS minor units, in [MID_MIN, MID_MAX] percent.
+# Checks that the maker holds REQ_BASE_UNITS of VXP, which no faucet gives out, and deposits the
+# whole balance in DOMAIN.
+# Usage: deposit_vxp REQ_BASE_UNITS DOMAIN
+deposit_vxp() {
+  local required=$1 domain=$2 balance
+  echo "Checking balance..."
+  balance=$(read_ledger_balance "$VICI_XP_LEDGER" "$MY_PRINCIPAL")
+  echo "Current balance: $balance base units"
+
+  if [[ "$balance" -lt "$required" ]]; then
+    echo "Error: Current balance ($balance base units) is less than required ($required base units). Please ensure you have sufficient $VICI_XP_SYMBOL tokens."
+    exit 1
+  fi
+  echo "Balance sufficient ($balance base units)."
+
+  deposit_all_collateral "$VICI_XP_SYMBOL" "$VICI_XP_LEDGER" "$VICI_XP_TRANSFER_FEE" "$domain" "$balance"
+}
+
+# Echo a number in [MIN, MAX] drawn from what it is for, so every run draws the same one. A second
+# run places again the orders that filled, and a new price would not fit with those still resting.
+# Usage: draw MIN MAX KEY...
+draw() {
+  local min=$1 max=$2 digest
+  shift 2
+  digest=$(printf '%s|' "$@" | openssl dgst -sha256 | grep -oE '[0-9a-f]{64}')
+  echo $((16#${digest:0:12} % (max - min + 1) + min))
+}
+
+# Echo the mid of a series in USD_DECIMALS minor units, in [MID_MIN, MID_MAX] percent.
 random_mid_val() {
-  echo $(((RANDOM % (MID_MAX - MID_MIN + 1) + MID_MIN) * (10 ** (USD_DECIMALS - 2))))
+  echo $(($(draw "$MID_MIN" "$MID_MAX" "$1" mid) * (10 ** (USD_DECIMALS - 2))))
 }
 
-# Echo a random outer spread in USD_DECIMALS minor units, in [SPREAD_MIN, SPREAD_MAX] percent.
+# Echo the outer spread of a series in USD_DECIMALS minor units, in [SPREAD_MIN, SPREAD_MAX] percent.
 random_spread_val() {
-  echo $(((RANDOM % (SPREAD_MAX - SPREAD_MIN + 1) + SPREAD_MIN) * (10 ** (USD_DECIMALS - 2))))
+  echo $(($(draw "$SPREAD_MIN" "$SPREAD_MAX" "$1" spread) * (10 ** (USD_DECIMALS - 2))))
 }
 
-# Seed every scalar (Binary/Call/Put) market with a random mid + spread ladder.
+# Seed every scalar (Binary) market with a random mid + spread ladder.
 place_scalar_orders_random() {
   local SID TITLE MID_VAL SPREAD_VAL
   for SID in $SCALAR_MARKETS; do
     TITLE=$(get_title "$SID")
     echo "Processing Scalar Market: $TITLE ($SID)"
-    MID_VAL=$(random_mid_val)
-    SPREAD_VAL=$(random_spread_val)
+    MID_VAL=$(random_mid_val "$SID")
+    SPREAD_VAL=$(random_spread_val "$SID")
     place_outcome_orders "$SID" "null" "$MID_VAL" "$SPREAD_VAL"
   done
 }
@@ -293,30 +272,31 @@ place_categorical_orders_random() {
     local TOTAL_WEIGHT=0
     local i W
     for ((i = 0; i < NUM_OUTCOMES; i++)); do
-      W=$((RANDOM % 100 + 1))
+      W=$(draw 1 100 "$SID" "weight $i")
       WEIGHTS+=("$W")
       TOTAL_WEIGHT=$((TOTAL_WEIGHT + W))
     done
 
-    # Normalize so they sum to 1.0 USD
+    # Every outcome gets 0.05, or an equal share when there are too many for that, and the weights
+    # share the rest: a floor applied after the weights would push the last mid below zero, and the
+    # clearing refuses bids that add up to more than 1.0.
     local MID_VALS=()
     local CURRENT_SUM=0
     local DECIMAL_FACTOR=$((10 ** USD_DECIMALS))
+    local FLOOR=$((5 * DECIMAL_FACTOR / 100))
+    ((FLOOR * NUM_OUTCOMES <= DECIMAL_FACTOR)) || FLOOR=$((DECIMAL_FACTOR / NUM_OUTCOMES))
     local M
     for ((i = 0; i < NUM_OUTCOMES; i++)); do
-      M=$((WEIGHTS[i] * DECIMAL_FACTOR / TOTAL_WEIGHT))
-      # Ensure at least 0.05 per outcome
-      [[ "$M" -lt $((5 * DECIMAL_FACTOR / 100)) ]] && M=$((5 * DECIMAL_FACTOR / 100))
+      M=$((FLOOR + WEIGHTS[i] * (DECIMAL_FACTOR - FLOOR * NUM_OUTCOMES) / TOTAL_WEIGHT))
       MID_VALS+=("$M")
       CURRENT_SUM=$((CURRENT_SUM + M))
     done
 
-    # Adjust the last one to perfectly sum to 1.0
-    local ADJUSTMENT=$((DECIMAL_FACTOR - CURRENT_SUM))
-    MID_VALS[NUM_OUTCOMES - 1]=$((MID_VALS[NUM_OUTCOMES - 1] + ADJUSTMENT))
+    # The last one takes what the divisions left out, so they sum to 1.0.
+    MID_VALS[NUM_OUTCOMES - 1]=$((MID_VALS[NUM_OUTCOMES - 1] + DECIMAL_FACTOR - CURRENT_SUM))
 
     # Pick a common spread for all outcomes in this series
-    SPREAD_VAL=$(random_spread_val)
+    SPREAD_VAL=$(random_spread_val "$SID")
 
     idx=0
     for OID in $OUTCOMES; do
