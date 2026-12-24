@@ -9,7 +9,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 - `SECOND_NS`, `MINUTE_NS`, `HOUR_NS`, `DAY_NS`: durations in nanoseconds. Never write `1_000_000_000` by hand.
 - `USD_DECIMALS`: decimals of internal USD accounting (4).
 - `BPS_BASE`, `DEFAULT_INSURANCE_FEE_RATIO`, `DEFAULT_PROTOCOL_FEE_RATIO`: basis points and default fees.
-- `MAX_SERIES_TITLE_LEN`, `MAX_SERIES_DESCRIPTION_LEN`, `MAX_SERIES_RESOLUTION_CLAUSE_LEN`, `MAX_LOCALE_LEN`, `MAX_REWARD_TITLE_LEN`, `MAX_REWARD_DESCRIPTION_LEN`, `MAX_ICON_URL_LEN`: input length limits.
+- `MAX_SERIES_TITLE_LEN`, `MAX_SERIES_DESCRIPTION_LEN`, `MAX_SERIES_RESOLUTION_CLAUSE_LEN`, `MAX_LOCALE_LEN`, `MAX_GROUP_NAME_LEN`, `MAX_REWARD_TITLE_LEN`, `MAX_REWARD_DESCRIPTION_LEN`, `MAX_ICON_URL_LEN`: input length limits.
 - `DEFAULT_SOCIAL_MAX_PER_HOUR`, `DEFAULT_SOCIAL_MAX_PER_USER`, `MAX_FORKS_PER_SOURCE_PER_USER`: defaults and rate limits.
 
 ### Types (`types/`, re-exported from `shared::types` unless the line says otherwise)
