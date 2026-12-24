@@ -139,6 +139,7 @@ cleanup_market_tmps() {
 }
 
 # Echo the collateral required (in ledger base units) to back every ladder.
+# Usage: compute_required_base_units DECIMALS
 # Usage: compute_required_base_units DECIMALS [UNITS]
 #   UNITS defaults to TOTAL_UNITS (all active markets); pass a smaller count when
 #   only seeding a subset (e.g. deck-only) so the collateral isn't over-sized.
@@ -200,14 +201,24 @@ deposit_all_collateral() {
 })" --network "$NETWORK"
 }
 
-# Echo a random mid in USD_DECIMALS minor units, in [MID_MIN, MID_MAX] percent.
-random_mid_val() {
-  echo $(((RANDOM % (MID_MAX - MID_MIN + 1) + MID_MIN) * (10 ** (USD_DECIMALS - 2))))
+# Echo a number in [MIN, MAX] drawn from what it is for, so every run draws the same one. A second
+# run places again the orders that filled, and a new price would not fit with those still resting.
+# Usage: draw MIN MAX KEY...
+draw() {
+  local min=$1 max=$2 digest
+  shift 2
+  digest=$(printf '%s|' "$@" | openssl dgst -sha256 | grep -oE '[0-9a-f]{64}')
+  echo $((16#${digest:0:12} % (max - min + 1) + min))
 }
 
-# Echo a random outer spread in USD_DECIMALS minor units, in [SPREAD_MIN, SPREAD_MAX] percent.
+# Echo the mid of a series in USD_DECIMALS minor units, in [MID_MIN, MID_MAX] percent.
+random_mid_val() {
+  echo $(($(draw "$MID_MIN" "$MID_MAX" "$1" mid) * (10 ** (USD_DECIMALS - 2))))
+}
+
+# Echo the outer spread of a series in USD_DECIMALS minor units, in [SPREAD_MIN, SPREAD_MAX] percent.
 random_spread_val() {
-  echo $(((RANDOM % (SPREAD_MAX - SPREAD_MIN + 1) + SPREAD_MIN) * (10 ** (USD_DECIMALS - 2))))
+  echo $(($(draw "$SPREAD_MIN" "$SPREAD_MAX" "$1" spread) * (10 ** (USD_DECIMALS - 2))))
 }
 
 # Seed every scalar (Binary) market with a random mid + spread ladder.
@@ -216,8 +227,8 @@ place_scalar_orders_random() {
   for SID in $SCALAR_MARKETS; do
     TITLE=$(get_title "$SID")
     echo "Processing Scalar Market: $TITLE ($SID)"
-    MID_VAL=$(random_mid_val)
-    SPREAD_VAL=$(random_spread_val)
+    MID_VAL=$(random_mid_val "$SID")
+    SPREAD_VAL=$(random_spread_val "$SID")
     place_outcome_orders "$SID" "null" "$MID_VAL" "$SPREAD_VAL"
   done
 }
@@ -236,7 +247,7 @@ place_categorical_orders_random() {
     local TOTAL_WEIGHT=0
     local i W
     for ((i = 0; i < NUM_OUTCOMES; i++)); do
-      W=$((RANDOM % 100 + 1))
+      W=$(draw 1 100 "$SID" "weight $i")
       WEIGHTS+=("$W")
       TOTAL_WEIGHT=$((TOTAL_WEIGHT + W))
     done
@@ -260,7 +271,7 @@ place_categorical_orders_random() {
     MID_VALS[NUM_OUTCOMES - 1]=$((MID_VALS[NUM_OUTCOMES - 1] + DECIMAL_FACTOR - CURRENT_SUM))
 
     # Pick a common spread for all outcomes in this series
-    SPREAD_VAL=$(random_spread_val)
+    SPREAD_VAL=$(random_spread_val "$SID")
 
     idx=0
     for OID in $OUTCOMES; do

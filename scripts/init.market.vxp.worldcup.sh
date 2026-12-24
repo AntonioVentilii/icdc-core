@@ -104,7 +104,7 @@ for SID in "${MATCHED_SIDS[@]}"; do
   TITLE=$(get_title "$SID")
   CONS=${CONSENSUS_BY_TITLE["$TITLE"]}
   MID_VAL=$(consensus_to_mid "$CONS")
-  SPREAD_VAL=$(random_spread_val)
+  SPREAD_VAL=$(random_spread_val "$SID")
   echo "Processing Scalar Market: $TITLE ($SID), consensus $CONS => mid $MID_VAL"
   place_outcome_orders "$SID" "null" "$MID_VAL" "$SPREAD_VAL"
 done

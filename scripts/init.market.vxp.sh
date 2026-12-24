@@ -5,7 +5,7 @@ source "$(dirname "$0")/init.common.sh"
 source "$(dirname "$0")/init.market.common.sh"
 
 # Seeds VXP (ViciXp domain) liquidity on the active Binary and Categorical markets
-# of that domain with a RANDOM mid.
+# of that domain with a mid drawn per market.
 # For consensus-driven mids (e.g. the Vici World Cup deck) see
 # init.market.vxp.worldcup.sh. Shared logic lives in init.market.common.sh.
 
