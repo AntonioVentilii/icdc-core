@@ -46,7 +46,7 @@ use crate::utils::{
 };
 
 #[test]
-fn list_collateral_assets_empty() {
+fn list_collateral_assets_returns_what_the_fixture_registers() {
     let env = TestSetup::with_all_ledgers();
     let user = test_user(50);
 
@@ -214,9 +214,6 @@ fn deposit_and_domain_isolation() {
     let user = test_user(54);
 
     let icp_ledger = env.ledgers["ICP"].canister_id();
-
-    // ICP is already registered by default, but we might want to update metrics if needed?
-    // Actually, TestSetup::default() already sets metrics. So we can just remove this.
 
     // 1.5 Approve Clearing to spend user's tokens
     let approve_params = ApproveArgs {

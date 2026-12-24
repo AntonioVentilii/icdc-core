@@ -1173,34 +1173,6 @@ mod tests {
     }
 
     #[test]
-    fn withdraw_fund_resilience_on_transfer_failure() {
-        let asset_id = AssetId::from("vUSD".to_owned());
-        let amount = 10_000; // $1
-
-        // Initialize treasury with $10
-        TREASURY.with(|f| {
-            let mut f = f.borrow_mut();
-            f.clear();
-            f.insert(asset_id.clone(), 100_000);
-        });
-
-        // Step 1: Deduct
-        let deduct_res = deduct_fund_balance_impl(&asset_id, amount, FundType::Treasury);
-        assert!(deduct_res.is_ok());
-
-        TREASURY.with(|f| {
-            assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 90_000);
-        });
-
-        // Step 2: In the new implementation we deliberately DO NOT rollback
-        // upon transfer error. The internal fund deduction stands and Phase B
-        // is not retried.
-        TREASURY.with(|f| {
-            assert_eq!(f.borrow().get(&asset_id).copied().unwrap(), 90_000);
-        });
-    }
-
-    #[test]
     fn only_deducted_unpaid_treasury_withdrawals_are_resent() {
         FUND_WITHDRAWAL_PLANS.with(|m| {
             let mut m = m.borrow_mut();

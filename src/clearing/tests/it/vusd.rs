@@ -3,12 +3,15 @@ use clearing::{
     api::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
         admin::{errors::RegisterIcrcAssetError, params::*, results::*},
-        collateral::{params::DepositCollateralParams, results::DepositCollateralResult},
+        collateral::{
+            errors::DepositCollateralError, params::DepositCollateralParams,
+            results::DepositCollateralResult,
+        },
         trade::{params::SubmitMatchedTradeParams, results::*},
     },
     types::user::{self, DepositId},
 };
-use shared::types::{BalanceDomain, CollateralAssetInfo, Price};
+use shared::types::{asset::errors::AssetError, BalanceDomain, CollateralAssetInfo, Price};
 
 use crate::utils::{
     assertions::assert_ok_value,
@@ -24,8 +27,15 @@ fn vusd_cannot_be_deposited() {
     let user = test_user(54);
 
     env.setup_vusd();
+    // Listed as collateral like any other asset, so that only the rule on the internal asset can
+    // refuse it.
+    env.rewrite_clearing_state(|state| {
+        let vusd = state.config.internal_ledger.clone();
+        state
+            .collateral_assets
+            .insert(VUSD_ASSET_ID.to_owned(), vusd);
+    });
 
-    // Try to deposit vUSD - should fail or be blocked by logic
     let deposit_res: DepositCollateralResult = env
         .clearing
         .update(
@@ -40,7 +50,15 @@ fn vusd_cannot_be_deposited() {
         )
         .unwrap();
 
-    assert!(matches!(deposit_res, DepositCollateralResult::Err(_)));
+    assert!(
+        matches!(
+            deposit_res,
+            DepositCollateralResult::Err(DepositCollateralError::Asset(
+                AssetError::UnsupportedAsset
+            ))
+        ),
+        "got {deposit_res:?}"
+    );
 }
 
 #[test]
@@ -81,7 +99,7 @@ fn complex_available_margin_check() {
     let series_id = env.add_binary_series("BTC", 1_000_000, BalanceDomain::Settlement);
 
     // 4. Open a position for User A (Maker)
-    // Buy 100 units at $0.50. Needs $100 margin.
+    // Buy 100 units at $0.50. Needs $50 margin.
     let matched_res: SubmitMatchedTradeResult = env
         .clearing
         .update(
@@ -112,22 +130,23 @@ fn complex_available_margin_check() {
             domain: Some(BalanceDomain::Settlement),
         },),
     ));
-    if let GetAccountStateResult::Ok(resp) = state_final {
-        assert_eq!(
-            resp.state.get_cash_balance_usd(BalanceDomain::Settlement),
-            0,
-            "Cash balance should be 0 (no deduction for margin in new model)"
-        );
-        assert_eq!(
-            resp.total_equity_usd, 2_205_000,
-            "Total equity should match ICP value minus haircut"
-        );
-        // Available margin: 220.5 (equity) - 50 (reserved) = 170.5
-        assert_eq!(
-            resp.available_margin_usd, 1_705_000,
-            "Available margin calculation mismatch"
-        );
-    }
+    let GetAccountStateResult::Ok(resp) = state_final else {
+        panic!("Expected the account state, got: {state_final:?}");
+    };
+    assert_eq!(
+        resp.state.get_cash_balance_usd(BalanceDomain::Settlement),
+        0,
+        "Cash balance should be 0 (no deduction for margin in new model)"
+    );
+    assert_eq!(
+        resp.total_equity_usd, 2_205_000,
+        "Total equity should match ICP value minus haircut"
+    );
+    // Available margin: 220.5 (equity) - 50 (reserved) = 170.5
+    assert_eq!(
+        resp.available_margin_usd, 1_705_000,
+        "Available margin calculation mismatch"
+    );
 }
 
 #[test]

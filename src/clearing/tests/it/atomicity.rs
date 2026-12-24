@@ -4,7 +4,7 @@ use clearing::{
         account::{params::GetAccountStateParams, results::GetAccountStateResult},
         trade::{errors::TradeError, params::*, results::*},
     },
-    types::{margin::Position, user::User},
+    types::{errors::CommonError, margin::Position, user::User},
 };
 use shared::types::{BalanceDomain, Price};
 
@@ -39,8 +39,8 @@ fn atomicity_one_sided_insolvency() {
     let series_id = env.add_binary_series("BTC", 1_000_000, BalanceDomain::Settlement);
 
     // 3. Attempt a trade where User B is insolvent
-    // Buy 100 at $1.00 = $100 margin each.
-    // User A (Buyer) has $100, User B (Seller) has $0 in clearing.
+    // Buy 100 at $0.50 = $50 margin each.
+    // User A (Buyer) has $147, User B (Seller) has $0 in clearing.
     let params = SubmitMatchedTradeParams {
         trade_id: "trade_fail".to_owned().into(),
         series_id: series_id.clone(),
@@ -131,18 +131,21 @@ fn atomicity_self_trading() {
         seller_unblock_amount: None,
     };
 
-    let _: SubmitMatchedTradeResult = assert_ok_value(env.clearing.update(
+    let res: SubmitMatchedTradeResult = assert_ok_value(env.clearing.update(
         env.controller,
         "submit_matched_trade",
         (params,),
     ));
+    assert!(
+        matches!(
+            res,
+            SubmitMatchedTradeResult::Err(TradeError::SelfTradingNotAllowed)
+        ),
+        "got {res:?}"
+    );
 
     let positions: Vec<Position> = assert_ok_value(env.clearing.query(user_a, "get_positions", ()));
-
-    assert!(
-        positions.iter().all(|p| p.net_qty == 0),
-        "Self-trading should result in net zero qty"
-    );
+    assert!(positions.is_empty(), "got {positions:?}");
 }
 
 #[test]
@@ -173,7 +176,7 @@ fn atomicity_invalid_params() {
         .clearing
         .update(env.controller, "submit_matched_trade", (params_zero_qty,))
         .unwrap();
-    assert!(matches!(res_zero, SubmitMatchedTradeResult::Err(_)));
+    assert_invalid_input(&res_zero, "Quantity must be positive");
 
     // Case 2: Zero Price
     let params_zero_price = SubmitMatchedTradeParams {
@@ -193,7 +196,20 @@ fn atomicity_invalid_params() {
         .update(env.controller, "submit_matched_trade", (params_zero_price,))
         .unwrap();
 
-    assert!(matches!(res_price, SubmitMatchedTradeResult::Err(_)));
+    assert_invalid_input(&res_price, "Price must be positive");
+}
+
+/// The parties of these trades hold no collateral, so a refusal alone could be the margin check:
+/// the reason is asserted.
+fn assert_invalid_input(res: &SubmitMatchedTradeResult, reason: &str) {
+    assert!(
+        matches!(
+            res,
+            SubmitMatchedTradeResult::Err(TradeError::Common(CommonError::InvalidInput(message)))
+                if message == reason
+        ),
+        "got {res:?}"
+    );
 }
 
 /// A matched trade submitted by a venue is bounded like a limit order: an

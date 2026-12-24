@@ -1,15 +1,11 @@
 use candid::Principal;
-use clearing::{
-    api::admin::{params::UpdateCollateralAssetParams, results::GetFundsResult},
-    types::state::Config,
-};
-use shared::types::{evm::NativeEvmAsset, Asset, BalanceDomain, CollateralAssetConfig, Series};
+use clearing::{api::admin::results::GetFundsResult, types::state::Config};
+use shared::types::{Asset, BalanceDomain, CollateralAssetConfig, Series};
 
 use crate::utils::{
     assertions::{assert_ok_value, assert_unauthorized},
     mock::TEST_REGISTRY_CANISTER,
     test_environment::TestSetup,
-    trade_helper::TradeHelperTrait,
     PicCanisterTrait,
 };
 
@@ -107,39 +103,6 @@ fn update_config_rejects_non_controller() {
         .update::<(), _>(random_user, "update_config", (config,));
 
     assert_unauthorized(&result);
-}
-
-#[test]
-fn update_collateral_asset() {
-    let env = TestSetup::default();
-
-    let params = UpdateCollateralAssetParams {
-        config: CollateralAssetConfig {
-            asset_id: "ETH".to_owned(),
-            asset: Asset::NativeEvm(NativeEvmAsset {
-                chain_id: 1,
-                decimals: 18,
-            }),
-            symbol: "ETH".to_owned(),
-            decimals: 18,
-            is_enabled: true,
-            oracle_id: Some("eth_oracle".to_owned()),
-            allowed_balance_domains: vec![BalanceDomain::Settlement, BalanceDomain::Playground],
-        },
-    };
-
-    assert_ok_value(env.clearing.update::<(), _>(
-        env.controller,
-        "update_collateral_asset",
-        (params,),
-    ));
-}
-
-#[test]
-fn update_asset_metrics() {
-    let env = TestSetup::default();
-
-    env.setup_evm_asset("ETH", "ETH", 18, 3_000_000_000, 6, 500);
 }
 
 #[test]

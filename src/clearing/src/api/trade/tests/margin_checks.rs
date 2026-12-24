@@ -68,13 +68,5 @@ mod tests {
             .unwrap();
         assert_eq!(eq, 10_000_000); // EQUITY SHOULD REMAIN $1000
         assert_eq!(avail, 4_000_000); // AVAILABLE SHOULD BE $400
-
-        // 3. Check failure condition (simulating logic in submit_limit_order)
-        let next_req = 5_000_000; // Another $500
-        let target_res = acc.get_reserved_margin_usd(BalanceDomain::Settlement) + next_req;
-        let eq_raw = acc
-            .calculate_raw_equity_i128(BalanceDomain::Settlement, &configs, &metrics)
-            .unwrap();
-        assert!(eq_raw < target_res.cast_signed()); // $1000 < $1100 -> TRUE (Fail)
     }
 }

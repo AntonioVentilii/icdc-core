@@ -3,7 +3,7 @@ use shared::types::{BalanceDomain, OutcomeId, Series, SeriesId, SettlementInput}
 
 use crate::{
     api::settlement::api::{apply_settlement_accounting_logic, prepare_settlement_impl},
-    memory::{ACCOUNT_STATES, POSITIONS},
+    memory::{ACCOUNT_STATES, EVENTS, POSITIONS, SETTLEMENT_LEADERBOARD},
     trade::{service::execute_trade_impl, types::ExecuteTradeParams},
     types::{margin::AccountState, user::User},
 };
@@ -19,6 +19,8 @@ pub(crate) fn setup_test_state(users_with_balances: Vec<(User, u128)>) {
         }
     });
     POSITIONS.with(|p| p.borrow_mut().clear());
+    EVENTS.with(|events| events.borrow_mut().clear());
+    SETTLEMENT_LEADERBOARD.with(|index| index.borrow_mut().clear());
 }
 
 pub(crate) fn execute_trade_checked(series: &Series, params: ExecuteTradeParams) {

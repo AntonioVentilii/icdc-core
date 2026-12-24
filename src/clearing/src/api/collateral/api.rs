@@ -681,10 +681,7 @@ pub fn list_collateral_assets() -> Vec<CollateralAssetInfo> {
 #[cfg(test)]
 mod tests {
     use candid::{Nat, Principal};
-    use shared::{
-        constants::{BPS_BASE, USD_DECIMALS},
-        types::{Asset, BalanceDomain, CollateralAssetConfig},
-    };
+    use shared::types::{Asset, BalanceDomain, CollateralAssetConfig};
 
     use super::{
         ensure_withdrawal_retry_matches, pending_resend, release_reservation,
@@ -798,43 +795,6 @@ mod tests {
             ensure_withdrawal_retry_matches(&plan, &asset, &Nat::from(RESERVED + 1)),
             Err(WithdrawCollateralError::WithdrawalIdInUse { .. })
         ));
-    }
-
-    #[test]
-    fn withdrawal_value_calculation_with_haircut() {
-        let amount_u128 = 100_000_000_u128; // 1 ICP (8 decimals)
-        let price_value = 10_000_000_u128; // $10 (6 decimals)
-        let price_decimals = 6_u32;
-        let asset_decimals = 8_u32;
-        let target_decimals = u32::from(USD_DECIMALS);
-        let haircut_bps = 1000_u16; // 10% haircut
-
-        // Manual calculation:
-        // Market value = (1e8 * 10e6) / 10^(8+6-6) = 1e14 / 1e8 = 1e6 ($1 USD, wait)
-        // No, 1 ICP * $10 = $10 USD.
-        // numerator = 1e8 * 10e6 = 1e15.
-        // divisor = 10^(8+6-target) with target = `USD_DECIMALS`.
-
-        // With 10% haircut, value is 9 USD in `USD_DECIMALS` base units.
-
-        let haircut_multiplier = u128::from(BPS_BASE).saturating_sub(u128::from(haircut_bps));
-
-        let numerator =
-            Nat::from(amount_u128) * Nat::from(price_value) * Nat::from(haircut_multiplier);
-
-        let total_source_decimals = asset_decimals + price_decimals;
-
-        let value_usd_nat = if total_source_decimals >= target_decimals {
-            let divisor = Nat::from(BPS_BASE)
-                * Nat::from(10_u128.pow(total_source_decimals - target_decimals));
-            numerator / divisor
-        } else {
-            let multiplier = Nat::from(10_u128.pow(target_decimals - total_source_decimals));
-            (numerator * multiplier) / Nat::from(BPS_BASE)
-        };
-
-        let value_usd: u128 = value_usd_nat.0.try_into().unwrap();
-        assert_eq!(value_usd, 90_000); // $9 USD
     }
 
     #[test]
