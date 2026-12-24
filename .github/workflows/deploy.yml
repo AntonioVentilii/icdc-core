@@ -199,7 +199,7 @@ jobs:
           done
           echo "::warning::Release $TAG could not be read, so its notes do not record the installed module hashes. Copy the table from the deploy job summary of this run into the release notes before the run expires."
 
-  # A failed automatic deploy leaves the network on older code with nothing else to
+  # A failed automatic deploy leaves canisters on older code with nothing else to
   # say so, so it opens an issue, or comments on the open one. A separate job, so the
   # issues token never shares a job with the deploy secret.
   report-failure:
@@ -218,7 +218,7 @@ jobs:
         run: |
           title="Deploy to ${ENVIRONMENT:-unknown} is failing"
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          body="The deploy of \`$GIT_REF\` (${GITHUB_SHA:0:12}) to \`${ENVIRONMENT:-unknown}\` failed: $run_url. The network still runs the code of the last successful deploy. The run summary says what stopped it. If a Candid interface breaks the installed one, check who calls it, then run Deploy by hand with force for this environment. Close this issue once a deploy succeeds."
+          body="The deploy of \`$GIT_REF\` (${GITHUB_SHA:0:12}) to \`${ENVIRONMENT:-unknown}\` failed: $run_url. The run summary says what stopped it, and its table of module hashes what each canister runs now: nothing changed if the Candid check stopped the run, but one that failed later may have upgraded some canisters. If a Candid interface breaks the installed one, check who calls it, then run Deploy by hand with force for this environment. Close this issue once a deploy succeeds."
           existing="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "in:title \"$title\"" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --repo "$GITHUB_REPOSITORY" --body "$body"
