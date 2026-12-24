@@ -142,7 +142,7 @@ dfx canister call clearing update_asset_price "(record {
 #    here is unnecessary. Call update_asset_metrics yourself only if ops tooling wants a row.
 if [[ -n "$VUSD_LEDGER" ]]; then
   # 7. Add Clearing as controller of vUSD Ledger
-  echo "Guaranteeing Clearing canister as controller of $VUSD_SYMBOL Ledger..."
+  echo "Guaranteeing Clearing canister as controller of the vUSD ledger..."
   # Fetch current controllers and add clearing if not already present
   CURRENT_CONTROLLERS=$(dfx canister status "$VUSD_LEDGER" --network "$NETWORK" | grep "Controllers:" | cut -d: -f2)
   if [[ ! "$CURRENT_CONTROLLERS" == *"$CLEARING_CANISTER"* ]]; then

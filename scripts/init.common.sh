@@ -50,7 +50,6 @@ export VICI_XP_TRANSFER_FEE=1
 # vUSD Configuration
 VUSD_LEDGER_ID=$(dfx canister id ledger --network "$NETWORK" 2>/dev/null)
 if [[ -n "$VUSD_LEDGER_ID" ]]; then
-  export VUSD_SYMBOL="vUSD"
   export VUSD_LEDGER="$VUSD_LEDGER_ID"
 fi
 
