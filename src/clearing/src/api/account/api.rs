@@ -1,10 +1,12 @@
-use core::{cell::RefCell, cmp::Ordering};
+use core::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use candid::Principal;
 use ic_cdk::api::msg_caller;
 use ic_cdk_macros::{query, update};
-use shared::types::{AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig, OutcomeId};
+use shared::types::{
+    AssetId, AssetMetrics, BalanceDomain, CollateralAssetConfig, OutcomeId, SeriesId,
+};
 
 use super::{
     errors::AccountStateError,
@@ -164,11 +166,12 @@ pub fn get_position(params: GetPositionParams) -> Option<Position> {
 #[must_use]
 pub fn get_positions() -> Vec<Position> {
     let caller: User = msg_caller().into();
-    POSITIONS.with(|positions: &RefCell<PositionsMap>| {
+    // Positions are keyed by user first, so the caller's are one run of the map.
+    POSITIONS.with(|positions| {
         positions
             .borrow()
-            .iter()
-            .filter(|((u, _, _), _)| *u == caller)
+            .range((caller, SeriesId::from(String::new()), None)..)
+            .take_while(|((user, _, _), _)| *user == caller)
             .map(|(_, position)| position.clone())
             .collect()
     })
@@ -329,8 +332,6 @@ fn aggregate_total_equity_impl(
 
 #[cfg(test)]
 mod tests {
-    use shared::types::SeriesId;
-
     use super::*;
 
     fn principal(n: u8) -> Principal {
