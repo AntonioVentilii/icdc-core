@@ -18,7 +18,7 @@
 
 # Capture the deck file (first positional) before utils.sh consumes "$@".
 DECK_FILE="${1:-}"
-if [[ -z "$DECK_FILE" || "$DECK_FILE" == -* || "$DECK_FILE" == "local" || "$DECK_FILE" == "staging" || "$DECK_FILE" == "ic" ]]; then
+if [[ -z "$DECK_FILE" || "$DECK_FILE" == -* ]]; then
   echo "Usage: $0 <markets-deck-json> [--local|--staging|--ic]" >&2
   echo "  deck rows must carry a 0-1 \`consensus\`; see vici-app/scripts/data/markets.deck-2026.json" >&2
   exit 1
