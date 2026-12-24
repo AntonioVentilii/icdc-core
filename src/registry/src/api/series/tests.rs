@@ -190,6 +190,28 @@ fn creator_can_create_series_with_valid_locale() {
     assert_eq!(stored.locale.as_deref(), Some("it-IT"));
 }
 
+/// What a series says about itself is not part of its identity: the same contract under another
+/// title, description or locale is the same series.
+#[test]
+fn texts_and_locale_do_not_make_another_series() {
+    cleanup();
+    let caller = test_principal(1);
+    assert!(matches!(
+        add_as_creator(base_params(), caller, 1_000_000_000),
+        AddSeriesResult::Ok(_)
+    ));
+
+    let mut renamed = base_params();
+    renamed.title = "Another title".to_owned();
+    renamed.description = Description::plain("Another description");
+    renamed.locale = Some("it-IT".to_owned());
+
+    assert!(matches!(
+        add_as_creator(renamed, caller, 1_000_000_000),
+        AddSeriesResult::Err(SeriesError::SeriesAlreadyExists)
+    ));
+}
+
 #[test]
 fn creator_rejects_malformed_locale() {
     cleanup();
