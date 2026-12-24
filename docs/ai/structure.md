@@ -79,6 +79,6 @@ No new top-level folder, crate or `api/` domain without asking.
 
 ## Dependency direction
 
-Inside a canister crate: `lib.rs` → `api/` → domain modules (`trade/`, `account/`, `payoffs/`, `assets/`) → `types/`, `utils/`, `memory.rs` → `shared`. Lower layers must not import from `api/`. Today some do, and new code must not add to it: the ones the gate tolerates are the `BASELINE` of `scripts/lint.layering.sh`. An error or type a lower layer needs belongs in `types/`.
+Inside a canister crate: `lib.rs` → `api/` → domain modules (`trade/`, `account/`, `payoffs/`, `assets/`) → `types/`, `utils/`, `memory.rs` → `shared`. Lower layers must not import from `api/`. Today some do, and new code must not add to it: the ones the gate tolerates are the `BASELINE` of `scripts/lint.layering.sh`. The gate does not look at `risk/` yet, whose modules take their errors from `api/`; the rule holds there all the same. An error or type a lower layer needs belongs in `types/`.
 
 Migration code is quarantined: only `restore_state` calls it, and nothing in `api/` imports it. The runtime domain migration (moving a user between balance domains) is a product feature in `api/migration/`, not upgrade plumbing.

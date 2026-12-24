@@ -259,7 +259,7 @@ where, and does not repeat the figure.
 | Function length (`too_many_lines`)                            | `too-many-lines-threshold` in `clippy.toml`                                                                    | The value set there                                                                                                                   |
 | Cognitive complexity (`cognitive_complexity`)                 | `cognitive-complexity-threshold` in `clippy.toml`                                                              | The value set there                                                                                                                   |
 | Duplicated Rust code (`jscpd`)                                | `.jscpd.json`, run by `scripts/lint.duplication.sh`                                                            | The `threshold` set there, a share of the lines; list the clones with `npx jscpd --reporters console`                                 |
-| Lower layers of the clearing importing `api/`                 | `scripts/lint.layering.sh`                                                                                     | The files in its `BASELINE`; the script fails when one is clean and still listed                                                      |
+| Lower layers of the clearing importing `api/`                 | `scripts/lint.layering.sh`                                                                                     | The files in its `BASELINE`; the script fails when one is clean and still listed. `risk/` is not covered yet                          |
 
 ## 7. After CI fails
 

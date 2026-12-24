@@ -38,8 +38,14 @@ type ListSeriesParams = record {
   `list_series` / `list_series_with` behavior is preserved for all current
   callers. The field is additive and optional.
 
-Both `list_series` and `list_series_with` are unchanged in signature
-(`ListSeriesParams` is the carrier); they remain `query`. Pagination is
+A scheduled series (`start_ns` in the future) is unexpired and cannot trade yet.
+`tradeable_now`, added to the same record later, leaves it out too: it is the
+filter of a "currently tradeable" list, and `only_unexpired` the one of a list
+that also shows what is coming.
+
+Both `list_series` and `list_series_with` are unchanged in signature: the field
+travels in `ListSeriesParams`, which `list_series_with` takes, and `list_series`
+takes only a pagination. They remain `query`. Pagination is
 unchanged (cursor over the `SeriesId`-ordered `BTreeMap`).
 
 The registry owns `expiry_ns`, so this half is entirely self-contained.
@@ -113,9 +119,9 @@ is strictly better than the previous "fetch everything + scan the log" path.
    regenerates its own).
 2. Flow lite-fetch:
    - `registry.list_series_with({ balance_domain, payoff_type = Binary,
-only_unexpired = opt true, pagination })`
+tradeable_now = opt true, pagination })`
    - `clearing.list_settled_series({ balance_domain, ... })` → build a `Set`
-   - candidate set = open/unexpired page minus settled ids.
+   - candidate set = that page minus settled ids.
 3. Drop the activity-log-derived resolution map entirely.
 
 ## Tests

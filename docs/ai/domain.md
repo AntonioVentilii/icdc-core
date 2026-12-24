@@ -25,7 +25,7 @@ Never perform an `await` between validation and mutation if that can leave the s
 
 - **No swaps.** The clearing never swaps or bridges assets. It holds, values and transfers the collateral users deposited.
 - **Vault-backed accounting.** Internal USD balances are claims on the total value of the assets in the vault.
-- **Deterministic withdrawals.** Withdrawals are paid in available vault assets by a stable-first waterfall.
+- **Deterministic withdrawals.** A withdrawal pays the asset it asks for, out of the caller's balance of that asset, or is refused; nothing picks another one.
 
 ## 4. The internal USD ledger (vUSD)
 
