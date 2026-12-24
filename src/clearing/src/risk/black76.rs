@@ -286,7 +286,7 @@ mod tests {
     use OptionKind::{Call, Put};
 
     use super::{Black76, Black76Error, OptionKind, MAX_ITERATIONS, MAX_STDEV};
-    use crate::risk::fixed::{Fixed, FixedError, SCALE};
+    use crate::risk::fixed::{tests::assert_close, Fixed, FixedError, SCALE};
 
     /// Forwards from a currency worth less than a cent to a coin worth a hundred thousand.
     const FORWARDS: [i128; 4] = [
@@ -342,15 +342,6 @@ mod tests {
     /// plus two raw units.
     fn price_tolerance(forward: i128, strike: i128) -> i128 {
         forward.max(strike) / 20_000_000_000 + 2
-    }
-
-    fn assert_close(actual: Fixed, expected_raw: i128, tolerance_raw: i128) {
-        let diff = (actual.raw() - expected_raw).abs();
-        assert!(
-            diff <= tolerance_raw,
-            "expected {expected_raw}, got {}, diff {diff} above {tolerance_raw}",
-            actual.raw()
-        );
     }
 
     #[test]

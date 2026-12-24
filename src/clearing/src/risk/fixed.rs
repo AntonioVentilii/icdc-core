@@ -301,12 +301,13 @@ impl fmt::Display for Fixed {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use shared::types::DecimalValue;
 
     use super::{Fixed, FixedError, SCALE};
 
-    fn approx(actual: Fixed, expected_raw: i128, tolerance_raw: i128) {
+    /// Shared by the tests of the risk maths: `actual` within `tolerance_raw` of `expected_raw`.
+    pub(crate) fn assert_close(actual: Fixed, expected_raw: i128, tolerance_raw: i128) {
         let diff = (actual.raw() - expected_raw).abs();
         assert!(
             diff <= tolerance_raw,
@@ -385,23 +386,23 @@ mod tests {
 
     #[test]
     fn ln_matches_known_values() {
-        approx(Fixed::from_int(2).ln().unwrap(), 693_147_180_560, 2);
+        assert_close(Fixed::from_int(2).ln().unwrap(), 693_147_180_560, 2);
         // ln(10) = 2.302585092994046
-        approx(Fixed::from_int(10).ln().unwrap(), 2_302_585_092_994, 10);
+        assert_close(Fixed::from_int(10).ln().unwrap(), 2_302_585_092_994, 10);
         // ln(0.5) = -0.693147180559945
-        approx(
+        assert_close(
             Fixed::from_raw(SCALE / 2).ln().unwrap(),
             -693_147_180_560,
             2,
         );
         // ln(1.01) = 0.009950330853168
-        approx(
+        assert_close(
             Fixed::from_raw(1_010_000_000_000).ln().unwrap(),
             9_950_330_853,
             10,
         );
         // ln(0.99) = -0.010050335853501
-        approx(
+        assert_close(
             Fixed::from_raw(990_000_000_000).ln().unwrap(),
             -10_050_335_854,
             10,
@@ -427,7 +428,7 @@ mod tests {
         for (x, expected) in cases {
             // 10^-11, absolute for a negative argument and relative for a positive one.
             let tolerance = (expected / 100_000_000_000).max(10);
-            approx(Fixed::from_raw(x).exp().unwrap(), expected, tolerance);
+            assert_close(Fixed::from_raw(x).exp().unwrap(), expected, tolerance);
         }
         assert_eq!(Fixed::ZERO.exp().unwrap(), Fixed::ONE);
     }
@@ -448,7 +449,7 @@ mod tests {
             let value = Fixed::from_raw(raw);
             let round_trip = value.ln().unwrap().exp().unwrap();
             // The error of ln, below 10^-10, becomes a relative error of the same size.
-            approx(round_trip, raw, raw / 10_000_000_000 + 2);
+            assert_close(round_trip, raw, raw / 10_000_000_000 + 2);
         }
     }
 
