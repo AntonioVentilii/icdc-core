@@ -1,10 +1,3 @@
-/// 1 KiB in bytes (1024)
-pub const KIB: u64 = 1024;
-/// 1 MiB in bytes (1024 * 1024)
-pub const MIB: u64 = 1024 * KIB;
-/// 1 GiB in bytes (1024 * 1024 * 1024)
-pub const GIB: u64 = 1024 * MIB;
-
 /// Number of nanoseconds in one second
 pub const SECOND_NS: u64 = 1_000_000_000;
 /// Number of nanoseconds in one minute
@@ -13,9 +6,6 @@ pub const MINUTE_NS: u64 = 60 * SECOND_NS;
 pub const HOUR_NS: u64 = 60 * MINUTE_NS;
 /// Number of nanoseconds in one day
 pub const DAY_NS: u64 = 24 * HOUR_NS;
-/// Number of nanoseconds in 30 days
-pub const MONTH_NS: u64 = 30 * DAY_NS;
-
 /// The canonical number of decimals for internal USD accounting.
 pub const USD_DECIMALS: u8 = 4;
 
@@ -31,11 +21,6 @@ pub const MAX_SERIES_RESOLUTION_CLAUSE_LEN: usize = 1024;
 /// `"en-US"`, `"zh-Hant-HK"`). 16 chars comfortably fits language + script +
 /// region tags without enabling abuse vectors.
 pub const MAX_LOCALE_LEN: usize = 16;
-/// The default locale assumed for a series when none is provided.
-///
-/// Consumers SHOULD treat `Series::locale == None` as if it were
-/// [`DEFAULT_LOCALE`].
-pub const DEFAULT_LOCALE: &str = "en";
 
 /// Maximum length of a social reward title in characters.
 pub const MAX_REWARD_TITLE_LEN: usize = 64;

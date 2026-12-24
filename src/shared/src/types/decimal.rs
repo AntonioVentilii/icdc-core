@@ -18,9 +18,3 @@ impl DecimalValue {
         Self { value, decimals }
     }
 }
-
-impl From<(u128, u8)> for DecimalValue {
-    fn from((value, decimals): (u128, u8)) -> Self {
-        Self::new(value, decimals)
-    }
-}

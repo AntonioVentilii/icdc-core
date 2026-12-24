@@ -44,12 +44,6 @@ pub enum AllowedBalanceDomainsError {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllowedBalanceDomains(Vec<BalanceDomain>);
 
-impl Default for AllowedBalanceDomains {
-    fn default() -> Self {
-        Self(vec![BalanceDomain::Settlement, BalanceDomain::Playground])
-    }
-}
-
 impl TryFrom<Vec<BalanceDomain>> for AllowedBalanceDomains {
     type Error = AllowedBalanceDomainsError;
 
@@ -65,24 +59,6 @@ impl TryFrom<Vec<BalanceDomain>> for AllowedBalanceDomains {
 impl From<AllowedBalanceDomains> for Vec<BalanceDomain> {
     fn from(value: AllowedBalanceDomains) -> Self {
         value.0
-    }
-}
-
-impl AsRef<[BalanceDomain]> for AllowedBalanceDomains {
-    fn as_ref(&self) -> &[BalanceDomain] {
-        &self.0
-    }
-}
-
-impl AllowedBalanceDomains {
-    #[must_use]
-    pub fn as_slice(&self) -> &[BalanceDomain] {
-        &self.0
-    }
-
-    #[must_use]
-    pub fn into_vec(self) -> Vec<BalanceDomain> {
-        self.0
     }
 }
 
@@ -140,8 +116,8 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(
-            got.as_slice(),
-            &[
+            Vec::from(got),
+            [
                 BalanceDomain::Playground,
                 BalanceDomain::Settlement,
                 BalanceDomain::ViciXp

@@ -83,17 +83,6 @@ impl NativeEvmAsset {
     pub fn decimals(&self) -> u32 {
         u32::from(self.decimals)
     }
-
-    /// Returns the canonical native asset for a given chain.
-    #[must_use]
-    pub fn native(chain: Chain) -> Self {
-        match chain {
-            Chain::Ethereum | Chain::Base | Chain::Bsc | Chain::Polygon => Self {
-                chain_id: chain.id(),
-                decimals: 18,
-            },
-        }
-    }
 }
 impl fmt::Display for NativeEvmAsset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

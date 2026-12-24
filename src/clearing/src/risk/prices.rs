@@ -415,15 +415,6 @@ impl RiskState {
             })
             .map(|(underlying, _)| underlying.clone())
     }
-
-    /// The status of an underlying's index, or `None` when it has no index.
-    #[must_use]
-    pub fn index_status(&self, underlying: &str, now_ns: u64) -> Option<IndexStatus> {
-        self.price_state()
-            .indices
-            .get(underlying)
-            .map(|i| i.status(now_ns))
-    }
 }
 
 #[cfg(test)]

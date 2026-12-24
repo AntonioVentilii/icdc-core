@@ -25,15 +25,3 @@ impl Resolution {
         }
     }
 }
-
-impl From<String> for Resolution {
-    fn from(value: String) -> Self {
-        Self::new(value)
-    }
-}
-
-impl From<&str> for Resolution {
-    fn from(value: &str) -> Self {
-        Self::new(value)
-    }
-}

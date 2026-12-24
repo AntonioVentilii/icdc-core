@@ -39,9 +39,3 @@ impl Price {
         self.decimal.decimals
     }
 }
-
-impl From<(u128, u8)> for Price {
-    fn from((value, decimals): (u128, u8)) -> Self {
-        Self::new(value, decimals)
-    }
-}

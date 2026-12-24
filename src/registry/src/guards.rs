@@ -35,15 +35,6 @@ pub fn has_engine_role_on(principal: &Principal, role: &EngineRole, engine_id: &
     })
 }
 
-/// Returns `true` if the principal is an Engine Creator (controller or role holder).
-#[must_use]
-pub fn is_engine_creator(principal: &Principal) -> bool {
-    if is_controller(principal) {
-        return true;
-    }
-    has_engine_role(principal, &EngineRole::Creator)
-}
-
 /// Returns `true` if the principal is an Engine `OracleAdmin` (controller or role holder).
 #[must_use]
 pub fn is_engine_oracle_admin(principal: &Principal) -> bool {

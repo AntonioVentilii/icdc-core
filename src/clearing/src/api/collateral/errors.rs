@@ -121,27 +121,6 @@ impl From<OperationInProgress> for WithdrawCollateralError {
     }
 }
 
-/// Errors occurring during collateral blocking or unblocking.
-#[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
-pub enum BlockingError {
-    /// The user does not have enough available balance to block the requested amount.
-    InsufficientAvailableBalance {
-        /// Current available balance.
-        available: u128,
-        /// The amount requested to be blocked.
-        requested: u128,
-    },
-    /// The user does not have enough reserved balance to unblock the requested amount.
-    InsufficientReservedBalance {
-        /// Current reserved balance.
-        reserved: u128,
-        /// The amount requested to be unblocked.
-        requested: u128,
-    },
-    /// Overflow during calculation.
-    MathOverflow,
-}
-
 impl From<AmountOverflow> for DepositCollateralError {
     fn from(_: AmountOverflow) -> Self {
         Self::MathOverflow
