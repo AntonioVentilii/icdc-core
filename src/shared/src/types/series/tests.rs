@@ -551,17 +551,17 @@ fn is_valid_locale_accepts_common_tags() {
 fn is_valid_locale_rejects_malformed_tags() {
     for tag in [
         "",
-        "e",                  // primary too short
-        "english",            // primary too long (>3)
-        "en_US",              // wrong separator
-        "en-",                // trailing separator
-        "en--US",             // empty subtag
-        "en-U",               // subtag too short
-        "en-VERYLONGREGION",  // subtag too long (>8)
-        "en US",              // space disallowed
-        "en-US-",             // trailing separator
-        "12",                 // primary not letters
-        "abcdefghijklmnopqr", // exceeds MAX_LOCALE_LEN
+        "e",                    // primary too short
+        "english",              // primary too long (>3)
+        "en_US",                // wrong separator
+        "en-",                  // trailing separator
+        "en--US",               // empty subtag
+        "en-U",                 // subtag too short
+        "en-VERYLONGREGION",    // subtag too long (>8)
+        "en US",                // space disallowed
+        "en-US-",               // trailing separator
+        "12",                   // primary not letters
+        "en-abcdefgh-abcdefgh", // exceeds MAX_LOCALE_LEN
     ] {
         assert!(!is_valid_locale(tag), "expected `{tag}` to be rejected");
     }
