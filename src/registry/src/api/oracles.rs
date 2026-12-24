@@ -29,10 +29,10 @@ pub fn add_oracle(params: AddOracleParams) -> OracleResult {
         return Err(OracleError::UnauthorizedOracleManager).into();
     }
 
-    let result: Result<(), OracleError> = {
-        let oracle_id = canonical_id_part(&params.oracle_id);
+    let oracle_id = canonical_id_part(&params.oracle_id);
 
-        ORACLE_STORE.with(|store| {
+    ORACLE_STORE
+        .with(|store| {
             let mut store = store.borrow_mut();
 
             if store.contains_key(&oracle_id) {
@@ -50,9 +50,7 @@ pub fn add_oracle(params: AddOracleParams) -> OracleResult {
             store.insert(oracle_id, oracle);
             Ok(())
         })
-    };
-
-    result.into()
+        .into()
 }
 
 /// Updates the metadata of an existing oracle.
@@ -61,10 +59,10 @@ pub fn add_oracle(params: AddOracleParams) -> OracleResult {
 #[update(guard = "caller_is_not_anonymous")]
 #[must_use]
 pub fn update_oracle_metadata(params: UpdateOracleMetadataParams) -> OracleResult {
-    let result: Result<(), OracleError> = {
-        let caller = msg_caller();
+    let caller = msg_caller();
 
-        ORACLE_STORE.with(|store| {
+    ORACLE_STORE
+        .with(|store| {
             let mut store = store.borrow_mut();
             let oracle = store
                 .get_mut(&params.oracle_id)
@@ -77,9 +75,7 @@ pub fn update_oracle_metadata(params: UpdateOracleMetadataParams) -> OracleResul
             oracle.metadata = params.metadata;
             Ok(())
         })
-    };
-
-    result.into()
+        .into()
 }
 
 /// Adds or removes authorised principals for an oracle.
@@ -88,10 +84,10 @@ pub fn update_oracle_metadata(params: UpdateOracleMetadataParams) -> OracleResul
 #[update(guard = "caller_is_not_anonymous")]
 #[must_use]
 pub fn manage_oracle_principals(params: ManageOraclePrincipalsParams) -> OracleResult {
-    let result: Result<(), OracleError> = {
-        let caller = msg_caller();
+    let caller = msg_caller();
 
-        ORACLE_STORE.with(|store| {
+    ORACLE_STORE
+        .with(|store| {
             let mut store = store.borrow_mut();
             let oracle = store
                 .get_mut(&params.oracle_id)
@@ -111,9 +107,7 @@ pub fn manage_oracle_principals(params: ManageOraclePrincipalsParams) -> OracleR
 
             Ok(())
         })
-    };
-
-    result.into()
+        .into()
 }
 
 /// Retrieves the details of a specific oracle by its ID.
