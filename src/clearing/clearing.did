@@ -598,8 +598,8 @@ type FundWithdrawalPlan = record {
 	uncertain_attempts : opt nat32;
 	asset_id : text;
 	amount : nat;
-	// Passes made so far and when the last one started, for the retry
-	// schedule of [`retry_decision`]. `None` until the first pass.
+	// What the retry schedule of [`retry_decision`] counts so far. `None` until
+	// the first one.
 	transfer_retry : opt TransferRetry
 };
 // Input parameters for retrieving an account state.
@@ -2434,12 +2434,13 @@ type TransferRejection = variant {
 	// A position the transfer touches is held by another transfer.
 	PositionInTransfer : PositionInTransfer
 };
-// How many passes a plan's transfer has had, whether or not one sent it, and
-// when the last one started.
+// What the retry schedule counts: each time a plan's transfer was sent, and each
+// time the ledger's history could not be read. A pass that only reads further
+// into the history is not counted, so a long search is not slowed down.
 type TransferRetry = record {
-	// Passes started, by the caller or by the automatic resume.
+	// Sends and failed readings so far, by the caller or by the automatic resume.
 	attempts : nat32;
-	// Start of the last pass, in nanoseconds since the epoch.
+	// When the last one was, in nanoseconds since the epoch.
 	last_attempt_ns : nat64
 };
 // What a plan records about its ledger transfer, so that an attempt whose
@@ -2717,8 +2718,8 @@ type WithdrawalPlan = record {
 	asset_id : text;
 	// The amount being withdrawn.
 	amount : nat;
-	// Passes made so far and when the last one started, for the retry
-	// schedule of [`retry_decision`]. `None` until the first pass.
+	// What the retry schedule of [`retry_decision`] counts so far. `None` until
+	// the first one.
 	transfer_retry : opt TransferRetry
 };
 service : (Config) -> {

@@ -237,8 +237,8 @@ pub struct WithdrawalPlan {
     /// back there whatever domain a retry names. `None` on a plan saved before
     /// this field existed.
     pub reserved_domain: Option<BalanceDomain>,
-    /// Passes made so far and when the last one started, for the retry
-    /// schedule of [`retry_decision`]. `None` until the first pass.
+    /// What the retry schedule of [`retry_decision`] counts so far. `None` until
+    /// the first one.
     pub transfer_retry: Option<TransferRetry>,
     /// The asset (network and ledger) the transfer is paid in, pinned when
     /// the amount is reserved or deducted, so a resend reaches the ledger that
@@ -440,8 +440,8 @@ pub struct FundWithdrawalPlan {
     /// saved before this field existed, whose history is unknown, so it is
     /// never refunded automatically.
     pub uncertain_attempts: Option<u32>,
-    /// Passes made so far and when the last one started, for the retry
-    /// schedule of [`retry_decision`]. `None` until the first pass.
+    /// What the retry schedule of [`retry_decision`] counts so far. `None` until
+    /// the first one.
     pub transfer_retry: Option<TransferRetry>,
     /// The asset (network and ledger) the transfer is paid in, pinned when
     /// the amount is reserved or deducted, so a resend reaches the ledger that
@@ -563,8 +563,7 @@ impl TransferState<'_> {
         }
     }
 
-    /// Counts a pass for the retry schedule, whether it sent the transfer or
-    /// failed before it could.
+    /// Counts a send, or a failed reading of the history, for the retry schedule.
     pub fn count_pass(&mut self) {
         let attempts = self
             .transfer_retry
@@ -582,19 +581,20 @@ impl TransferState<'_> {
 /// (see [`is_stalled`]).
 pub const STALLED_AFTER_TRANSFER_ATTEMPTS: u32 = 10;
 
-/// Wait after the first pass that did not end; it doubles with each further one.
+/// Wait after the first counted pass; it doubles with each further one.
 pub const TRANSFER_RETRY_BASE_DELAY_NS: u64 = 5 * MINUTE_NS;
 
 /// The longest wait between two automatic passes.
 pub const TRANSFER_RETRY_MAX_DELAY_NS: u64 = 4 * HOUR_NS;
 
-/// How many passes a plan's transfer has had, whether or not one sent it, and
-/// when the last one started.
+/// What the retry schedule counts: each time a plan's transfer was sent, and each
+/// time the ledger's history could not be read. A pass that only reads further
+/// into the history is not counted, so a long search is not slowed down.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TransferRetry {
-    /// Passes started, by the caller or by the automatic resume.
+    /// Sends and failed readings so far, by the caller or by the automatic resume.
     pub attempts: u32,
-    /// Start of the last pass, in nanoseconds since the epoch.
+    /// When the last one was, in nanoseconds since the epoch.
     pub last_attempt_ns: u64,
 }
 
