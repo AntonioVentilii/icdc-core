@@ -7,8 +7,8 @@
 //! message that validated it, so no other call can ever observe a half-moved
 //! account. The custody sweep follows, asset by asset, and it runs against a
 //! source nobody can feed any more: both principals are locked for the lifetime
-//! of the plan, so no deposit, withdrawal, trade, or transfer can touch either
-//! of them until the sweep finishes.
+//! of the plan, so no deposit, withdrawal, order or transfer of theirs is taken
+//! until the sweep finishes.
 //!
 //! Custody funds therefore sit in exactly one of two places: the old owner's
 //! subaccounts (sweep outstanding, plan not finalised) or the new owner's. A
