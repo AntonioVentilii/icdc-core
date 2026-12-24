@@ -28,12 +28,12 @@ if ! dfx ping "$DFX_NETWORK" >/dev/null 2>&1; then
   exit 1
 fi
 
-TOKEN_SYMBOL="vUSD"
+source "$(dirname "$0")/vusd.sh"
+
 TOKEN_NAME="Virtual USD"
 LOGO_FILE="assets/logo/vUSD.svg"
 
 TRANSFER_FEE=100_000
-DECIMALS=8
 
 # Portable base64 (works on Linux and macOS)
 encode_b64() {
@@ -77,10 +77,10 @@ if [[ "$VARIANT" == "Upgrade" ]]; then
   (
     variant {
       Upgrade = opt record {
-        token_symbol = opt "$TOKEN_SYMBOL";
+        token_symbol = opt "$VUSD_SYMBOL";
         token_name = opt "$TOKEN_NAME";
         transfer_fee = opt $TRANSFER_FEE;
-        decimals = opt $DECIMALS;
+        decimals = opt $VUSD_DECIMALS;
         metadata = opt vec {
           record {
             "icrc1:logo"; variant { Text = "$DATA_URI" }
@@ -101,10 +101,10 @@ else
   (
     variant {
       Init = record {
-        token_symbol = "$TOKEN_SYMBOL";
+        token_symbol = "$VUSD_SYMBOL";
         token_name = "$TOKEN_NAME";
         transfer_fee = $TRANSFER_FEE;
-        decimals = opt $DECIMALS;
+        decimals = opt $VUSD_DECIMALS;
         metadata = vec {
           record {
             "icrc1:logo"; variant {
