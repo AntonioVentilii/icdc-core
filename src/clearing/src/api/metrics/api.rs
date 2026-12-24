@@ -28,7 +28,8 @@ pub fn stats() -> Stats {
     // --- POSITIONS & OPEN INTEREST ---
     let (total_open_interest, total_reserved_margin) = POSITIONS.with(|p| {
         let p = p.borrow();
-        // Every contract has a long and a short, and the long stands for it.
+        // A trade opens a long and a short, and a minted set only longs: the longs count each
+        // contract once.
         let oi: u128 = p.values().map(|v| v.net_qty.max(0).unsigned_abs()).sum();
         let reserved: u128 = p.values().map(|v| v.reserved_margin_usd).sum();
         (oi, reserved)
