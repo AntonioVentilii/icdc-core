@@ -1,6 +1,6 @@
 name: Prepare
 
-description: Checkout and install dependencies
+description: Install dependencies and tools
 
 inputs:
   lint-tools:

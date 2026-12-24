@@ -21,6 +21,8 @@ Properties:
 - **Series** in the registry declare a `balance_domain`; markets for XP use the branded domain, testnet markets use `Playground`, production uses `Settlement`.
 - Adding a **new** named domain is a **code change**: extend `BalanceDomain` in `src/shared`, bump Candid (`.did` files), deploy; then wire assets and series to that domain.
 
+**`Social`** is the domain of the social markets: bets on something that is not money, with no collateral and no margin behind them.
+
 Consumer apps stay out of the protocol: the clearing only sees domains and asset allowlists.
 
 ## Related code
@@ -28,4 +30,4 @@ Consumer apps stay out of the protocol: the clearing only sees domains and asset
 - `src/shared/src/types/domain.rs`: `BalanceDomain`, `AllowedBalanceDomains`, `DomainPolicy`
 - `src/clearing/src/api/admin/api.rs`: `register_icrc_asset`, `update_collateral_allowed_domains`, `update_domain_policy`
 - `scripts/init.common.sh`: domain Candid snippets (`CLEARING_DOMAINS_*`) and default ledger IDs / prices for init
-- `scripts/init.clearing.sh`: `update_domain_policy` for each domain and `register_icrc_asset` (e.g. ICP → Settlement, VXP → `ViciXp`)
+- `scripts/init.clearing.sh`: `update_domain_policy` for `Settlement`, `Playground` and `ViciXp`, and `register_icrc_asset` (e.g. ICP → Settlement, VXP → `ViciXp`)

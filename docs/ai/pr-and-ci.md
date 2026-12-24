@@ -306,8 +306,8 @@ where, and does not repeat the figure.
   - a `BREAKING CHANGE:` footer line in the **PR body**, e.g.
     `BREAKING CHANGE: the settlement API is now incompatible`.
 
-  Editing the title or the body does not start CI: push another commit
-  or re-run the workflow so it reads them again.
+  Editing the title or the body does not start CI: push another commit so
+  it reads them again (a re-run keeps the title and body of the first run).
 
 ## 8. Updating an existing PR
 
