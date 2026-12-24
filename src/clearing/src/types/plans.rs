@@ -591,8 +591,8 @@ pub const TRANSFER_RETRY_BASE_DELAY_NS: u64 = 5 * MINUTE_NS;
 pub const TRANSFER_RETRY_MAX_DELAY_NS: u64 = 4 * HOUR_NS;
 
 /// What the retry schedule counts: each attempt to send a plan's transfer, from the
-/// moment it starts, and each time the ledger's history could not be read. A pass that only reads further
-/// into the history is not counted, so a long search is not slowed down.
+/// moment it starts, and each time the ledger's history could not be read. A pass that only reads
+/// further into the history is not counted, so a long search is not slowed down.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TransferRetry {
     /// Attempts started and failed readings so far, by the caller or by the automatic
