@@ -55,11 +55,8 @@ fn list_collateral_assets_returns_what_the_fixture_registers() {
             .query::<Vec<CollateralAssetInfo>, _>(user, "list_collateral_assets", ()),
     );
 
-    assert_eq!(
-        assets.len(),
-        2,
-        "ICP and ckUSDC should be registered via with_all_ledgers()"
-    );
+    let ids: Vec<_> = assets.iter().map(|asset| &asset.config.asset_id).collect();
+    assert_eq!(ids, ["ICP", "ckUSDC"]);
 }
 
 #[test]
