@@ -11,7 +11,7 @@ use super::{
     params::{
         AggregateLeanParams, AggregateTotalEquityParams, GetAccountStateParams, GetPositionParams,
     },
-    results::{AggregateLean, OutcomeLean, PrincipalEquity},
+    results::{AccountStateResponse, AggregateLean, OutcomeLean, PrincipalEquity},
 };
 use crate::{
     account::service::AccountService,
@@ -50,18 +50,7 @@ pub fn get_account_state_query() -> GetAccountStateResult {
                 .cloned()
                 .ok_or(AccountStateError::NoAccountStateFound)
         })
-        .and_then(|state| {
-            COLLATERAL_ASSETS.with(|configs| {
-                ASSET_METRICS.with(|metrics| {
-                    Ok(AccountService::build_account_state_response(
-                        state,
-                        BalanceDomain::Settlement,
-                        &configs.borrow(),
-                        &metrics.borrow(),
-                    )?)
-                })
-            })
-        })
+        .and_then(|state| state_response(state, BalanceDomain::Settlement))
         .into()
 }
 
@@ -130,19 +119,25 @@ pub async fn get_account_state(params: GetAccountStateParams) -> GetAccountState
     .await;
 
     result
-        .and_then(|(state, domain)| {
-            COLLATERAL_ASSETS.with(|configs| {
-                ASSET_METRICS.with(|metrics| {
-                    Ok(AccountService::build_account_state_response(
-                        state,
-                        domain,
-                        &configs.borrow(),
-                        &metrics.borrow(),
-                    )?)
-                })
-            })
-        })
+        .and_then(|(state, domain)| state_response(state, domain))
         .into()
+}
+
+/// The answer for one account in one domain, priced with the collateral in force.
+fn state_response(
+    state: AccountState,
+    domain: BalanceDomain,
+) -> Result<AccountStateResponse, AccountStateError> {
+    COLLATERAL_ASSETS.with(|configs| {
+        ASSET_METRICS.with(|metrics| {
+            Ok(AccountService::build_account_state_response(
+                state,
+                domain,
+                &configs.borrow(),
+                &metrics.borrow(),
+            )?)
+        })
+    })
 }
 
 /// Retrieves a specific position for the caller.
