@@ -97,71 +97,21 @@ place_outcome_orders() {
 fetch_and_parse_markets() {
   echo "Fetching active markets from Registry..."
   local ALL_SERIES
-  ALL_SERIES=$(dfx canister call registry list_series_with "(record { tradeable_now = opt true; balance_domain = $TARGET_DOMAIN; pagination = opt record { limit = opt (100 : nat64); cursor = null } })" --query --network "$NETWORK") || {
+  ALL_SERIES=$(dfx canister call registry list_series_with "(record { tradeable_now = opt true; balance_domain = $TARGET_DOMAIN; pagination = opt record { limit = opt (100 : nat64); cursor = null } })" --query --output json --network "$NETWORK") || {
     echo "Failed to fetch series from Registry"
     exit 1
   }
-
-  # Insert record boundaries so awk can keep title/series_id/payoff together.
-  local PARSABLE_DATA="${ALL_SERIES//record \{/$'\n---RECORD---\n'}"
 
   TMP_TITLES=$(mktemp)
   TMP_SCALAR=$(mktemp)
   TMP_CAT_INFO=$(mktemp)
 
-  echo "$PARSABLE_DATA" | awk '
-BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
-{
-    # Update sid ONLY if found in this record
-    if (match($0, /series_id = "[^"]+"/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/series_id = "/, "", temp);
-        sub(/"/, "", temp);
-        sid = temp;
-        # Reset payoff when we find a new series_id
-        current_payoff = "";
-    }
+  # An optional value comes as a list with nothing or one value in it, hence the flatten.
+  jq -r '.items[] | "\(.series_id)|\(.title | gsub("\n"; " "))"' <<<"$ALL_SERIES" >"$TMP_TITLES"
+  jq -r '.items[] | select(.payoff_type | has("Binary")) | .series_id' <<<"$ALL_SERIES" >"$TMP_SCALAR"
+  jq -r '.items[] | select(.payoff_type | has("Categorical")) | .series_id as $sid
+    | .outcomes | flatten[] | "\($sid) \(.id)"' <<<"$ALL_SERIES" >"$TMP_CAT_INFO"
 
-    # title extraction: find title = "..."
-    if (match($0, /title = "[^"]+"/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/title = "/, "", temp);
-        sub(/"/, "", temp);
-        title = temp;
-    } else title = "";
-
-    # payoff_type extraction: find variant { X }
-    if (match($0, /payoff_type = variant \{ [^}]+ \}/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/payoff_type = variant \{ /, "", temp);
-        sub(/ \}/, "", temp);
-        gsub(/^[ \t]+|[ \t]+$/, "", temp); # Trim
-        current_payoff = temp;
-    }
-
-    if (sid != "") {
-        if (title != "") print sid "|" title > "'"$TMP_TITLES"'"
-
-        if (current_payoff == "Binary") {
-            print sid > "'"$TMP_SCALAR"'"
-        } else if (current_payoff == "Categorical") {
-            # id extraction (for outcomes) - look for " id =" (with space) to distinguish from series_id
-            outcomes_part = $0;
-            while (match(outcomes_part, / id = "[^"]+"/)) {
-                temp = substr(outcomes_part, RSTART, RLENGTH);
-                sub(/ id = "/, "", temp);
-                sub(/"/, "", temp);
-                oid = temp;
-                print sid, oid > "'"$TMP_CAT_INFO"'"
-                outcomes_part = substr(outcomes_part, RSTART + RLENGTH);
-            }
-        }
-    }
-}
-'
-
-  # A series spans several records, and each one repeats its line: count it once.
-  sort -u -o "$TMP_SCALAR" "$TMP_SCALAR"
   NUM_SCALAR=$(wc -l <"$TMP_SCALAR" | tr -d '[:space:]')
   NUM_CATEGORICAL_OUTCOMES=$(wc -l <"$TMP_CAT_INFO" | tr -d '[:space:]')
   TOTAL_UNITS=$((NUM_SCALAR + NUM_CATEGORICAL_OUTCOMES))
