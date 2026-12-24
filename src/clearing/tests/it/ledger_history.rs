@@ -424,10 +424,10 @@ fn a_transfer_the_history_does_not_hold_is_given_back(kind: Ledger) {
 
     assert!(
         matches!(
-            res,
+            &res,
             WithdrawCollateralResult::Err(WithdrawCollateralError::Asset(
-                AssetError::TransferExpired { .. }
-            ))
+                AssetError::TransferExpired { method }
+            )) if method == "icrc1_transfer"
         ),
         "{kind:?}: got {res:?}"
     );

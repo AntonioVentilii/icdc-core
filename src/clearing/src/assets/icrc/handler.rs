@@ -428,6 +428,14 @@ pub struct IcrcMetadata {
     pub fee: u128,
 }
 
+/// The ledger method that executes a transfer: a `transfer_from` when an allowance is spent.
+pub(crate) fn transfer_method(spender: Option<&AssetAccount>) -> &'static str {
+    match spender {
+        Some(_) => ICRC2_TRANSFER_FROM,
+        None => ICRC1_TRANSFER,
+    }
+}
+
 /// Resolves a [`AssetAccount`] into a concrete [`Account`].
 fn resolve_account(account: &AssetAccount) -> Result<Account, AssetError> {
     match account {
@@ -466,8 +474,8 @@ mod tests {
     };
     use shared::types::{asset::errors::AssetError, AssetMetrics, DecimalValue};
 
-    use super::{run_cached_fee_transfer, settle_transfer, SettledTransfer};
-    use crate::memory::ASSET_METRICS;
+    use super::{run_cached_fee_transfer, settle_transfer, transfer_method, SettledTransfer};
+    use crate::{memory::ASSET_METRICS, types::account::AssetAccount};
 
     /// The `(fee, created_at_time)` recorded for each ledger attempt.
     type AttemptLog = Vec<(Option<Nat>, Option<u64>)>;
@@ -555,6 +563,15 @@ mod tests {
         ));
 
         (result, calls.into_inner())
+    }
+
+    #[test]
+    fn a_spent_allowance_is_a_transfer_from() {
+        assert_eq!(transfer_method(None), "icrc1_transfer");
+        assert_eq!(
+            transfer_method(Some(&AssetAccount::CanisterMain)),
+            "icrc2_transfer_from"
+        );
     }
 
     #[test]
