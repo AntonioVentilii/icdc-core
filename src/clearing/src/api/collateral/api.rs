@@ -666,16 +666,19 @@ fn release_reservation(
 #[query(guard = "caller_is_not_anonymous")]
 #[must_use]
 pub fn list_collateral_assets() -> Vec<CollateralAssetInfo> {
-    let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-    let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-
-    configs
-        .into_iter()
-        .map(|(id, config)| CollateralAssetInfo {
-            config,
-            metrics: metrics.get(&id).cloned(),
+    COLLATERAL_ASSETS.with(|configs| {
+        ASSET_METRICS.with(|metrics| {
+            let metrics = metrics.borrow();
+            configs
+                .borrow()
+                .iter()
+                .map(|(id, config)| CollateralAssetInfo {
+                    config: config.clone(),
+                    metrics: metrics.get(id).cloned(),
+                })
+                .collect()
         })
-        .collect()
+    })
 }
 
 #[cfg(test)]

@@ -5,7 +5,10 @@ use shared::types::{
 };
 
 use crate::{
-    api::trade::tests::utils::*,
+    api::trade::tests::utils::{
+        create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
+        verify_cash_balance, verify_position_qty,
+    },
     memory::{ACCOUNT_STATES, POSITIONS},
     trade::types::ExecuteTradeParams,
     types::{margin::PositionsMap, trade::TradeId},
@@ -60,7 +63,7 @@ fn social_trade_scenario() {
 
     // TRADE: Should succeed even with 0 balance
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("trade_social_1".to_owned()),
             series_id: series_id.clone(),

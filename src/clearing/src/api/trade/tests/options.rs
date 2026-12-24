@@ -13,7 +13,10 @@ use shared::types::{
 use crate::{
     api::{
         settlement::api::{apply_settlement_accounting_logic, prepare_settlement_impl},
-        trade::{submit_market_order_impl, tests::utils::*},
+        trade::{
+            submit_market_order_impl,
+            tests::utils::{create_test_user, setup_test_state},
+        },
     },
     memory::{ACCOUNT_STATES, EXECUTED_TRADES, LIMIT_ORDERS, POSITIONS, SETTLEMENT_PLANS},
     payoffs::get_order_reserve,

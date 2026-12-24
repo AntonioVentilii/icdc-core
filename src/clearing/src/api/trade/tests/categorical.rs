@@ -7,7 +7,10 @@ use shared::types::{
 use crate::{
     api::trade::{
         api::{mint_complete_set_logic, redeem_complete_set_logic},
-        tests::utils::*,
+        tests::utils::{
+            create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
+            verify_cash_balance, verify_position_qty, verify_reserved_margin,
+        },
     },
     memory::{ACCOUNT_STATES, EVENTS, POSITIONS, SETTLEMENT_LEADERBOARD},
     trade::types::ExecuteTradeParams,
@@ -68,15 +71,15 @@ fn categorical_mint_redeem_complete_set() {
 
     setup_test_state(vec![(user, 100_000)]);
 
-    mint_complete_set_logic(user, &series_id.clone(), &series.clone(), 5).expect("mint failed");
+    mint_complete_set_logic(user, &series_id, &series, 5).expect("mint failed");
     verify_cash_balance(user, 100_000); // Cash stays same
-    verify_position_qty(user, &series_id, Some(&outcome_a.clone()), 5);
-    verify_position_qty(user, &series_id, Some(&outcome_b.clone()), 5);
+    verify_position_qty(user, &series_id, Some(&outcome_a), 5);
+    verify_position_qty(user, &series_id, Some(&outcome_b), 5);
 
-    redeem_complete_set_logic(user, &series_id.clone(), &series, 2).expect("redeem failed");
+    redeem_complete_set_logic(user, &series_id, &series, 2).expect("redeem failed");
     verify_cash_balance(user, 100_000); // Cash stays same
-    verify_position_qty(user, &series_id, Some(&outcome_a.clone()), 3);
-    verify_position_qty(user, &series_id, Some(&outcome_b.clone()), 3);
+    verify_position_qty(user, &series_id, Some(&outcome_a), 3);
+    verify_position_qty(user, &series_id, Some(&outcome_b), 3);
 }
 
 #[test]
@@ -136,11 +139,11 @@ fn categorical_lifecycle_scenario() {
 
     setup_test_state(vec![(seller, 200_000), (buyer, 100_000)]);
 
-    mint_complete_set_logic(seller, &series_id.clone(), &series.clone(), 10).expect("mint failed");
+    mint_complete_set_logic(seller, &series_id, &series, 10).expect("mint failed");
     verify_cash_balance(seller, 200_000); // Cash stays same
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("trade_1".to_owned()),
             series_id: series_id.clone(),
@@ -159,10 +162,10 @@ fn categorical_lifecycle_scenario() {
     verify_cash_balance(seller, 206_666);
     verify_cash_balance(buyer, 100_000); // Cash stays same
 
-    verify_position_qty(seller, &series_id, Some(&outcome_a.clone()), 0);
-    verify_position_qty(seller, &series_id, Some(&outcome_b.clone()), 10);
-    verify_position_qty(seller, &series_id, Some(&outcome_c.clone()), 10);
-    verify_position_qty(buyer, &series_id, Some(&outcome_a.clone()), 10);
+    verify_position_qty(seller, &series_id, Some(&outcome_a), 0);
+    verify_position_qty(seller, &series_id, Some(&outcome_b), 10);
+    verify_position_qty(seller, &series_id, Some(&outcome_c), 10);
+    verify_position_qty(buyer, &series_id, Some(&outcome_a), 10);
 
     settle_series_checked(&series, &SettlementInput::Outcome(outcome_a.clone()));
 
@@ -171,9 +174,9 @@ fn categorical_lifecycle_scenario() {
                                          // accounts started with 300,000 between them and end with 300,000.
     verify_cash_balance(seller, 140_000);
 
-    verify_position_qty(buyer, &series_id, Some(&outcome_a.clone()), 0);
-    verify_position_qty(seller, &series_id, Some(&outcome_b.clone()), 0);
-    verify_position_qty(seller, &series_id, Some(&outcome_c.clone()), 0);
+    verify_position_qty(buyer, &series_id, Some(&outcome_a), 0);
+    verify_position_qty(seller, &series_id, Some(&outcome_b), 0);
+    verify_position_qty(seller, &series_id, Some(&outcome_c), 0);
 }
 
 #[test]
@@ -227,7 +230,7 @@ fn categorical_short_settlement() {
     setup_test_state(vec![(seller, 100_000), (buyer, 100_000)]);
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("short_trade".to_owned()),
             series_id: series_id.clone(),
@@ -306,7 +309,7 @@ fn categorical_short_loss() {
     setup_test_state(vec![(seller, 100_000), (buyer, 100_000)]);
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("short_loss_trade".to_owned()),
             series_id: series_id.clone(),

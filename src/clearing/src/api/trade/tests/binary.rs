@@ -5,7 +5,13 @@ use shared::types::{
 };
 
 use crate::{
-    api::trade::{errors::TradeError, tests::utils::*},
+    api::trade::{
+        errors::TradeError,
+        tests::utils::{
+            create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
+            verify_cash_balance, verify_position_qty, verify_reserved_margin,
+        },
+    },
     trade::{service::execute_trade_impl, types::ExecuteTradeParams},
     types::{trade::TradeId, user::User},
 };
@@ -52,7 +58,7 @@ fn binary_lifecycle_scenario() {
     let qty = 10;
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("trade_1".to_owned()),
             series_id: series_id.clone(),
@@ -124,7 +130,7 @@ fn binary_settle_no() {
     let qty = 10;
 
     execute_trade_checked(
-        &series.clone(),
+        &series,
         ExecuteTradeParams {
             trade_id: TradeId::from("trade_no".to_owned()),
             series_id: series_id.clone(),

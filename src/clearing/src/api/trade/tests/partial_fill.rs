@@ -4,7 +4,12 @@ use shared::types::{
 };
 
 use crate::{
-    api::trade::{submit_market_order_impl, tests::utils::*},
+    api::trade::{
+        submit_market_order_impl,
+        tests::utils::{
+            create_test_user, setup_test_state, verify_position_qty, verify_reserved_margin,
+        },
+    },
     memory::{ACCOUNT_STATES, LIMIT_ORDERS},
     payoffs::get_required_margin,
     types::{

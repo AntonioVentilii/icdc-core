@@ -300,9 +300,7 @@ impl Series {
             }
         }
 
-        let series_id = encode(hasher.finalize());
-
-        series_id.into()
+        encode(hasher.finalize()).into()
     }
 
     /// Returns where `now` falls in this series' trading window.
