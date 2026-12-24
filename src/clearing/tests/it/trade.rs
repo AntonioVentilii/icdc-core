@@ -92,12 +92,13 @@ fn submit_market_order_nonexistent_order() {
             .update::<SubmitMatchedTradeResult, _>(user, "submit_market_order", (params,)),
     );
 
-    match result {
-        SubmitMatchedTradeResult::Err(_) => {
-            // Expected: order not found
-        }
-        SubmitMatchedTradeResult::Ok(other) => panic!("Expected error, got: {other:?}"),
-    }
+    assert!(
+        matches!(
+            result,
+            SubmitMatchedTradeResult::Err(TradeError::OrderNotFound(_))
+        ),
+        "got {result:?}"
+    );
 }
 
 #[test]
@@ -114,12 +115,13 @@ fn cancel_limit_order_nonexistent() {
             .update::<SubmitMatchedTradeResult, _>(user, "cancel_limit_order", (params,)),
     );
 
-    match result {
-        SubmitMatchedTradeResult::Err(_) => {
-            // Expected: order not found
-        }
-        SubmitMatchedTradeResult::Ok(other) => panic!("Expected error, got: {other:?}"),
-    }
+    assert!(
+        matches!(
+            result,
+            SubmitMatchedTradeResult::Err(TradeError::OrderNotFound(_))
+        ),
+        "got {result:?}"
+    );
 }
 
 #[test]

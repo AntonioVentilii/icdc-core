@@ -1,6 +1,7 @@
 use candid::{Nat, Principal};
 use clearing::{
     api::account::{
+        errors::AccountStateError,
         params::{AggregateLeanParams, AggregateTotalEquityParams, GetPositionParams},
         results::{AggregateLean, GetAccountStateResult, PrincipalEquity},
     },
@@ -26,12 +27,13 @@ fn get_account_state_query_no_account() {
             .query::<GetAccountStateResult, _>(user, "get_account_state_query", ()),
     );
 
-    match result {
-        GetAccountStateResult::Err(e) => {
-            println!("Got expected error: {e:?}");
-        }
-        GetAccountStateResult::Ok(_) => panic!("Expected error, got Ok"),
-    }
+    assert!(
+        matches!(
+            result,
+            GetAccountStateResult::Err(AccountStateError::NoAccountStateFound)
+        ),
+        "got {result:?}"
+    );
 }
 
 #[test]

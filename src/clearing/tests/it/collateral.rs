@@ -134,10 +134,15 @@ fn deposit_collateral_unsupported_asset() {
             .update::<DepositCollateralResult, _>(user, "deposit_collateral", (params,)),
     );
 
-    match result {
-        DepositCollateralResult::Err(_) => {}
-        DepositCollateralResult::Ok => panic!("Expected error for unsupported asset"),
-    }
+    assert!(
+        matches!(
+            result,
+            DepositCollateralResult::Err(DepositCollateralError::Asset(
+                AssetError::UnsupportedAsset
+            ))
+        ),
+        "got {result:?}"
+    );
 }
 
 #[test]
