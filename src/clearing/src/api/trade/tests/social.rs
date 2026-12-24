@@ -1,13 +1,12 @@
-use candid::Principal;
 use shared::types::{
-    BalanceDomain, Description, NonMonetaryUnit, PayoffType, PayoutUnit, Price, Resolution, Series,
-    SeriesId, SettlementInput, SocialReward,
+    BalanceDomain, NonMonetaryUnit, PayoffType, PayoutUnit, Price, Series, SeriesId,
+    SettlementInput, SocialReward,
 };
 
 use crate::{
     api::trade::tests::utils::{
         create_test_user, execute_trade_checked, settle_series_checked, setup_test_state,
-        verify_cash_balance, verify_position_qty,
+        test_series, verify_cash_balance, verify_position_qty,
     },
     memory::{ACCOUNT_STATES, POSITIONS},
     trade::types::ExecuteTradeParams,
@@ -17,34 +16,16 @@ use crate::{
 
 fn social_series(id: &str) -> Series {
     Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: SeriesId::from(id.to_owned()),
         underlying: "PIZZA_CHALLENGE".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Binary,
-        strike: None,
-        settlement_cap: None,
         price_precision: 0,
         payout_unit: PayoutUnit::NonMonetary(NonMonetaryUnit::Social(SocialReward {
             title: "Pizza 🍕".to_owned(),
             description: Some("Betting a Pepperoni Pizza on whether I stop smoking".to_owned()),
             icon_url: Some("https://example.com/pizza.png".to_owned()),
         })),
-        outcomes: None,
         oracle_source: "social_oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Stop Smoking Pizza Bet".to_owned(),
-        description: Description::plain("Betting a pizza on whether I stop smoking"),
-        icon_url: None,
-        banner_url: None,
         balance_domain: BalanceDomain::Social,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(SeriesId::from(id.to_owned()), PayoffType::Binary)
     }
 }
 

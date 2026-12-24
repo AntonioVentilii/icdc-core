@@ -1,13 +1,11 @@
-use candid::Principal;
-use shared::types::{
-    BalanceDomain, Description, PayoffType, PayoutUnit, Price, Resolution, Series, SeriesId,
-};
+use shared::types::{BalanceDomain, PayoffType, Price, Series, SeriesId};
 
 use crate::{
     api::trade::{
         submit_market_order_impl,
         tests::utils::{
-            create_test_user, setup_test_state, verify_position_qty, verify_reserved_margin,
+            create_test_user, setup_test_state, test_series, verify_position_qty,
+            verify_reserved_margin,
         },
     },
     memory::{ACCOUNT_STATES, LIMIT_ORDERS},
@@ -28,30 +26,9 @@ fn order_price() -> Price {
 
 fn binary_series(series_id: &SeriesId) -> Series {
     Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
         underlying: "BITCOIN_UP_50K".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Binary,
         strike: Some(Price::new(50_000, 0)),
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Binary Partial Fill Test".to_owned(),
-        description: Description::plain("Yes/No Market"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Binary)
     }
 }
 

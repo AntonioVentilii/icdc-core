@@ -1,13 +1,13 @@
 //! Amounts and quantities are computed with checked arithmetic: what does not fit is refused with
 //! a typed error and changes nothing, and a complete set splits its margin exactly.
 
-use candid::Principal;
 use shared::types::{
-    BalanceDomain, Description, Outcome, OutcomeId, PayoffType, PayoutUnit, Price, Resolution,
-    Series, SeriesId, SettlementInput,
+    BalanceDomain, Outcome, OutcomeId, PayoffType, Price, Series, SeriesId, SettlementInput,
 };
 
-use super::utils::{create_test_user, setup_test_state, verify_cash_balance, verify_position_qty};
+use super::utils::{
+    create_test_user, setup_test_state, test_series, verify_cash_balance, verify_position_qty,
+};
 use crate::{
     api::{
         settlement::{
@@ -35,16 +35,9 @@ use crate::{
 
 fn series(id: &str, payoff_type: PayoffType, outcomes: &[&str], cap: Option<Price>) -> Series {
     Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: SeriesId::from(id.to_owned()),
         underlying: "TEST".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type,
-        strike: None,
         settlement_cap: cap,
         price_precision: 4,
-        payout_unit: PayoutUnit::usd(),
         outcomes: (!outcomes.is_empty()).then(|| {
             outcomes
                 .iter()
@@ -56,19 +49,7 @@ fn series(id: &str, payoff_type: PayoffType, outcomes: &[&str], cap: Option<Pric
                 })
                 .collect()
         }),
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Checked amounts".to_owned(),
-        description: Description::plain("Checked amounts"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(SeriesId::from(id.to_owned()), payoff_type)
     }
 }
 

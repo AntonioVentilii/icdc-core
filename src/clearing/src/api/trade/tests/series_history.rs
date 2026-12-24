@@ -1,13 +1,11 @@
 use candid::Principal;
-use shared::types::{
-    BalanceDomain, Description, PayoffType, PayoutUnit, Price, Resolution, Series, SeriesId,
-};
+use shared::types::{PayoffType, Price, Series, SeriesId};
 
 use crate::{
     api::trade::{
         api::list_series_trade_history,
         params::ListSeriesTradeHistoryParams,
-        tests::utils::{create_test_user, execute_trade_checked, setup_test_state},
+        tests::utils::{create_test_user, execute_trade_checked, setup_test_state, test_series},
     },
     memory::{rebuild_series_trade_history, EVENTS, SERIES_TRADE_HISTORY},
     trade::types::ExecuteTradeParams,
@@ -220,30 +218,8 @@ fn live_execution_populates_index() {
     let series_id = SeriesId::from("live_index_test".to_owned());
 
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
-        underlying: "BTC".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Binary,
         strike: Some(Price::new(50_000, 0)),
-        settlement_cap: None,
-        price_precision: 8,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Live Index Test".to_owned(),
-        description: Description::plain("Yes/No Market"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Binary)
     };
 
     // Start from a clean index so we only observe this test's trade.

@@ -1,11 +1,11 @@
 use candid::Principal;
-use shared::types::{
-    BalanceDomain, Description, Outcome, OutcomeId, PayoffType, PayoutUnit, Price, Resolution,
-    Series, SeriesId,
-};
+use shared::types::{BalanceDomain, Outcome, OutcomeId, PayoffType, Price, Series, SeriesId};
 
 use crate::{
-    api::trade::{api::validate_no_arbitrage, errors::TradeError, params::SubmitLimitOrderParams},
+    api::trade::{
+        api::validate_no_arbitrage, errors::TradeError, params::SubmitLimitOrderParams,
+        tests::utils::test_series,
+    },
     memory::LIMIT_ORDERS,
     trade::service::ensure_price_within_payoff_bound,
     types::{
@@ -21,16 +21,8 @@ fn categorical_arbitrage_validation() {
     let outcome_no = OutcomeId::from("No".to_owned());
 
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
         underlying: "ARB_TEST".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Categorical,
-        strike: None,
-        settlement_cap: None,
         price_precision: 6,
-        payout_unit: PayoutUnit::usd(),
         outcomes: Some(vec![
             Outcome {
                 id: outcome_yes.clone(),
@@ -45,19 +37,7 @@ fn categorical_arbitrage_validation() {
                 icon_url: None,
             },
         ]),
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Arbitrage Test".to_owned(),
-        description: Description::plain("Test for arbitrage"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Categorical)
     };
 
     LIMIT_ORDERS.with(|m| m.borrow_mut().clear());
@@ -127,30 +107,9 @@ fn categorical_arbitrage_validation() {
 fn binary_arbitrage_validation() {
     let series_id = SeriesId::from("binary_arb".to_owned());
     let series = Series {
-        resolution: Resolution::new("Resolved per oracle at expiry"),
-        series_id: series_id.clone(),
-        underlying: "BTC".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Binary,
         strike: Some(Price::new(50_000, 0)),
-        settlement_cap: None,
         price_precision: 6,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Binary Arb".to_owned(),
-        description: Description::plain("Binary arb test"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Binary)
     };
 
     // Price $1.10 (Violation)
@@ -173,30 +132,9 @@ fn binary_arbitrage_validation() {
 fn sell_orders_above_one_unit_are_rejected() {
     fn series_of(payoff_type: PayoffType, outcomes: Option<Vec<Outcome>>) -> Series {
         Series {
-            resolution: Resolution::new("Resolved per oracle at expiry"),
-            series_id: SeriesId::from("sell_bound".to_owned()),
-            underlying: "BTC".to_owned(),
-            expiry_ns: 2_000_000_000,
-            start_ns: None,
-            payoff_type,
-            strike: None,
-            settlement_cap: None,
             price_precision: 6,
-            payout_unit: PayoutUnit::usd(),
             outcomes,
-            oracle_source: "oracle".to_owned(),
-            creator: Principal::anonymous(),
-            created_at_ns: 1_000_000_000,
-            title: "Sell bound".to_owned(),
-            description: Description::plain("Sell bound test"),
-            icon_url: None,
-            banner_url: None,
-            balance_domain: BalanceDomain::Settlement,
-            trading_access: vec![],
-            engine_id: None,
-            forked_from: None,
-            trading_rules: None,
-            locale: None,
+            ..test_series(SeriesId::from("sell_bound".to_owned()), payoff_type)
         }
     }
 
@@ -255,30 +193,10 @@ fn sell_orders_above_one_unit_are_rejected() {
 fn linear_order_price_cap_validation() {
     let series_id = SeriesId::from("linear_cap".to_owned());
     let series = Series {
-        resolution: Resolution::new("Settles to oracle spot at expiry"),
-        series_id: series_id.clone(),
         underlying: "USDBRL".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type: PayoffType::Linear,
-        strike: None,
         settlement_cap: Some(Price::new(20_000_000, 6)), // $20.00 cap
         price_precision: 6,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "USD/BRL NDF".to_owned(),
-        description: Description::plain("Linear cap test"),
-        icon_url: None,
-        banner_url: None,
-        balance_domain: BalanceDomain::Settlement,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(series_id.clone(), PayoffType::Linear)
     };
 
     let order = |id: &str, side: Side, price_6dp: u128| SubmitLimitOrderParams {
@@ -313,30 +231,11 @@ fn series_of(
     balance_domain: BalanceDomain,
 ) -> Series {
     Series {
-        resolution: Resolution::new("Settles to oracle spot at expiry"),
-        series_id: SeriesId::from("payoff_bound".to_owned()),
         underlying: "USDBRL".to_owned(),
-        expiry_ns: 2_000_000_000,
-        start_ns: None,
-        payoff_type,
-        strike: None,
         settlement_cap,
         price_precision: 6,
-        payout_unit: PayoutUnit::usd(),
-        outcomes: None,
-        oracle_source: "oracle".to_owned(),
-        creator: Principal::anonymous(),
-        created_at_ns: 1_000_000_000,
-        title: "Bound".to_owned(),
-        description: Description::plain("Payoff bound test"),
-        icon_url: None,
-        banner_url: None,
         balance_domain,
-        trading_access: vec![],
-        engine_id: None,
-        forked_from: None,
-        trading_rules: None,
-        locale: None,
+        ..test_series(SeriesId::from("payoff_bound".to_owned()), payoff_type)
     }
 }
 
