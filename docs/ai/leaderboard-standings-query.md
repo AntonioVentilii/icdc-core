@@ -47,7 +47,7 @@ type LeaderboardEntry = record {
   rank          : nat64;               // 1-based, competition ranking
   prior_rank    : opt nat64;           // rank in the preceding period, for ↑/↓
   realized_pnl  : int;                 // net vUSD over the window
-  settled_count : nat64;               // settlements in the window
+  settled_count : nat64;               // settlements and redemptions in the window
   win_count     : nat64;               // of those, net-positive (accuracy = win/settled)
 };
 
