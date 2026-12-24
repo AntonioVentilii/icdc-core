@@ -35,6 +35,9 @@ fi
 echo "Using token: $TARGET_SYMBOL (${TARGET_DOMAIN})"
 
 # --- 1. FETCH + PARSE ACTIVE MARKETS ---
+# Set before the trap, which may run before the fetch has created any of them.
+TMP_TITLES="" TMP_SCALAR="" TMP_CAT_INFO=""
+trap cleanup_market_tmps EXIT
 fetch_and_parse_markets || exit 0
 
 # --- 2. REQUIRED COLLATERAL ---
@@ -51,6 +54,10 @@ echo "Current balance: $CUR_BAL_BASE base units"
 top_up_from_faucet() {
   case "$TARGET_SYMBOL" in
   "$TESTICP_SYMBOL")
+    [[ -n "$MY_ACCOUNT_ID" ]] || {
+      echo "Error: could not determine the account ID of $MY_PRINCIPAL, which the faucet pays $TESTICP_SYMBOL to." >&2
+      return 1
+    }
     dfx canister call "$FAUCET_CANISTER" transfer_icp "(\"$MY_ACCOUNT_ID\")" --network "$NETWORK" --identity default
     ;;
   "$TICRC1_SYMBOL")
@@ -66,7 +73,6 @@ top_up_from_faucet() {
 # The faucet pays a little at a time, so it is asked again until the balance is enough, up to a
 # limit: an empty faucet must not keep the script running for good.
 MAX_TOP_UPS=60
-trap cleanup_market_tmps EXIT
 for ((top_ups = 0; CUR_BAL_BASE < REQ_BASE_UNITS; top_ups++)); do
   ((top_ups < MAX_TOP_UPS)) || {
     echo "Error: still $CUR_BAL_BASE of $REQ_BASE_UNITS base units after $MAX_TOP_UPS top-ups." >&2
