@@ -47,6 +47,7 @@ pub struct AccountState {
 
 /// The configuration and the metrics of an asset that counts as collateral: listed, enabled and
 /// with a price. `None` for any other, which is worth nothing.
+#[must_use]
 pub fn priced_collateral<'a>(
     asset_id: &AssetId,
     configs: &'a BTreeMap<AssetId, CollateralAssetConfig>,
