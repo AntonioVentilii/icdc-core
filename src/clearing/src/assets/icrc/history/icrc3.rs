@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use candid::{Nat, Principal};
-use ic_cdk::call::Call;
 use icrc_ledger_types::{
     icrc::generic_value::ICRC3Value,
     icrc1::account::Account,
@@ -14,7 +13,7 @@ use num_traits::ToPrimitive as _;
 use shared::types::asset::errors::AssetError;
 
 use super::{malformed, Page, TransferIdentity, HISTORY_PAGE_BLOCKS};
-use crate::assets::icrc::handler::{map_ledger_call_failed, LEDGER_CALL_CODE_CANDID_DECODE};
+use crate::assets::icrc::call::call_ledger;
 
 pub(super) const ICRC3_GET_BLOCKS: &str = "icrc3_get_blocks";
 
@@ -102,27 +101,6 @@ fn index_blocks(
     Ok(())
 }
 
-async fn get_blocks(
-    canister: Principal,
-    method: &str,
-    requests: &[GetBlocksRequest],
-) -> Result<GetBlocksResult, AssetError> {
-    let response = Call::bounded_wait(canister, method)
-        .with_args(&(requests,))
-        .await
-        .map_err(|e| map_ledger_call_failed(method, e))?;
-
-    let (result,) =
-        response
-            .candid_tuple::<(GetBlocksResult,)>()
-            .map_err(|e| AssetError::CallError {
-                method: method.to_owned(),
-                code: LEDGER_CALL_CODE_CANDID_DECODE,
-                message: e.to_string(),
-            })?;
-    Ok(result)
-}
-
 /// Reads the blocks of `ledger` from `start` on, archived ones included, and
 /// says for each whether it records the transfer `identity` describes.
 pub(super) async fn read_page(
@@ -130,11 +108,11 @@ pub(super) async fn read_page(
     identity: &TransferIdentity,
     start: u64,
 ) -> Result<Page, AssetError> {
-    let request = [GetBlocksRequest {
+    let request = vec![GetBlocksRequest {
         start: Nat::from(start),
         length: Nat::from(HISTORY_PAGE_BLOCKS),
     }];
-    let answer = get_blocks(ledger, ICRC3_GET_BLOCKS, &request).await?;
+    let answer: GetBlocksResult = call_ledger(ledger, ICRC3_GET_BLOCKS, (request,)).await?;
 
     let mut page = Page {
         log_length: answer
@@ -146,10 +124,10 @@ pub(super) async fn read_page(
     };
     index_blocks(&mut page, identity, answer.blocks)?;
     for archived in answer.archived_blocks {
-        let part = get_blocks(
+        let part: GetBlocksResult = call_ledger(
             archived.callback.canister_id,
             &archived.callback.method,
-            &archived.args,
+            (&archived.args,),
         )
         .await?;
         index_blocks(&mut page, identity, part.blocks)?;

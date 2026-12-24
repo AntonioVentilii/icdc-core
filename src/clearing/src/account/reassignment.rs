@@ -34,12 +34,9 @@ use shared::types::{Asset, AssetId};
 
 use crate::{
     api::admin::errors::ReassignAccountError,
-    assets::{
-        asset::{
-            handler::get_handler,
-            params::{AssetBalanceOfParams, AssetTransferParams},
-        },
-        types::AssetAmount,
+    assets::asset::{
+        handler::get_handler,
+        params::{AssetBalanceOfParams, AssetTransferParams},
     },
     memory::{
         cached_transfer_fee, ACCOUNT_STATES, COLLATERAL_ASSETS, DEPOSIT_PLANS, FROZEN_TRANSFERS,
@@ -390,7 +387,7 @@ async fn sweep_custody(plan: &mut ReassignmentPlan) -> Result<(), ReassignAccoun
                 asset_id: &asset_id,
                 from: AssetAccount::UserClearing(plan.old_owner),
                 to: AssetAccount::UserClearing(plan.new_owner),
-                amount: AssetAmount::Fixed(amount),
+                amount,
                 // Stamped per attempt on purpose: see `ReassignmentPlan::created_ns`.
                 created_at_time_ns: Some(now_ns()),
                 memo: None,

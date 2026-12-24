@@ -1,6 +1,6 @@
 use shared::types::{Asset, AssetId};
 
-use crate::{assets::types::AssetAmount, types::account::AssetAccount};
+use crate::types::account::AssetAccount;
 
 /// Parameters for retrieving an asset balance.
 pub struct AssetBalanceOfParams<'a> {
@@ -22,7 +22,7 @@ pub struct AssetTransferParams<'a> {
     /// The destination account.
     pub to: AssetAccount,
     /// The amount to transfer.
-    pub amount: AssetAmount,
+    pub amount: u128,
     /// Optional timestamp in nanoseconds for ledger idempotency.
     pub created_at_time_ns: Option<u64>,
     /// Optional memo, the same on every attempt of one plan.
@@ -40,7 +40,7 @@ pub struct AssetTransferFromParams<'a> {
     /// The destination account.
     pub to: AssetAccount,
     /// The amount to transfer.
-    pub amount: AssetAmount,
+    pub amount: u128,
     /// Optional timestamp in nanoseconds for ledger idempotency.
     pub created_at_time_ns: Option<u64>,
     /// Optional memo, the same on every attempt of one plan.

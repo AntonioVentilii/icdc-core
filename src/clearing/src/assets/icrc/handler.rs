@@ -1,10 +1,7 @@
 use core::{fmt::Debug, future::Future};
 
-use candid::{Nat, Principal};
-use ic_cdk::{
-    api::canister_self,
-    call::{Call, CallFailed},
-};
+use candid::Nat;
+use ic_cdk::api::canister_self;
 use icrc_ledger_types::{
     icrc1::{
         account::Account,
@@ -21,23 +18,15 @@ use crate::{
         asset::params::{
             AssetBalanceOfParams, AssetTransferFromParams, AssetTransferParams, PlannedTransfer,
         },
-        icrc::history::{find_transfer, resolve_history, HistoryScan, TransferIdentity},
-        types::AssetAmount,
+        icrc::{
+            call::call_ledger,
+            history::{find_transfer, resolve_history, HistoryScan, TransferIdentity},
+        },
     },
     memory::{cached_transfer_fee, note_ledger_block, update_cached_transfer_fee},
     traits::ClearingAccountExt as _,
     types::account::{AssetAccount, ExternalAssetAccount},
 };
-
-/// `AssetError::CallError.code` when the failure is not an IC reject (e.g. insufficient cycles).
-const LEDGER_CALL_CODE_NON_REJECT: i32 = -1;
-/// `AssetError::CallError.code` when the response bytes could not be decoded as Candid.
-pub(super) const LEDGER_CALL_CODE_CANDID_DECODE: i32 = -2;
-/// `AssetError::CallError.code` when a ledger answered a history request with
-/// something that cannot be a part of its block log.
-pub(super) const LEDGER_CALL_CODE_MALFORMED_HISTORY: i32 = -3;
-/// Used when `raw_reject_code` does not fit in `i32`.
-const LEDGER_CALL_REJECT_CODE_OVERFLOW: i32 = i32::MAX;
 
 const ICRC1_TRANSFER: &str = "icrc1_transfer";
 const ICRC2_TRANSFER_FROM: &str = "icrc2_transfer_from";
@@ -45,21 +34,6 @@ const ICRC2_TRANSFER_FROM: &str = "icrc2_transfer_from";
 /// The subaccount of this canister that [`IcrcHandler::probe_expired`] sends
 /// from. Nothing ever credits it, so a transfer from it cannot move funds.
 const EXPIRY_PROBE_SUBACCOUNT: [u8; 32] = *b"icdc.expiry-probe\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0";
-
-pub(super) fn map_ledger_call_failed(method: &str, err: CallFailed) -> AssetError {
-    match err {
-        CallFailed::CallRejected(r) => AssetError::CallError {
-            method: method.to_owned(),
-            code: i32::try_from(r.raw_reject_code()).unwrap_or(LEDGER_CALL_REJECT_CODE_OVERFLOW),
-            message: r.reject_message().to_owned(),
-        },
-        e => AssetError::CallError {
-            method: method.to_owned(),
-            code: LEDGER_CALL_CODE_NON_REJECT,
-            message: e.to_string(),
-        },
-    }
-}
 
 /// Outcome of a single `icrc1_transfer` call once the ledger response has been
 /// decoded, distinguishing a settled block from a recoverable [`BadFee`] drift.
@@ -70,28 +44,6 @@ enum SettledTransfer {
     Block(u128),
     /// The ledger rejected the sent fee and reported the one it expects.
     BadFee { expected_fee: u128 },
-}
-
-/// Sends one `icrc1_transfer` call and decodes the ledger response, surfacing IC
-/// call and Candid decode failures as [`AssetError`].
-async fn send_icrc1_transfer(
-    ledger_id: Principal,
-    args: TransferArg,
-) -> Result<Result<Nat, TransferError>, AssetError> {
-    let response = Call::bounded_wait(ledger_id, ICRC1_TRANSFER)
-        .with_args(&(args,))
-        .await
-        .map_err(|e| map_ledger_call_failed(ICRC1_TRANSFER, e))?;
-
-    let (res,) = response
-        .candid_tuple::<(Result<Nat, TransferError>,)>()
-        .map_err(|e| AssetError::CallError {
-            method: ICRC1_TRANSFER.to_owned(),
-            code: LEDGER_CALL_CODE_CANDID_DECODE,
-            message: e.to_string(),
-        })?;
-
-    Ok(res)
 }
 
 /// Classifies a decoded `icrc1_transfer` result for the cached-fee protocol.
@@ -177,19 +129,7 @@ impl IcrcHandler {
 
         let account = resolve_account(&params.account)?;
 
-        let response = Call::bounded_wait(*ledger_id, "icrc1_balance_of")
-            .with_args(&(account,))
-            .await
-            .map_err(|e| map_ledger_call_failed("icrc1_balance_of", e))?;
-
-        let (ledger_balance,) =
-            response
-                .candid_tuple::<(Nat,)>()
-                .map_err(|e| AssetError::CallError {
-                    method: "icrc1_balance_of".to_owned(),
-                    code: LEDGER_CALL_CODE_CANDID_DECODE,
-                    message: e.to_string(),
-                })?;
+        let ledger_balance: Nat = call_ledger(*ledger_id, "icrc1_balance_of", (account,)).await?;
 
         ledger_balance.0.to_u128().ok_or(AssetError::MathOverflow)
     }
@@ -198,67 +138,28 @@ impl IcrcHandler {
     pub async fn get_fee(&self, asset: &Asset) -> Result<u128, AssetError> {
         let ledger_id = asset.as_icrc()?;
 
-        let response = Call::bounded_wait(*ledger_id, "icrc1_fee")
-            .await
-            .map_err(|e| map_ledger_call_failed("icrc1_fee", e))?;
+        let fee: Nat = call_ledger(*ledger_id, "icrc1_fee", ()).await?;
 
-        let (fee_nat,) = response
-            .candid_tuple::<(Nat,)>()
-            .map_err(|e| AssetError::CallError {
-                method: "icrc1_fee".to_owned(),
-                code: LEDGER_CALL_CODE_CANDID_DECODE,
-                message: e.to_string(),
-            })?;
-
-        fee_nat.0.to_u128().ok_or(AssetError::MathOverflow)
+        fee.0.to_u128().ok_or(AssetError::MathOverflow)
     }
 
     /// Retrieves the symbol of an ICRC ledger.
     pub async fn get_symbol(&self, asset: &Asset) -> Result<String, AssetError> {
-        let ledger_id = asset.as_icrc()?;
-
-        let response = Call::bounded_wait(*ledger_id, "icrc1_symbol")
-            .await
-            .map_err(|e| map_ledger_call_failed("icrc1_symbol", e))?;
-
-        let (symbol,) =
-            response
-                .candid_tuple::<(String,)>()
-                .map_err(|e| AssetError::CallError {
-                    method: "icrc1_symbol".to_owned(),
-                    code: LEDGER_CALL_CODE_CANDID_DECODE,
-                    message: e.to_string(),
-                })?;
-
-        Ok(symbol)
+        call_ledger(*asset.as_icrc()?, "icrc1_symbol", ()).await
     }
 
     /// Retrieves the decimals of an ICRC ledger.
     pub async fn get_decimals(&self, asset: &Asset) -> Result<u8, AssetError> {
-        let ledger_id = asset.as_icrc()?;
-
-        let response = Call::bounded_wait(*ledger_id, "icrc1_decimals")
-            .await
-            .map_err(|e| map_ledger_call_failed("icrc1_decimals", e))?;
-
-        let (decimals,) = response
-            .candid_tuple::<(u8,)>()
-            .map_err(|e| AssetError::CallError {
-                method: "icrc1_decimals".to_owned(),
-                code: LEDGER_CALL_CODE_CANDID_DECODE,
-                message: e.to_string(),
-            })?;
-
-        Ok(decimals)
+        call_ledger(*asset.as_icrc()?, "icrc1_decimals", ()).await
     }
 
     /// Executes an ICRC-1 transfer using the cached-fee protocol.
     ///
-    /// Internal accounting deducts balances against a cached expectation of the
-    /// ledger fee (`AssetMetrics::latest_transfer_fee`). Sending `fee: None`
-    /// lets the ledger silently apply a drifted fee, desynchronising internal
-    /// balances from real ledger movements without ever raising an error. To
-    /// close that gap we send the cached fee explicitly and self-heal on drift:
+    /// The fee a ledger charges is cached (`AssetMetrics::latest_transfer_fee`),
+    /// and a custody sweep sets it aside from what it moves. Sending `fee: None`
+    /// lets the ledger silently apply another one, so the cache would stay wrong
+    /// without ever raising an error. To close that gap we send the cached fee
+    /// explicitly and self-heal on drift:
     ///
     /// 1. The first attempt sends the cached fee (when known) in [`TransferArg::fee`], so any drift
     ///    surfaces as an explicit `BadFee` instead of a silent mismatch.
@@ -274,14 +175,12 @@ impl IcrcHandler {
 
         let to_account = resolve_account(&params.to)?;
 
-        let AssetAmount::Fixed(amount_u128) = params.amount;
-
         // Both attempts reuse the same `created_at_time`, so the retry is an
         // idempotent duplicate of the first attempt at the ledger.
         let build_args = |fee: Option<u128>| TransferArg {
             from_subaccount: from_account.subaccount,
             to: to_account,
-            amount: Nat::from(amount_u128),
+            amount: Nat::from(params.amount),
             fee: fee.map(Nat::from),
             memo: params.memo.clone().map(|memo| Memo(ByteBuf::from(memo))),
             created_at_time: params.created_at_time_ns,
@@ -291,7 +190,7 @@ impl IcrcHandler {
 
         let block =
             run_cached_fee_transfer(params.asset_id, cached_fee, build_args, |args| async move {
-                settle_transfer(send_icrc1_transfer(ledger_id, args).await?)
+                settle_transfer(call_ledger(ledger_id, ICRC1_TRANSFER, (args,)).await?)
             })
             .await?;
         note_ledger_block(ledger_id, block);
@@ -311,30 +210,18 @@ impl IcrcHandler {
 
         let to_account = resolve_account(&params.to)?;
 
-        let AssetAmount::Fixed(amount_u128) = params.amount;
-
         let icrc_args = TransferFromArgs {
             spender_subaccount: spender_account.subaccount,
             from: from_account,
             to: to_account,
-            amount: Nat::from(amount_u128),
+            amount: Nat::from(params.amount),
             fee: None,
             memo: params.memo.map(|memo| Memo(ByteBuf::from(memo))),
             created_at_time: params.created_at_time_ns,
         };
 
-        let response = Call::bounded_wait(*ledger_id, ICRC2_TRANSFER_FROM)
-            .with_args(&(icrc_args,))
-            .await
-            .map_err(|e| map_ledger_call_failed(ICRC2_TRANSFER_FROM, e))?;
-
-        let (res,) = response
-            .candid_tuple::<(Result<Nat, TransferFromError>,)>()
-            .map_err(|e| AssetError::CallError {
-                method: ICRC2_TRANSFER_FROM.to_owned(),
-                code: LEDGER_CALL_CODE_CANDID_DECODE,
-                message: e.to_string(),
-            })?;
+        let res: Result<Nat, TransferFromError> =
+            call_ledger(*ledger_id, ICRC2_TRANSFER_FROM, (icrc_args,)).await?;
 
         let block = match res {
             Ok(block)
@@ -402,10 +289,9 @@ impl IcrcHandler {
             memo: None,
             created_at_time: Some(created_at_time_ns),
         };
-        Ok(matches!(
-            send_icrc1_transfer(ledger_id, args).await?,
-            Err(TransferError::TooOld)
-        ))
+        let answer: Result<Nat, TransferError> =
+            call_ledger(ledger_id, ICRC1_TRANSFER, (args,)).await?;
+        Ok(matches!(answer, Err(TransferError::TooOld)))
     }
 
     /// Fetches all relevant metadata for an ICRC token.
