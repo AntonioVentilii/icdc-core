@@ -9,6 +9,7 @@ mod account;
 mod admin;
 mod atomicity;
 mod checked_amounts;
+mod closed_circles;
 mod collateral;
 mod default_fund;
 mod engine;
