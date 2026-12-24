@@ -192,7 +192,7 @@ impl Fixed {
         let raw = u128::try_from(self.0).map_err(|_| FixedError::Negative)?;
         let scale = u128::try_from(SCALE).map_err(|_| FixedError::Overflow)?;
         let radicand = raw.checked_mul(scale).ok_or(FixedError::Overflow)?;
-        let root = isqrt(radicand);
+        let root = radicand.isqrt();
         i128::try_from(root)
             .map(Self)
             .map_err(|_| FixedError::Overflow)
@@ -298,20 +298,6 @@ impl fmt::Display for Fixed {
         let scale = SCALE.unsigned_abs();
         write!(f, "{sign}{}.{:012}", magnitude / scale, magnitude % scale)
     }
-}
-
-/// Floor of the square root of `n`, by Newton iteration on integers.
-fn isqrt(n: u128) -> u128 {
-    if n < 2 {
-        return n;
-    }
-    let mut x = n;
-    let mut y = x.div_ceil(2);
-    while y < x {
-        x = y;
-        y = x.midpoint(n / x);
-    }
-    x
 }
 
 #[cfg(test)]
