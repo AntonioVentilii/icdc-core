@@ -7,7 +7,7 @@ use shared::types::Asset;
 /// Represents structured statistics for the clearing system.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub struct Stats {
-    /// Total absolute open interest across all series.
+    /// Open contracts across all series, each counted once.
     pub open_interest: Nat,
     /// Total collateral locked across all positions.
     pub total_collateral_locked: Nat,
