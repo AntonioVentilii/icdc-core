@@ -232,6 +232,13 @@ fn only_a_group_admin_changes_its_members() {
 
     assert_group_unauthorized(&joined);
     assert_not_authorized(&circle.order(outsider, "self_invited"));
+
+    // A member trades, and invites nobody.
+    let member = test_user(55);
+    let added = circle.change_members(circle.owner, "add_group_members", member);
+    assert!(matches!(added, GroupResult::Ok(true)), "got {added:?}");
+    assert_group_unauthorized(&circle.change_members(member, "add_group_members", outsider));
+    assert_not_authorized(&circle.order(outsider, "invited_by_a_member"));
 }
 
 /// The registry lists a restricted series to its creator, to the members of its groups and to a
