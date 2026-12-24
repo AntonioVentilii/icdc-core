@@ -1,7 +1,7 @@
 use candid::Nat;
 use clearing::{
     api::{
-        account::{params::GetAccountStateParams, results::GetAccountStateResult},
+        account::results::GetAccountStateResult,
         leaderboard::{params::ListLeaderboardParams, results::LeaderboardPage},
         trade::{
             errors::TradeError,
@@ -25,6 +25,7 @@ use shared::types::{BalanceDomain, OutcomeId, Price};
 
 use crate::utils::{
     assertions::{assert_ok_value, assert_unauthorized},
+    balances::settlement_equity,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
     PicCanisterTrait,
@@ -46,20 +47,37 @@ fn list_orders_empty() {
 }
 
 #[test]
-fn status_by_series_empty() {
+fn list_orders_of_one_series_leaves_out_the_others() {
     let env = TestSetup::with_icp();
-
-    let params = ListOrdersParams {
-        series_id: Some("test_series".to_owned().into()),
-    };
+    let maker = test_user(54);
+    env.setup_vusd();
+    env.deposit_collateral(
+        maker,
+        "ICP",
+        Nat::from(10_000_000_000_u128),
+        Some(BalanceDomain::Settlement),
+    );
+    let asked = env.add_binary_series("ASKED", 1_000_000, BalanceDomain::Settlement);
+    let other = env.add_binary_series("OTHER", 1_000_000, BalanceDomain::Settlement);
+    for (order_id, series_id) in [("on_asked", &asked), ("on_other", &other)] {
+        let placed =
+            env.submit_limit_order(maker, order_id, series_id.clone(), Side::Buy, 10, 500_000);
+        assert!(
+            matches!(placed, SubmitMatchedTradeResult::Ok(_)),
+            "got {placed:?}"
+        );
+    }
 
     let orders: Vec<LimitOrder> = assert_ok_value(env.clearing.query::<Vec<LimitOrder>, _>(
         env.controller,
         "list_orders",
-        (params,),
+        (ListOrdersParams {
+            series_id: Some(asked),
+        },),
     ));
 
-    assert!(orders.is_empty());
+    let ids: Vec<_> = orders.into_iter().map(|order| order.order_id).collect();
+    assert_eq!(ids, [OrderId::from("on_asked".to_owned())]);
 }
 
 #[test]
@@ -252,17 +270,7 @@ fn basic_matched_trade() {
     assert_eq!(pos_b[0].net_qty, -qty);
 
     // 6. Verify Balances
-    let state_a: GetAccountStateResult = env
-        .clearing
-        .update(
-            user_a,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .unwrap();
+    let state_a: GetAccountStateResult = settlement_equity(&env, user_a);
     match state_a {
         GetAccountStateResult::Ok(resp) => {
             assert_eq!(
@@ -278,17 +286,7 @@ fn basic_matched_trade() {
         GetAccountStateResult::Err(err) => panic!("Failed to get account state A: {err:?}"),
     }
 
-    let state_b: GetAccountStateResult = env
-        .clearing
-        .update(
-            user_b,
-            "get_account_state",
-            (GetAccountStateParams {
-                refresh: None,
-                domain: Some(BalanceDomain::Settlement),
-            },),
-        )
-        .unwrap();
+    let state_b: GetAccountStateResult = settlement_equity(&env, user_b);
     match state_b {
         GetAccountStateResult::Ok(resp) => {
             assert_eq!(

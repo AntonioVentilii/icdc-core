@@ -1,7 +1,7 @@
 use candid::Nat;
 use clearing::{
     api::{
-        account::{params::GetAccountStateParams, results::GetAccountStateResult},
+        account::results::GetAccountStateResult,
         admin::{
             errors::RegisterIcrcAssetError, params::RegisterIcrcAssetParams,
             results::RegisterIcrcAssetResult,
@@ -17,7 +17,7 @@ use clearing::{
 use shared::types::{asset::errors::AssetError, BalanceDomain, CollateralAssetInfo, Price};
 
 use crate::utils::{
-    assertions::assert_ok_value,
+    balances::settlement_equity,
     constants::VUSD_ASSET_ID,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait,
@@ -116,14 +116,7 @@ fn complex_available_margin_check() {
     env.pic.tick();
 
     // 5. Check Equity and Margin for User A
-    let state_final: GetAccountStateResult = assert_ok_value(env.clearing.update(
-        user_a,
-        "get_account_state",
-        (GetAccountStateParams {
-            refresh: None,
-            domain: Some(BalanceDomain::Settlement),
-        },),
-    ));
+    let state_final: GetAccountStateResult = settlement_equity(&env, user_a);
     let GetAccountStateResult::Ok(resp) = state_final else {
         panic!("Expected the account state, got: {state_final:?}");
     };
