@@ -375,9 +375,9 @@ type ListSeriesParams = record {
 	// Filter by the underlying asset ticker (case-insensitive).
 	underlying : opt text;
 	// When `Some(true)`, exclude series whose `expiry_ns` is at or before the
-	// registry's current time, i.e. return only series that are still open
-	// for trading. `Some(false)` and `None` are equivalent and apply no expiry
-	// filtering (the historical behavior).
+	// registry's current time. A series that has not started yet is kept;
+	// `tradeable_now` leaves it out. `Some(false)` and `None` are equivalent and apply
+	// no expiry filtering (the historical behavior).
 	//
 	// The cutoff is the canister's own `time()` evaluated server-side, so the
 	// caller cannot widen the window with a stale or forged clock. This is the
@@ -385,7 +385,8 @@ type ListSeriesParams = record {
 	// state is owned by the clearing canister and is filtered separately by the
 	// caller (see `clearing.list_settled_series`).
 	only_unexpired : opt bool;
-	// Filter by a search term in the title or description (case-insensitive, partial match).
+	// Filter by a search term in the title, the description or the series id (case-insensitive,
+	// partial match).
 	search_term : opt text;
 	// Filter by balance domain.
 	balance_domain : opt BalanceDomain;
@@ -675,7 +676,7 @@ type SeriesError = variant {
 	SocialMarketMustBeRestricted;
 	// Non-controller callers must specify an `engine_id` for non-social markets.
 	EngineIdRequired;
-	// Returned when the caller is not authorized to add a series.
+	// Returned when the caller may not change the metadata of a series.
 	Unauthorized;
 	// `settlement_cap` was provided on a non-`Linear` series.
 	SettlementCapOnlyForLinear;
@@ -894,8 +895,8 @@ type UpdateOracleMetadataParams = record {
 //
 // Edits only **non-critical, non-identity** fields of an existing series.
 // `title`, `resolution`, and every field that feeds the `series_id` hash
-// (underlying, expiry, payoff, strike, precision, payout unit, outcomes,
-// oracle source, balance domain) are intentionally **not** editable: changing
+// (underlying, start, expiry, payoff, strike, settlement cap, precision, payout
+// unit, outcomes, oracle source, balance domain) are intentionally **not** editable: changing
 // them would either break the series' identity or rewrite the terms a market
 // already trades on.
 //
