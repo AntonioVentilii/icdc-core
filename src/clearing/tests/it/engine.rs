@@ -12,7 +12,7 @@ use shared::types::{
 use crate::utils::{
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
-    trade_helper::TradeHelperTrait as _,
+    trade_helper::{TradeHelperTrait as _, DEFAULT_TEST_EXPIRY_NS},
 };
 
 fn add_series_as(
@@ -24,7 +24,7 @@ fn add_series_as(
         resolution: Resolution::new("Resolved per oracle at expiry"),
         underlying: "ETH".to_owned(),
         balance_domain: BalanceDomain::Settlement,
-        expiry_ns: 3_000_000_000_000_000_000,
+        expiry_ns: DEFAULT_TEST_EXPIRY_NS,
         start_ns: None,
         payoff_type: PayoffType::Binary,
         strike: None,

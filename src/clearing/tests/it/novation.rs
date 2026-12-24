@@ -3,9 +3,8 @@
 //! the destination with a direct call, and follows its answer.
 
 use core::time::Duration;
-use std::fs;
 
-use candid::{encode_args, Nat, Principal};
+use candid::{Nat, Principal};
 use clearing::{
     api::{
         account::results::GetAccountStateResult,
@@ -34,13 +33,12 @@ use clearing::{
         trade::{Side, TradeId, TransferId},
     },
 };
-use pocket_ic::ErrorCode;
 use shared::types::{BalanceDomain, Price, SeriesId, SettlementInput};
 
 use crate::utils::{
     assertions::assert_unauthorized,
     balances::settlement_equity,
-    pic_canister::{PicCanister, PicCanisterTrait as _},
+    pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
     trade_helper::TradeHelperTrait as _,
 };
@@ -387,26 +385,6 @@ impl Clearings {
         }
         panic!("the transfer is still prepared");
     }
-
-    /// Upgrades the source, waiting out the subnet's limit on installs in quick succession.
-    fn upgrade_source(&self) {
-        let wasm = fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap();
-        for _ in 0..200 {
-            match self.source.pic.upgrade_canister(
-                self.source.clearing.canister_id(),
-                wasm.clone(),
-                encode_args(()).unwrap(),
-                Some(self.source.controller),
-            ) {
-                Ok(()) => return,
-                Err(e) if e.error_code == ErrorCode::CanisterInstallCodeRateLimited => {
-                    self.source.pic.tick();
-                }
-                Err(e) => panic!("upgrade failed: {e:?}"),
-            }
-        }
-        panic!("upgrade still rate limited");
-    }
 }
 
 fn id(transfer: &str) -> TransferId {
@@ -673,7 +651,7 @@ fn a_transfer_whose_answer_is_unknown_stays_prepared_until_the_destination_answe
             OutgoingTransferStatus::Prepared
         );
         // The second round runs on the state an upgrade restored.
-        clearings.upgrade_source();
+        clearings.source.upgrade_clearing();
     }
 
     clearings.start_destination();

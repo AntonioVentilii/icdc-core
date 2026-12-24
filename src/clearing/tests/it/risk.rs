@@ -1,7 +1,6 @@
 use core::time::Duration;
-use std::fs;
 
-use candid::{encode_args, CandidType, Deserialize, Principal};
+use candid::{CandidType, Deserialize, Principal};
 use clearing::{
     api::{
         admin::params::UpdateAssetMetricsParams,
@@ -26,18 +25,18 @@ use clearing::{
         history::{canonical_sha256, PricePoint},
     },
 };
-use shared::types::{AssetMetrics, DecimalValue};
+use shared::{
+    constants::DAY_NS,
+    types::{AssetMetrics, DecimalValue},
+};
 
 use crate::utils::{
-    pic_canister::PicCanister,
     test_environment::{test_user, TestSetup},
     PicCanisterTrait,
 };
 
 /// The default timelock plus a second.
 const PAST_TIMELOCK: Duration = Duration::from_secs(48 * 3_600 + 1);
-
-const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 
 pub(crate) fn btc_params() -> SetUnderlyingRiskParamsParams {
     SetUnderlyingRiskParamsParams {
@@ -56,7 +55,7 @@ const SYNTHETIC_DAYS: u32 = 40;
 /// First date of a synthetic history of `days` days: it ends 60 days before the current
 /// `PocketIC` day, so no point lies in the future.
 fn first_date_of(env: &TestSetup, days: u32) -> u32 {
-    u32::try_from(env.pic.get_time().as_nanos_since_unix_epoch() / NS_PER_DAY).unwrap() - days - 60
+    u32::try_from(env.pic.get_time().as_nanos_since_unix_epoch() / DAY_NS).unwrap() - days - 60
 }
 
 fn first_date(env: &TestSetup) -> u32 {
@@ -589,15 +588,7 @@ fn risk_state_survives_an_upgrade_and_oracle_prices_stay_out_of_the_history() {
         panic!("lowering k must be pending");
     };
 
-    let wasm = fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap();
-    env.pic
-        .upgrade_canister(
-            env.clearing.canister_id(),
-            wasm,
-            encode_args(()).unwrap(),
-            Some(env.controller),
-        )
-        .unwrap();
+    env.upgrade_clearing();
 
     let pending = risk.pending();
     assert_eq!(pending.len(), 1);
@@ -607,7 +598,13 @@ fn risk_state_survives_an_upgrade_and_oracle_prices_stay_out_of_the_history() {
     ));
     assert_eq!(risk.history(None).len(), 40);
 
+    // An index closes a day with its first value after midnight, so that is when a price would
+    // leak in.
     let now_ns = env.pic.get_time().as_nanos_since_unix_epoch();
+    let next_midnight = (now_ns / DAY_NS + 1) * DAY_NS;
+    env.pic
+        .advance_time(Duration::from_nanos(next_midnight - now_ns));
+    env.pic.tick();
     env.clearing
         .update::<(), _>(
             env.controller,
@@ -620,17 +617,17 @@ fn risk_state_survives_an_upgrade_and_oracle_prices_stay_out_of_the_history() {
                     haircut_bps: 0,
                     insurance_fee_ratio: None,
                     protocol_fee_ratio: None,
-                    last_updated_ns: Some(now_ns),
+                    last_updated_ns: Some(next_midnight),
                 },
             },),
         )
         .unwrap();
-    env.pic.advance_time(Duration::from_hours(2));
+    env.pic.advance_time(Duration::from_mins(10));
     env.pic.tick();
     env.pic.tick();
-    let today = u32::try_from(now_ns / NS_PER_DAY).unwrap();
-    assert!(
-        risk.history(Some(today)).is_empty(),
+    assert_eq!(
+        risk.history(None).len(),
+        40,
         "an oracle price must not feed the history"
     );
 

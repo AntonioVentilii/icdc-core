@@ -23,7 +23,7 @@ use shared::types::{
 use crate::utils::{
     pic_canister::PicCanisterTrait as _,
     test_environment::{test_user, TestSetup},
-    trade_helper::TradeHelperTrait as _,
+    trade_helper::{TradeHelperTrait as _, DEFAULT_TEST_EXPIRY_NS},
 };
 
 /// The rules engine `eng_0` sets: sizes 10 to 200 in steps of 10, share cost
@@ -67,7 +67,7 @@ fn add_engine_series(env: &TestSetup, engine_id: &EngineId) -> SeriesId {
                 resolution: Resolution::new("Resolved per oracle at expiry"),
                 underlying: "RULES".to_owned(),
                 balance_domain: BalanceDomain::Settlement,
-                expiry_ns: 3_000_000_000_000_000_000,
+                expiry_ns: DEFAULT_TEST_EXPIRY_NS,
                 start_ns: None,
                 payoff_type: PayoffType::Binary,
                 strike: None,

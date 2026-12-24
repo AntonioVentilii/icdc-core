@@ -18,10 +18,7 @@ use clearing::{
 };
 use hex::encode;
 use icrc_ledger_types::{
-    icrc1::{
-        account::Account,
-        transfer::{TransferArg, TransferError},
-    },
+    icrc1::transfer::{TransferArg, TransferError},
     icrc2::approve::{ApproveArgs, ApproveError},
 };
 use serde::Deserialize;
@@ -129,13 +126,6 @@ fn account_identifier(owner: Principal) -> String {
     encode(bytes)
 }
 
-fn wallet(owner: Principal) -> Account {
-    Account {
-        owner,
-        subaccount: None,
-    }
-}
-
 struct Fixture {
     env: TestSetup,
     kind: Ledger,
@@ -192,7 +182,7 @@ impl Fixture {
                 "icrc2_approve",
                 (ApproveArgs {
                     from_subaccount: None,
-                    spender: wallet(self.env.clearing.canister_id()),
+                    spender: self.env.clearing.canister_id().into(),
                     amount: Nat::from(amount),
                     expected_allowance: None,
                     expires_at: None,
@@ -250,7 +240,7 @@ impl Fixture {
                     "icrc1_transfer",
                     (TransferArg {
                         from_subaccount: None,
-                        to: wallet(test_user(55)),
+                        to: test_user(55).into(),
                         amount: Nat::from(1_u8),
                         fee: None,
                         memo: None,
@@ -354,7 +344,7 @@ fn a_lost_answer_is_found_in_an_archived_block(kind: Ledger) {
     let withdrawal = 100_000_000_u128;
     env.deposit_collateral(user, ASSET, Nat::from(deposit), None);
     env.pic.tick();
-    let wallet_before = ledger_balance(env, ASSET, wallet(user));
+    let wallet_before = ledger_balance(env, ASSET, user.into());
 
     fixture.withdrawal_with_unknown_outcome("lost_answer", withdrawal);
     let before_the_answer = env.remember_clearing();
@@ -377,7 +367,7 @@ fn a_lost_answer_is_found_in_an_archived_block(kind: Ledger) {
         "{kind:?}: the ledger must have archived blocks"
     );
     let wallet_after = wallet_before + withdrawal - u128::from(churn) * (1 + u128::from(FEE));
-    assert_eq!(ledger_balance(env, ASSET, wallet(user)), wallet_after);
+    assert_eq!(ledger_balance(env, ASSET, user.into()), wallet_after);
     env.pic.advance_time(Duration::from_hours(25));
 
     for _ in 0..2 {
@@ -388,7 +378,7 @@ fn a_lost_answer_is_found_in_an_archived_block(kind: Ledger) {
         );
     }
     assert_eq!(
-        ledger_balance(env, ASSET, wallet(user)),
+        ledger_balance(env, ASSET, user.into()),
         wallet_after,
         "{kind:?}: the transfer must not be sent a second time"
     );
@@ -417,7 +407,7 @@ fn a_transfer_the_history_does_not_hold_is_given_back(kind: Ledger) {
         env.pic.tick();
     }
     assert!(fixture.archive_count() > 0, "{kind:?}");
-    let wallet_before = ledger_balance(env, ASSET, wallet(user));
+    let wallet_before = ledger_balance(env, ASSET, user.into());
     env.pic.advance_time(Duration::from_hours(25));
 
     let res = fixture.withdraw("never_sent", withdrawal);
@@ -432,7 +422,7 @@ fn a_transfer_the_history_does_not_hold_is_given_back(kind: Ledger) {
         "{kind:?}: got {res:?}"
     );
     assert_eq!(settlement_balance(env, user, ASSET), deposit);
-    assert_eq!(ledger_balance(env, ASSET, wallet(user)), wallet_before);
+    assert_eq!(ledger_balance(env, ASSET, user.into()), wallet_before);
 }
 
 /// A deposit is a transfer the clearing makes as a spender. Its answer is
@@ -460,14 +450,14 @@ fn a_deposit_whose_answer_was_lost_is_credited_once(kind: Ledger) {
     );
     env.start_ledger(ASSET);
     let before_the_answer = env.remember_clearing();
-    let wallet_before = ledger_balance(env, ASSET, wallet(user));
+    let wallet_before = ledger_balance(env, ASSET, user.into());
 
     let res = fixture.deposit("dep", amount);
     assert!(
         matches!(res, DepositCollateralResult::Ok),
         "{kind:?}: got {res:?}"
     );
-    let wallet_after = ledger_balance(env, ASSET, wallet(user));
+    let wallet_after = ledger_balance(env, ASSET, user.into());
     assert_eq!(wallet_after, wallet_before - amount - u128::from(FEE));
     env.forget_since(&before_the_answer);
     assert_eq!(settlement_balance(env, user, ASSET), earlier);
@@ -481,7 +471,7 @@ fn a_deposit_whose_answer_was_lost_is_credited_once(kind: Ledger) {
     }
     assert_eq!(settlement_balance(env, user, ASSET), earlier + amount);
     assert_eq!(
-        ledger_balance(env, ASSET, wallet(user)),
+        ledger_balance(env, ASSET, user.into()),
         wallet_after,
         "{kind:?}: the deposit must not be pulled a second time"
     );
@@ -534,7 +524,7 @@ fn the_icp_ledger_calls_an_old_transfer_too_old_whatever_the_balance() {
                 "icrc1_transfer",
                 (TransferArg {
                     from_subaccount: None,
-                    to: wallet(fixture.user),
+                    to: fixture.user.into(),
                     amount: Nat::from(1_u8),
                     fee: None,
                     memo: None,

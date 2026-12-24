@@ -1,9 +1,7 @@
 //! The stress library: scenarios and stressed periods set by the risk administrator, and the
 //! stressed loss of an account's positions (`docs/plans/margin-stress-implementation.md`).
 
-use std::fs;
-
-use candid::{encode_args, Nat, Principal};
+use candid::{Nat, Principal};
 use clearing::api::risk::{
     errors::{RiskError, StressError},
     params::{
@@ -17,20 +15,21 @@ use clearing::api::risk::{
         UnderlyingStressLossView, UnderlyingStressResult,
     },
 };
-use shared::types::{BalanceDomain, DecimalValue, SeriesId};
+use shared::{
+    constants::DAY_NS,
+    types::{BalanceDomain, DecimalValue, SeriesId},
+};
 
 use crate::{
     prices::{accepted, trade, Prices},
     utils::{
         assertions::assert_unauthorized,
-        pic_canister::PicCanister,
         test_environment::{test_user, TestSetup},
         trade_helper::TradeHelperTrait as _,
         PicCanisterTrait,
     },
 };
 
-const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 /// `10^12`: the scale of every figure a stressed loss carries.
 const SCALE: u128 = 1_000_000_000_000;
 /// The index of the tests: 10 USD per BTC, so prices fit the cap of the test `Linear` series.
@@ -77,7 +76,7 @@ impl<'a> Stress<'a> {
     }
 
     fn today(&self) -> u32 {
-        u32::try_from(self.env().pic.get_time().as_nanos_since_unix_epoch() / NS_PER_DAY).unwrap()
+        u32::try_from(self.env().pic.get_time().as_nanos_since_unix_epoch() / DAY_NS).unwrap()
     }
 
     /// A scenario of `price_move` percent either way, with volatility half as much again.
@@ -175,19 +174,6 @@ impl<'a> Stress<'a> {
                 )
             })
             .collect()
-    }
-
-    fn upgrade(&self) {
-        let env = self.env();
-        let wasm = fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap();
-        env.pic
-            .upgrade_canister(
-                env.clearing.canister_id(),
-                wasm,
-                encode_args(()).unwrap(),
-                Some(env.controller),
-            )
-            .unwrap();
     }
 }
 
@@ -455,7 +441,7 @@ fn the_stress_library_gives_each_account_its_stressed_loss() {
     assert_eq!(held.loss_usd, Some(dollars(24)));
     assert_eq!(btc_losses(&held).cases.len(), 8);
 
-    stress.upgrade();
+    stress.env().upgrade_clearing();
     let library = stress.library();
     assert_eq!(
         library.scenarios.iter().map(|s| s.id).collect::<Vec<_>>(),

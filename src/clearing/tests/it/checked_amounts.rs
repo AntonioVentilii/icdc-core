@@ -19,11 +19,7 @@ use clearing::{
         user::User,
     },
 };
-use shared::types::{
-    series::{AddSeriesParams, AddSeriesResult},
-    BalanceDomain, Description, Outcome, OutcomeId, PayoffType, PayoutUnit, Price, Resolution,
-    SeriesId,
-};
+use shared::types::{BalanceDomain, Price, SeriesId};
 
 use crate::utils::{
     balances::settlement_equity,
@@ -48,51 +44,6 @@ fn funded(env: &TestSetup, id: u8) -> Principal {
         Some(BalanceDomain::Settlement),
     );
     user
-}
-
-fn add_categorical_series(env: &TestSetup, outcomes: &[&str]) -> SeriesId {
-    let result: AddSeriesResult = env
-        .registry
-        .update(
-            env.controller,
-            "add_series",
-            (AddSeriesParams {
-                resolution: Resolution::new("Resolved per oracle at expiry"),
-                underlying: "SETS".to_owned(),
-                balance_domain: BalanceDomain::Settlement,
-                expiry_ns: 3_000_000_000_000_000_000,
-                start_ns: None,
-                payoff_type: PayoffType::Categorical,
-                strike: None,
-                settlement_cap: None,
-                price_precision: 6,
-                payout_unit: PayoutUnit::usd(),
-                oracle_source: "Chainlink".to_owned(),
-                title: "Complete sets".to_owned(),
-                description: Description::plain("Test"),
-                outcomes: Some(
-                    outcomes
-                        .iter()
-                        .map(|outcome| Outcome {
-                            id: OutcomeId::from((*outcome).to_owned()),
-                            title: (*outcome).to_owned(),
-                            description: None,
-                            icon_url: None,
-                        })
-                        .collect(),
-                ),
-                icon_url: None,
-                banner_url: None,
-                trading_access: vec![],
-                engine_id: None,
-                locale: None,
-            },),
-        )
-        .unwrap();
-    match result {
-        AddSeriesResult::Ok(id) => id,
-        AddSeriesResult::Err(e) => panic!("add_series failed: {e:?}"),
-    }
 }
 
 fn matched_trade(
@@ -184,7 +135,7 @@ fn a_quantity_over_the_maximum_is_refused_on_every_path() {
     env.setup_vusd();
     let (maker, taker) = (funded(&env, 54), funded(&env, 55));
     let binary = env.add_binary_series("QTY", 100_000_000, BalanceDomain::Settlement);
-    let sets = add_categorical_series(&env, &["A", "B", "C"]);
+    let sets = env.add_categorical_series("SETS", &["A", "B", "C"]);
 
     let order = env.submit_limit_order(
         maker,
@@ -277,7 +228,7 @@ fn a_complete_set_keeps_reserved_margin_equal_to_the_sum_of_its_positions() {
     env.setup_vusd();
     let user = funded(&env, 54);
     // Three outcomes do not divide the 10,000 base units one set reserves.
-    let series_id = add_categorical_series(&env, &["A", "B", "C"]);
+    let series_id = env.add_categorical_series("SETS", &["A", "B", "C"]);
     let set = |method: &str, qty: i128| complete_set(&env, user, method, &series_id, qty);
 
     assert!(matches!(set("mint_complete_set", 1), Ok(true)));

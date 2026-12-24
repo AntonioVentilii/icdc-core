@@ -519,17 +519,9 @@ fn admin_reassign_account_resumes_after_a_failed_custody_sweep() {
     let bystander = test_user(55);
     rest_bystander_order(&env, bystander, series_id.clone());
 
-    let icp_ledger = env
-        .ledgers
-        .get("ICP")
-        .expect("ledger not found")
-        .canister_id();
-
     // A ledger that cannot answer stands in for any failure of the sweep's
     // inter-canister calls.
-    env.pic
-        .stop_canister(icp_ledger, Some(env.controller))
-        .expect("stopping the ICP ledger failed");
+    env.stop_ledger("ICP");
 
     let res = reassign(&env, env.controller, "reassign_resume", user_a, new_owner).unwrap();
     assert!(
@@ -584,9 +576,7 @@ fn admin_reassign_account_resumes_after_a_failed_custody_sweep() {
     // Nor can a controller cancel orders under either locked principal.
     assert_admin_cancel_rejected_while_locked(&env, [user_a, new_owner], bystander);
 
-    env.pic
-        .start_canister(icp_ledger, Some(env.controller))
-        .expect("starting the ICP ledger failed");
+    env.start_ledger("ICP");
     env.pic.tick();
 
     assert_eq!(

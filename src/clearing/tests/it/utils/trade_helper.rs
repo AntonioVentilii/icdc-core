@@ -38,7 +38,11 @@ use super::{
 /// is ~year 2255, chosen to outlast the project rather than the ~2033 that the
 /// old `2e18` literal would have hit, which was close enough to eventually turn
 /// into a spurious suite-wide failure.
-const DEFAULT_TEST_EXPIRY_NS: u64 = 9_000_000_000_000_000_000;
+pub const DEFAULT_TEST_EXPIRY_NS: u64 = 9_000_000_000_000_000_000;
+
+/// Expiry of the `Linear` series [`TradeHelperTrait::add_linear_series`] registers. Its marks carry
+/// the price to this date, and the figures the mark tests expect are computed from it.
+pub const LINEAR_TEST_EXPIRY_NS: u64 = 2_000_000_000_000_000_000;
 
 /// Arguments for [`TradeHelperTrait::setup_icrc_asset`] (keeps call sites readable for clippy).
 pub struct SetupIcrcAsset<'a> {
@@ -76,11 +80,6 @@ pub trait TradeHelperTrait {
         settlement_cap_value: u128,
         balance_domain: BalanceDomain,
     ) -> SeriesId;
-    /// Registers a binary series whose trading window opens `opens_in_ns` after
-    /// the current `PocketIC` time.
-    ///
-    /// The offset is relative because `add_series` rejects a start at or before
-    /// the registry's `now`, and `PocketIC`'s clock is not a fixed constant.
     /// Registers a `Call` or `Put` series on `underlying` with the given strike
     /// (6-decimal value) in the Settlement domain, returning its id.
     fn add_option_series(
@@ -91,6 +90,11 @@ pub trait TradeHelperTrait {
     ) -> SeriesId;
     /// Registers a categorical series with one outcome per name.
     fn add_categorical_series(&self, underlying: &str, outcomes: &[&str]) -> SeriesId;
+    /// Registers a binary series whose trading window opens `opens_in_ns` after
+    /// the current `PocketIC` time.
+    ///
+    /// The offset is relative because `add_series` rejects a start at or before
+    /// the registry's `now`, and `PocketIC`'s clock is not a fixed constant.
     fn add_scheduled_binary_series(
         &self,
         underlying: &str,
@@ -346,24 +350,7 @@ impl TradeHelperTrait for TestSetup {
             locale: None,
         };
 
-        let res_bytes = self
-            .pic
-            .update_call(
-                self.registry.canister_id(),
-                self.controller,
-                "add_series",
-                encode_one(series_params).unwrap(),
-            )
-            .expect("Registry add_series call failed");
-
-        let add_series_res: AddSeriesResult =
-            decode_one(&res_bytes).unwrap_or_else(|_| panic!("Failed to decode add_series result"));
-        let series_id = match add_series_res {
-            AddSeriesResult::Ok(id) => id,
-            AddSeriesResult::Err(e) => panic!("Add series failed: {e:?}"),
-        };
-        self.pic.tick();
-        series_id
+        register_series(self, series_params)
     }
 
     fn add_linear_series(
@@ -376,7 +363,7 @@ impl TradeHelperTrait for TestSetup {
             resolution: Resolution::new("Settles to oracle spot at expiry"),
             underlying: underlying.to_owned(),
             balance_domain,
-            expiry_ns: 2_000_000_000_000_000_000,
+            expiry_ns: LINEAR_TEST_EXPIRY_NS,
             start_ns: None,
             payoff_type: PayoffType::Linear,
             strike: None,
@@ -669,7 +656,7 @@ impl TradeHelperTrait for TestSetup {
 }
 
 /// Registers a series in the registry as the controller and returns its id.
-fn register_series(env: &TestSetup, params: AddSeriesParams) -> SeriesId {
+pub fn register_series(env: &TestSetup, params: AddSeriesParams) -> SeriesId {
     let res_bytes = env
         .pic
         .update_call(

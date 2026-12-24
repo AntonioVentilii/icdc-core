@@ -4,7 +4,7 @@
 use core::time::Duration;
 use std::fs;
 
-use candid::{encode_args, encode_one, CandidType, Nat, Principal};
+use candid::{encode_one, CandidType, Nat, Principal};
 use clearing::{
     api::{
         admin::{
@@ -38,9 +38,12 @@ use clearing::{
     },
 };
 use ic_xrc_types::{Asset as XrcAsset, AssetClass, ExchangeRateError, ExchangeRateMetadata};
-use shared::types::{
-    evm::NativeEvmAsset, Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig,
-    CollateralAssetInfo, DecimalValue, Price, SeriesId,
+use shared::{
+    constants::{DAY_NS, MINUTE_NS},
+    types::{
+        evm::NativeEvmAsset, Asset, AssetMetrics, BalanceDomain, CollateralAssetConfig,
+        CollateralAssetInfo, DecimalValue, Price, SeriesId,
+    },
 };
 
 use crate::{
@@ -53,7 +56,6 @@ use crate::{
     },
 };
 
-const NS_PER_DAY: u64 = 86_400 * 1_000_000_000;
 const MINUTE: Duration = Duration::from_secs(60);
 const COLLATERAL: &str = "TBTC";
 
@@ -155,7 +157,7 @@ impl<'a> Prices<'a> {
                 admin,
                 "set_xrc_index_interval",
                 SetXrcIndexIntervalParams {
-                    interval_ns: 60 * 1_000_000_000,
+                    interval_ns: MINUTE_NS,
                 },
             ),
             RiskChangeResult::Ok(RiskChangeView::Applied)
@@ -224,7 +226,7 @@ impl<'a> Prices<'a> {
                 xrc_symbol: "BTC".to_owned(),
                 min_sources: 3,
                 jump_limit: DecimalValue::new(10, 2),
-                stale_after_ns: 15 * 60 * 1_000_000_000,
+                stale_after_ns: 15 * MINUTE_NS,
             },
         )
     }
@@ -390,7 +392,7 @@ fn the_index_closes_each_day_in_the_history() {
     prices.round();
 
     let now = env.pic.get_time().as_nanos_since_unix_epoch();
-    let next_midnight = (now / NS_PER_DAY + 1) * NS_PER_DAY;
+    let next_midnight = (now / DAY_NS + 1) * DAY_NS;
     env.pic
         .advance_time(Duration::from_nanos(next_midnight - now));
     prices.round();
@@ -412,7 +414,7 @@ fn the_index_closes_each_day_in_the_history() {
     };
     let closed: Vec<_> = points
         .iter()
-        .filter(|p| u64::from(p.date) == next_midnight / NS_PER_DAY - 1)
+        .filter(|p| u64::from(p.date) == next_midnight / DAY_NS - 1)
         .collect();
     assert_eq!(closed.len(), 1, "the day that just ended is closed once");
     assert_eq!(closed[0].price, dollars(100_000));
@@ -427,14 +429,7 @@ fn the_index_survives_an_upgrade() {
     prices.configure();
     prices.round();
 
-    env.pic
-        .upgrade_canister(
-            env.clearing.canister_id(),
-            fs::read(PicCanister::cargo_wasm_path("clearing")).unwrap(),
-            encode_args(()).unwrap(),
-            Some(env.controller),
-        )
-        .unwrap();
+    env.upgrade_clearing();
     assert_eq!(prices.price(), Some(dollars(100_000)));
 
     prices.answer(btc_at(101_000));
