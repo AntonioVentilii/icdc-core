@@ -50,7 +50,7 @@ fn exhaustive_settlement_journey() {
                         qty: i128,
                         price_val: u128| {
         let matched_res: SubmitMatchedTradeResult =
-            env.submit_matched_trade(trade_id_str, series_id, (buyer, seller), qty, price_val);
+            env.submit_matched_trade(trade_id_str, &series_id, (buyer, seller), qty, price_val);
         assert!(matches!(matched_res, SubmitMatchedTradeResult::Ok(_)));
     };
 
