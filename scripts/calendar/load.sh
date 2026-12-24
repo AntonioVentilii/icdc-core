@@ -11,8 +11,8 @@ print_help() {
 	label) are skipped, so the script can be rerun safely; to change the weight of an existing
 	event, remove it first with remove_calendar_event. Events less than 10 minutes away are not
 	sent, and if the canister rejects a batch for a past or duplicate event the script re-reads
-	the calendar and retries once. At most 512 live events are kept per underlying, as the
-	canister enforces (events that ended more than a day ago are pruned and do not count).
+	the calendar and retries once. No more events are sent than the canister keeps per
+	underlying (events that ended more than a day ago are pruned and do not count).
 
 	Usage:
 	  $0 --file calendar.json [--network local|ic] [--identity NAME] [--canister clearing] [--apply]
@@ -28,7 +28,6 @@ NETWORK="local"
 IDENTITY=""
 CANISTER="clearing"
 APPLY="false"
-MAX_EVENTS=512
 CHUNK=50
 
 while [[ $# -gt 0 ]]; do
@@ -67,6 +66,13 @@ done
 
 [[ -n "$FILE" && -f "$FILE" ]] || {
   echo "ERROR: --file must point to a calendar built by scripts/calendar/build.mjs" >&2
+  exit 1
+}
+
+# The limit the canister enforces, read from the module that owns it.
+MAX_EVENTS="$(sed -n 's/^pub const MAX_EVENTS_PER_UNDERLYING: usize = \([0-9]*\);$/\1/p' "$(dirname "$0")/../../src/clearing/src/risk/calendar.rs")"
+[[ -n "$MAX_EVENTS" ]] || {
+  echo "ERROR: MAX_EVENTS_PER_UNDERLYING not found in src/clearing/src/risk/calendar.rs" >&2
   exit 1
 }
 

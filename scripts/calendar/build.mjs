@@ -19,8 +19,20 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const USER_AGENT = 'icdc-calendar/1.0 (+https://github.com/AntonioVentilii/icdc-core)';
-const MAX_EVENTS_PER_UNDERLYING = 512;
-const MAX_LABEL_LEN = 64;
+
+/** A limit the canister enforces, read from the module that owns it. */
+const canisterLimit = (name) => {
+	const owner = new URL('../../src/clearing/src/risk/calendar.rs', import.meta.url);
+	const value = readFileSync(owner, 'utf8').match(
+		new RegExp(`^pub const ${name}: usize = (\\d+);$`, 'm')
+	)?.[1];
+	if (value === undefined) {
+		throw new Error(`${name} not found in ${fileURLToPath(owner)}`);
+	}
+	return Number(value);
+};
+const MAX_EVENTS_PER_UNDERLYING = canisterLimit('MAX_EVENTS_PER_UNDERLYING');
+const MAX_LABEL_LEN = canisterLimit('MAX_LABEL_LEN');
 const WEIGHT_MAX = 10;
 
 const MONTHS = {
