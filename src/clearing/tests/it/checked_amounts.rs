@@ -85,7 +85,6 @@ fn overflows(result: &SubmitMatchedTradeResult) -> bool {
 #[test]
 fn a_quantity_over_the_maximum_is_refused_on_every_path() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let (maker, taker) = (funded(&env, 54), funded(&env, 55));
     let binary = env.add_binary_series("QTY", 100_000_000, BalanceDomain::Settlement);
     let sets = env.add_categorical_series("SETS", &["A", "B", "C"]);
@@ -129,7 +128,6 @@ fn a_quantity_over_the_maximum_is_refused_on_every_path() {
 #[test]
 fn a_trade_whose_notional_does_not_fit_is_refused_and_changes_nothing() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let (buyer, seller) = (funded(&env, 54), funded(&env, 55));
     let series_id = env.add_linear_series("WIDE", WIDE_CAP, BalanceDomain::Settlement);
 
@@ -176,7 +174,6 @@ fn a_trade_whose_notional_does_not_fit_is_refused_and_changes_nothing() {
 #[test]
 fn a_complete_set_keeps_reserved_margin_equal_to_the_sum_of_its_positions() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let user = funded(&env, 54);
     // Three outcomes do not divide the 10,000 base units one set reserves.
     let series_id = env.add_categorical_series("SETS", &["A", "B", "C"]);

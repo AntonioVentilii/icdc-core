@@ -353,7 +353,6 @@ fn entries_leave_through_the_timelock(
 #[test]
 fn the_stress_library_gives_each_account_its_stressed_loss() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let stress = Stress::new(&env);
     let (long, short, bystander) = (test_user(54), test_user(55), test_user(56));
     open_forward(&env, long, short);

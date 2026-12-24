@@ -14,15 +14,11 @@ use clearing::{
             params::{DepositCollateralParams, WithdrawCollateralParams},
             results::{DepositCollateralResult, WithdrawCollateralResult},
         },
-        trade::{
-            errors::TradeError,
-            params::{ListOrdersParams, SubmitMarketOrderParams},
-            results::SubmitMatchedTradeResult,
-        },
+        trade::{errors::TradeError, params::ListOrdersParams, results::SubmitMatchedTradeResult},
     },
     types::{
         margin::Position,
-        trade::{LimitOrder, OrderId, Side, TradeId},
+        trade::{LimitOrder, OrderId, Side},
         user::{DepositId, User, WithdrawalId},
     },
     utils::account::derive_user_subaccount_for_canister,
@@ -206,18 +202,8 @@ fn open_matched_position(
     let res = env.submit_limit_order(seller, &order_id, series_id.clone(), Side::Sell, 1, 500_000);
     assert!(matches!(res, SubmitMatchedTradeResult::Ok(_)));
 
-    let matched: SubmitMatchedTradeResult = env
-        .clearing
-        .update(
-            buyer,
-            "submit_market_order",
-            (SubmitMarketOrderParams {
-                trade_id: TradeId::from(format!("{underlying}_match")),
-                matching_order_id: OrderId::from(order_id),
-                qty: None,
-            },),
-        )
-        .unwrap();
+    let matched: SubmitMatchedTradeResult =
+        env.submit_market_order(buyer, &format!("{underlying}_match"), &order_id, None);
     assert!(matches!(matched, SubmitMatchedTradeResult::Ok(_)));
     env.pic.tick();
 

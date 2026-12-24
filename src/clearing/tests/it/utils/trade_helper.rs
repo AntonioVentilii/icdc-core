@@ -9,7 +9,7 @@ use clearing::{
         },
         collateral::{params::DepositCollateralParams, results::DepositCollateralResult},
         trade::{
-            params::{SubmitLimitOrderParams, SubmitMatchedTradeParams},
+            params::{SubmitLimitOrderParams, SubmitMarketOrderParams, SubmitMatchedTradeParams},
             results::SubmitMatchedTradeResult,
         },
     },
@@ -155,6 +155,14 @@ pub trait TradeHelperTrait {
         parties: (Principal, Principal),
         qty: i128,
         price_value: u128,
+    ) -> SubmitMatchedTradeResult;
+    /// `taker` takes `qty` of the resting order, or all of it when `None`.
+    fn submit_market_order(
+        &self,
+        taker: Principal,
+        trade_id: &str,
+        order_id: &str,
+        qty: Option<i128>,
     ) -> SubmitMatchedTradeResult;
     fn register_engine(&self, name: &str, allowed_roles: Vec<EngineRole>) -> EngineId;
     fn grant_engine_role(&self, engine_id: &EngineId, principal: Principal, role: EngineRole);
@@ -318,25 +326,11 @@ impl TradeHelperTrait for TestSetup {
         expiry_ns: u64,
     ) -> SeriesId {
         let series_params = AddSeriesParams {
-            resolution: Resolution::new("Resolved per oracle at expiry"),
-            underlying: underlying.to_owned(),
             balance_domain,
             expiry_ns,
             start_ns,
-            payoff_type: PayoffType::Binary,
             strike: Some(Price::new(strike_value, 6)),
-            settlement_cap: None,
-            price_precision: 6,
-            payout_unit: PayoutUnit::usd(),
-            oracle_source: "Chainlink".to_owned(),
-            title: format!("{underlying} Binary"),
-            description: Description::plain("Test"),
-            outcomes: None,
-            icon_url: None,
-            banner_url: None,
-            trading_access: vec![],
-            engine_id: None,
-            locale: None,
+            ..series_params(underlying, PayoffType::Binary)
         };
 
         register_series(self, series_params)
@@ -349,25 +343,10 @@ impl TradeHelperTrait for TestSetup {
         balance_domain: BalanceDomain,
     ) -> SeriesId {
         let series_params = AddSeriesParams {
-            resolution: Resolution::new("Settles to oracle spot at expiry"),
-            underlying: underlying.to_owned(),
             balance_domain,
             expiry_ns: LINEAR_TEST_EXPIRY_NS,
-            start_ns: None,
-            payoff_type: PayoffType::Linear,
-            strike: None,
             settlement_cap: Some(Price::new(settlement_cap_value, 6)),
-            price_precision: 6,
-            payout_unit: PayoutUnit::usd(),
-            oracle_source: "Chainlink".to_owned(),
-            title: format!("{underlying} Forward"),
-            description: Description::plain("Test"),
-            outcomes: None,
-            icon_url: None,
-            banner_url: None,
-            trading_access: vec![],
-            engine_id: None,
-            locale: None,
+            ..series_params(underlying, PayoffType::Linear)
         };
 
         register_series(self, series_params)
@@ -377,19 +356,6 @@ impl TradeHelperTrait for TestSetup {
         register_series(
             self,
             AddSeriesParams {
-                resolution: Resolution::new("Resolved per oracle at expiry"),
-                underlying: underlying.to_owned(),
-                balance_domain: BalanceDomain::Settlement,
-                expiry_ns: DEFAULT_TEST_EXPIRY_NS,
-                start_ns: None,
-                payoff_type: PayoffType::Categorical,
-                strike: None,
-                settlement_cap: None,
-                price_precision: 6,
-                payout_unit: PayoutUnit::usd(),
-                oracle_source: "Chainlink".to_owned(),
-                title: format!("{underlying} Categorical"),
-                description: Description::plain("Test"),
                 outcomes: Some(
                     outcomes
                         .iter()
@@ -401,11 +367,7 @@ impl TradeHelperTrait for TestSetup {
                         })
                         .collect(),
                 ),
-                icon_url: None,
-                banner_url: None,
-                trading_access: vec![],
-                engine_id: None,
-                locale: None,
+                ..series_params(underlying, PayoffType::Categorical)
             },
         )
     }
@@ -419,25 +381,8 @@ impl TradeHelperTrait for TestSetup {
         register_series(
             self,
             AddSeriesParams {
-                resolution: Resolution::new("Settles to oracle spot at expiry"),
-                underlying: underlying.to_owned(),
-                balance_domain: BalanceDomain::Settlement,
-                expiry_ns: DEFAULT_TEST_EXPIRY_NS,
-                start_ns: None,
-                title: format!("{underlying} {payoff_type:?}"),
-                payoff_type,
                 strike: Some(Price::new(strike_value, 6)),
-                settlement_cap: None,
-                price_precision: 6,
-                payout_unit: PayoutUnit::usd(),
-                oracle_source: "Chainlink".to_owned(),
-                description: Description::plain("Test"),
-                outcomes: None,
-                icon_url: None,
-                banner_url: None,
-                trading_access: vec![],
-                engine_id: None,
-                locale: None,
+                ..series_params(underlying, payoff_type)
             },
         )
     }
@@ -596,6 +541,26 @@ impl TradeHelperTrait for TestSetup {
             .unwrap()
     }
 
+    fn submit_market_order(
+        &self,
+        taker: Principal,
+        trade_id: &str,
+        order_id: &str,
+        qty: Option<i128>,
+    ) -> SubmitMatchedTradeResult {
+        self.clearing
+            .update(
+                taker,
+                "submit_market_order",
+                (SubmitMarketOrderParams {
+                    trade_id: TradeId::from(trade_id.to_owned()),
+                    matching_order_id: OrderId::from(order_id.to_owned()),
+                    qty,
+                },),
+            )
+            .unwrap()
+    }
+
     fn register_engine(&self, name: &str, allowed_roles: Vec<EngineRole>) -> EngineId {
         let res: RegisterEngineResult = self
             .registry
@@ -675,4 +640,30 @@ pub fn register_series(env: &TestSetup, params: AddSeriesParams) -> SeriesId {
     };
     env.pic.tick();
     series_id
+}
+
+/// The parameters of a series with nothing special about it: a test writes only the fields it is
+/// about, over these.
+pub fn series_params(underlying: &str, payoff_type: PayoffType) -> AddSeriesParams {
+    AddSeriesParams {
+        resolution: Resolution::new("Resolved per oracle at expiry"),
+        underlying: underlying.to_owned(),
+        balance_domain: BalanceDomain::Settlement,
+        expiry_ns: DEFAULT_TEST_EXPIRY_NS,
+        start_ns: None,
+        title: format!("{underlying} {payoff_type:?}"),
+        payoff_type,
+        strike: None,
+        settlement_cap: None,
+        price_precision: 6,
+        payout_unit: PayoutUnit::usd(),
+        oracle_source: "Chainlink".to_owned(),
+        description: Description::plain("Test"),
+        outcomes: None,
+        icon_url: None,
+        banner_url: None,
+        trading_access: vec![],
+        engine_id: None,
+        locale: None,
+    }
 }

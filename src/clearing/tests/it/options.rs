@@ -11,9 +11,7 @@ use clearing::{
         settlement::{params::SettleSeriesParams, results::SettleSeriesResult},
         trade::{
             errors::TradeError,
-            params::{
-                CancelLimitOrderParams, StartPositionTransferParams, SubmitMarketOrderParams,
-            },
+            params::{CancelLimitOrderParams, StartPositionTransferParams},
             results::{PositionTransferResult, SubmitMatchedTradeResult},
         },
     },
@@ -21,7 +19,7 @@ use clearing::{
         margin::Position,
         novation::{PositionTransferError, TransferLeg, TransferRejection},
         state::PositionProof,
-        trade::{LimitOrder, OrderId, Side, TradeId, TransferId},
+        trade::{LimitOrder, OrderId, Side, TransferId},
     },
 };
 use shared::types::{BalanceDomain, PayoffType, Price, SeriesId, SettlementInput};
@@ -49,7 +47,6 @@ struct Options {
 impl Options {
     fn new() -> Self {
         let env = TestSetup::with_icp();
-        env.setup_vusd();
         let (alice, bob) = (test_user(54), test_user(55));
         for user in [alice, bob] {
             env.deposit_collateral(user, "ICP", Nat::from(100_000_000_000_u128), Some(DOMAIN));
@@ -86,18 +83,7 @@ impl Options {
     }
 
     fn market_order(&self, taker: Principal, trade: &str, order: &str) -> SubmitMatchedTradeResult {
-        self.env
-            .clearing
-            .update(
-                taker,
-                "submit_market_order",
-                (SubmitMarketOrderParams {
-                    trade_id: TradeId::from(trade.to_owned()),
-                    matching_order_id: OrderId::from(order.to_owned()),
-                    qty: None,
-                },),
-            )
-            .unwrap()
+        self.env.submit_market_order(taker, trade, order, None)
     }
 
     /// A trade matched by a venue: `buyer` buys `qty` from `seller` at `price` dollars.

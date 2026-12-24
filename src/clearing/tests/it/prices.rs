@@ -580,7 +580,6 @@ fn only_unexposed_accounts_withdraw(env: &TestSetup, parties: &Parties) {
 #[test]
 fn a_stale_index_only_lets_positions_shrink() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let prices = Prices::new(&env, 100_000);
     let parties = Parties {
         long: test_user(54),

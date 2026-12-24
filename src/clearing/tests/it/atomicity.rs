@@ -24,9 +24,6 @@ fn atomicity_one_sided_insolvency() {
     let user_a = test_user(54);
     let user_b = test_user(55);
 
-    env.setup_vusd();
-    env.pic.tick();
-
     // 1. Give User A enough money (10 ICP = $150 gross, $147 net)
     env.deposit_collateral(
         user_a,
@@ -44,22 +41,7 @@ fn atomicity_one_sided_insolvency() {
     // 3. Attempt a trade where User B is insolvent
     // Buy 100 at $1.00 = $100 margin each.
     // User A (Buyer) has $100, User B (Seller) has $0 in clearing.
-    let params = SubmitMatchedTradeParams {
-        trade_id: "trade_fail".to_owned().into(),
-        series_id: series_id.clone(),
-        outcome_id: None,
-        buyer: User(user_a),
-        seller: User(user_b),
-        qty: 100,
-        price: Price::new(500_000, 6), // $0.50
-        buyer_unblock_amount: None,
-        seller_unblock_amount: None,
-    };
-
-    let res: SubmitMatchedTradeResult = env
-        .clearing
-        .update(env.controller, "submit_matched_trade", (params,))
-        .unwrap();
+    let res = env.submit_matched_trade("trade_fail", &series_id, (user_a, user_b), 100, 500_000);
 
     // Verify error for User B (Seller)
     match &res {
@@ -100,9 +82,6 @@ fn atomicity_one_sided_insolvency() {
 fn atomicity_self_trading() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
-
-    env.setup_vusd();
-    env.pic.tick();
 
     env.deposit_collateral(
         user_a,
@@ -146,9 +125,6 @@ fn atomicity_invalid_params() {
     let env = TestSetup::with_icp();
     let user_a = test_user(54);
     let user_b = test_user(55);
-
-    env.setup_vusd();
-    env.pic.tick();
 
     let series_id = env.add_binary_series("BTC", 1_000_000, BalanceDomain::Settlement);
 
@@ -201,28 +177,16 @@ fn matched_trade_above_the_linear_cap_is_rejected() {
     let buyer = test_user(54);
     let seller = test_user(55);
 
-    env.setup_vusd();
-    env.pic.tick();
-
     // Cap $20.00 (6 decimals).
     let series_id = env.add_linear_series("USDBRL", 20_000_000, BalanceDomain::Settlement);
 
-    let params = SubmitMatchedTradeParams {
-        trade_id: "trade_above_cap".to_owned().into(),
-        series_id: series_id.clone(),
-        outcome_id: None,
-        buyer: User(buyer),
-        seller: User(seller),
-        qty: 5,
-        price: Price::new(25_000_000, 6),
-        buyer_unblock_amount: None,
-        seller_unblock_amount: None,
-    };
-
-    let res: SubmitMatchedTradeResult = env
-        .clearing
-        .update(env.controller, "submit_matched_trade", (params,))
-        .unwrap();
+    let res = env.submit_matched_trade(
+        "trade_above_cap",
+        &series_id,
+        (buyer, seller),
+        5,
+        25_000_000,
+    );
     assert!(
         matches!(
             &res,

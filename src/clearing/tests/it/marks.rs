@@ -18,17 +18,16 @@ use clearing::{
 };
 use shared::{
     constants::{DAY_NS, HOUR_NS},
-    types::{
-        AddSeriesParams, BalanceDomain, DecimalValue, Description, PayoffType, PayoutUnit, Price,
-        Resolution, SeriesId,
-    },
+    types::{AddSeriesParams, BalanceDomain, DecimalValue, PayoffType, Price, SeriesId},
 };
 
 use crate::{
     prices::{accepted, Prices},
     utils::{
         test_environment::{test_user, TestSetup},
-        trade_helper::{register_series, TradeHelperTrait as _, LINEAR_TEST_EXPIRY_NS},
+        trade_helper::{
+            register_series, series_params, TradeHelperTrait as _, LINEAR_TEST_EXPIRY_NS,
+        },
         PicCanisterTrait,
     },
 };
@@ -284,7 +283,6 @@ fn the_model_mark_carries_the_index(marks: &Marks<'_>, forward_series: &SeriesId
 #[test]
 fn a_linear_mark_follows_the_index_the_carry_and_the_book() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let marks = Marks::new(&env);
     let (maker, taker) = (test_user(54), test_user(55));
     fund(&env, &[maker, taker]);
@@ -399,25 +397,9 @@ fn add_call(env: &TestSetup, strike_dollars: u128, expiry_ns: u64) -> SeriesId {
     register_series(
         env,
         AddSeriesParams {
-            resolution: Resolution::new("Settles to oracle spot at expiry"),
-            underlying: "BTC".to_owned(),
-            balance_domain: BalanceDomain::Settlement,
             expiry_ns,
-            start_ns: None,
-            payoff_type: PayoffType::Call,
             strike: Some(Price::new(strike_dollars * 1_000_000, 6)),
-            settlement_cap: None,
-            price_precision: 6,
-            payout_unit: PayoutUnit::usd(),
-            oracle_source: "Chainlink".to_owned(),
-            title: "BTC Call".to_owned(),
-            description: Description::plain("Test"),
-            outcomes: None,
-            icon_url: None,
-            banner_url: None,
-            trading_access: vec![],
-            engine_id: None,
-            locale: None,
+            ..series_params("BTC", PayoffType::Call)
         },
     )
 }
@@ -427,7 +409,6 @@ fn add_call(env: &TestSetup, strike_dollars: u128, expiry_ns: u64) -> SeriesId {
 #[test]
 fn an_option_is_marked_on_the_model_volatility() {
     let env = TestSetup::with_icp();
-    env.setup_vusd();
     let marks = Marks::new(&env);
     let admin = marks.prices.admin;
     let buyer = test_user(54);

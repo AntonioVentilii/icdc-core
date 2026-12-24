@@ -23,9 +23,6 @@ fn exhaustive_settlement_journey() {
 
     let users = vec![user_a, user_b, user_c, user_d, user_e];
 
-    // 1. Setup vUSD
-    env.setup_vusd();
-
     // 2. Add 2 Series
     let s1 = env.add_binary_series("BTC-USD", 1_000_000, BalanceDomain::Settlement);
     let s2 = env.add_binary_series("ETH-USD", 1_000_000, BalanceDomain::Settlement);
@@ -125,8 +122,6 @@ fn linear_forward_settles_with_signed_pnl() {
     // Only test_user(54..=58) are pre-funded with ICP by the harness.
     let long = test_user(54);
     let short = test_user(55);
-
-    env.setup_vusd();
 
     // Forward on USD/BRL with a $20.00 settlement cap.
     let s = env.add_linear_series("USDBRL", 20_000_000, BalanceDomain::Settlement);
