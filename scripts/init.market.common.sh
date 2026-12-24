@@ -34,6 +34,12 @@ resolve_maker_identity() {
   echo "My Account ID: $MY_ACCOUNT_ID"
 }
 
+# Echo the id of one order of the ladder: a hash of who places it, where and at which level.
+# Usage: order_id SERIES_ID OUTCOME_ID SIDE LEVEL
+order_id() {
+  printf '%s|' "$MY_PRINCIPAL" "$@" | openssl dgst -sha256 | grep -oE '[0-9a-f]{64}'
+}
+
 # Place a ladder of NUM_ORDERS_PER_SIDE buy + sell limit orders around MID_VAL.
 # Usage: place_outcome_orders SERIES_ID OUTCOME_ID MID_VAL SPREAD_VAL
 #   OUTCOME_ID is "null" for scalar (Binary/Call/Put) markets, else the id.
@@ -70,10 +76,11 @@ place_outcome_orders() {
     [[ "$ASK_VAL" -lt "$MIN_TICK" ]] && ASK_VAL=$MIN_TICK
     [[ "$ASK_VAL" -gt "$MAX_TICK" ]] && ASK_VAL=$MAX_TICK
 
+    # The same order has the same id on every run, so a second run adds only what is not resting.
     local OBID
-    OBID=$(openssl rand -hex 8)
+    OBID=$(order_id "$SID" "$OID" buy "$i")
     local OASK
-    OASK=$(openssl rand -hex 8)
+    OASK=$(order_id "$SID" "$OID" sell "$i")
     local QTY=$ORDER_QTY
     local ANSWER
 
