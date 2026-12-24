@@ -231,8 +231,8 @@ The manifests are in the key because a change there (a feature, a
 profile) changes what gets built while `Cargo.lock` can stay the same,
 and a restored exact hit is never saved again.
 
-The `tests.yml` jobs cancel a run on any branch but `main` when a newer
-push to the same branch starts, so only the latest commit spends a
+The `unit` and `integration` jobs of `tests.yml` cancel a run on any branch but
+`main` when a newer push to the same branch starts, so only the latest commit spends a
 runner.
 
 The `integration` job runs as a matrix of slices
