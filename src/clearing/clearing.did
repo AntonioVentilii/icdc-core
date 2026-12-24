@@ -340,7 +340,8 @@ type CollateralAssetConfig = record {
 	decimals : nat8;
 	// The underlying configuration required to interact with the asset's ledger.
 	asset : Asset;
-	// Whether the asset is currently enabled for deposits.
+	// Whether the asset takes deposits and counts as collateral: the balances of a
+	// disabled one are worth nothing in the equity.
 	is_enabled : bool;
 	// Balance domains where this asset may be deposited or withdrawn.
 	allowed_balance_domains : vec BalanceDomain;
@@ -1494,6 +1495,7 @@ type RegisterIcrcAssetError = variant {
 };
 type RegisterIcrcAssetParams = record {
 	haircut_bps : nat16;
+	// Whether it takes deposits and counts as collateral from now on.
 	is_enabled : bool;
 	// Non-empty. Duplicates are removed. Order is normalized for stable storage.
 	allowed_balance_domains : vec BalanceDomain;
