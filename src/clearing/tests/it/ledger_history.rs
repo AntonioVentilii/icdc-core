@@ -239,8 +239,8 @@ impl Fixture {
         self.env.start_ledger(ASSET);
     }
 
-    /// Adds `count` blocks to the ledger: small transfers between two
-    /// bystanders' accounts.
+    /// Adds `count` blocks to the ledger: small transfers out of the wallet
+    /// of the account under test.
     fn add_blocks(&self, count: u64) {
         for _ in 0..count {
             let sent: Result<Nat, TransferError> = self
@@ -258,7 +258,7 @@ impl Fixture {
                     },),
                 )
                 .unwrap();
-            sent.expect("a bystander transfer failed");
+            sent.expect("a filler transfer failed");
         }
     }
 

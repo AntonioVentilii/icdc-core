@@ -371,7 +371,8 @@ async fn ensure_caller_is_clearing(caller: Principal) -> Result<(), PositionTran
     }
 }
 
-/// Snapshots the reassignment state of every leg's account, before the first await.
+/// Snapshots the reassignment state of every leg's account, before anything about the accounts is
+/// read; [`revalidate`] checks it again after the last await.
 fn acquire_reassignment_guards(
     legs: &[TransferLeg],
 ) -> Result<Vec<ReassignmentGuard>, ReassignmentConflict> {

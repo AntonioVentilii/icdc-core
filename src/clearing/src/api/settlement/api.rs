@@ -210,8 +210,8 @@ pub fn list_series_settlement_statuses(
 /// any [`PlanStatus`]), which is precisely when it stops being tradeable. This
 /// is the authoritative resolution set: the clearing canister owns settlement
 /// state, the registry does not. Front ends that build a "currently-tradeable"
-/// candidate set call the registry's `list_series_with` with `only_unexpired`
-/// for the open/unexpired catalog and subtract the ids returned here to drop the
+/// candidate set call the registry's `list_series_with` with `tradeable_now`
+/// for the series inside their trading window and subtract the ids returned here to drop the
 /// resolved markets, instead of reconstructing resolution from the activity log.
 ///
 /// Ids are returned in ascending order from `SETTLEMENT_PLANS` (a `BTreeMap`
@@ -478,7 +478,7 @@ pub(crate) async fn settle_series_inner(params: SettleSeriesParams) -> SettleSer
 
 /// Core synchronous logic for building a settlement plan and removing positions.
 ///
-/// This is extracted for unit testing atomicity and solvency checks.
+/// This is extracted so that unit tests can check that it plans everything or changes nothing.
 pub(crate) fn prepare_settlement_impl(
     ser: &Series,
     series_id: &SeriesId,

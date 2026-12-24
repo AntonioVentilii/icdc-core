@@ -75,9 +75,9 @@ pub struct SettlementPlanParams {
     pub settlement: SettlementInput,
     /// The oracle source identifier for authorization.
     pub oracle_source: String,
-    /// The protocol fee applied to the settlement (in USD units).
+    /// The `protocol_fee_ratio` part of the settlement fee (in USD units).
     pub fee: u128,
-    /// The insurance fee collected for this settlement session (in USD units).
+    /// The `insurance_fund_fee_ratio` part of the settlement fee (in USD units).
     pub insurance_fee: u128,
     /// A list of positions involved in the settlement with their accounting data.
     pub positions: Vec<SettlementPosition>,
@@ -237,8 +237,8 @@ pub struct WithdrawalPlan {
     /// back there whatever domain a retry names. `None` on a plan saved before
     /// this field existed.
     pub reserved_domain: Option<BalanceDomain>,
-    /// Attempts made so far and when the last one started, for the retry
-    /// schedule of [`retry_decision`]. `None` until the first attempt.
+    /// Passes made so far and when the last one started, for the retry
+    /// schedule of [`retry_decision`]. `None` until the first pass.
     pub transfer_retry: Option<TransferRetry>,
     /// The asset (network and ledger) the transfer is paid in, pinned when
     /// the amount is reserved or deducted, so a resend reaches the ledger that
@@ -336,9 +336,9 @@ pub struct SettlementPlan {
     pub settlement: SettlementInput,
     /// The oracle source identifier for authorization.
     pub oracle_source: String,
-    /// The protocol fee (in USD units).
+    /// The `protocol_fee_ratio` part of the settlement fee (in USD units).
     pub fee_usd: u128,
-    /// The insurance fee (in USD units).
+    /// The `insurance_fund_fee_ratio` part of the settlement fee (in USD units).
     pub insurance_fee_usd: u128,
     /// Detailed position snapshots and accounting updates.
     pub positions: Vec<SettlementPosition>,
@@ -414,7 +414,7 @@ impl SettlementPlan {
 pub struct FundWithdrawalPlanParams {
     /// Controller-provided unique identifier for this withdrawal request.
     pub request_id: String,
-    /// Whether to withdraw from Insurance or Treasury.
+    /// The fund to withdraw from: only the Treasury is accepted.
     pub fund_type: FundType,
     /// The specific asset to withdraw.
     pub asset_id: AssetId,
@@ -440,8 +440,8 @@ pub struct FundWithdrawalPlan {
     /// saved before this field existed, whose history is unknown, so it is
     /// never refunded automatically.
     pub uncertain_attempts: Option<u32>,
-    /// Attempts made so far and when the last one started, for the retry
-    /// schedule of [`retry_decision`]. `None` until the first attempt.
+    /// Passes made so far and when the last one started, for the retry
+    /// schedule of [`retry_decision`]. `None` until the first pass.
     pub transfer_retry: Option<TransferRetry>,
     /// The asset (network and ledger) the transfer is paid in, pinned when
     /// the amount is reserved or deducted, so a resend reaches the ledger that
@@ -582,19 +582,19 @@ impl TransferState<'_> {
 /// (see [`is_stalled`]).
 pub const STALLED_AFTER_TRANSFER_ATTEMPTS: u32 = 10;
 
-/// Wait after the first failed attempt; it doubles with each further attempt.
+/// Wait after the first pass that did not end; it doubles with each further one.
 pub const TRANSFER_RETRY_BASE_DELAY_NS: u64 = 5 * MINUTE_NS;
 
-/// The longest wait between two automatic attempts.
+/// The longest wait between two automatic passes.
 pub const TRANSFER_RETRY_MAX_DELAY_NS: u64 = 4 * HOUR_NS;
 
-/// How many transfer attempts a withdrawal plan has made, and when the last
-/// one started.
+/// How many passes a plan's transfer has had, whether or not one sent it, and
+/// when the last one started.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct TransferRetry {
-    /// Attempts started, by the owner or by the automatic resume.
+    /// Passes started, by the caller or by the automatic resume.
     pub attempts: u32,
-    /// Start of the last attempt, in nanoseconds since the epoch.
+    /// Start of the last pass, in nanoseconds since the epoch.
     pub last_attempt_ns: u64,
 }
 
@@ -782,9 +782,10 @@ pub struct CustodySweep {
     pub asset_id: AssetId,
     /// Tokens moved to the new owner's subaccount, net of the ledger fee.
     /// `None` while the sweep is outstanding, `Some(0)` when the old subaccount
-    /// held less than a fee's worth and nothing was worth moving.
+    /// held less than a fee's worth. That is also what a resumed sweep finds when an earlier
+    /// attempt moved the tokens and its answer was lost.
     pub moved_amount: Option<u128>,
-    /// Proof of the settled transfer; `None` when nothing was moved.
+    /// Proof of the settled transfer; `None` when this sweep found nothing to move.
     pub receipt: Option<PaymentReceipt>,
 }
 

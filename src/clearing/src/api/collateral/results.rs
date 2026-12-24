@@ -27,7 +27,7 @@ impl_from_result!(UnblockCollateralResult, (), BlockingError);
 /// Outcome of a collateral deposit operation.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum DepositCollateralResult {
-    /// Deposit was successfully planned or executed.
+    /// The deposit is on the ledger and credited.
     Ok,
     /// Failed to process deposit.
     Err(DepositCollateralError),
@@ -37,7 +37,7 @@ impl_from_result!(DepositCollateralResult, (), DepositCollateralError);
 /// Outcome of a collateral withdrawal operation.
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum WithdrawCollateralResult {
-    /// Withdrawal was successfully planned or executed.
+    /// The withdrawal is on the ledger.
     Ok,
     /// Failed to process withdrawal.
     Err(WithdrawCollateralError),

@@ -14,16 +14,13 @@ use pocket_ic::PocketIc;
 
 /// Process-wide cache of WASM file contents, keyed by absolute path.
 ///
-/// `cargo test` reuses a single test process for all tests in a binary,
-/// and `TestSetup::default()` is called by every integration test in
-/// `tests/it`. Reading the same 4 WASM files (`clearing`, `registry`,
-/// `minter`, and `target/ic/ledger.wasm` for three ledgers) from disk
-/// for ~90 tests adds up to non-trivial latency.
+/// `cargo test` reuses a single test process for all tests in a binary. The fixture installs the
+/// canisters once per kind and every test restores a snapshot, but one deployment installs the
+/// same ledger WASM several times, and a few tests install a canister of their own.
 ///
 /// We cache the bytes behind an `Arc` so the original allocation lives
 /// only once; `pic.install_canister` still requires `Vec<u8>` so each
-/// caller does a single clone of the bytes, but the disk IO and the
-/// initial allocation are amortised across the whole test binary.
+/// caller does a single clone of the bytes.
 ///
 /// `RwLock` is preferred over `Mutex` because lookups vastly outnumber
 /// inserts. `PoisonError` is recovered with `into_inner()` so a single
@@ -150,33 +147,14 @@ impl PicCanisterTrait for PicCanister {
     }
 }
 
-/// Canister installer, using the builder pattern, for use in test environmens using `PocketIC`.
+/// Installs a canister built from this workspace into a `PocketIC`.
 ///
 /// # Example
-/// For a default test environment:
 /// ```
-/// let pic_canister = BackendBuilder::default().deploy();
-/// ```
-/// To add a backend canister to an existing `PocketIC`:
-/// ```
-/// let pic = PocketIc::new();
-/// let canister_id = BackendBuilder::default().deploy_to(&pic);
-/// ```
-/// To redeploy an existing canister:
-/// ```
-/// // First deployment:
-/// let (pic, canister_id) = BackendBuilder::default().deploy();
-/// // Subsequent deployment:
-/// let canister_id = BackendBuilder::default().with_canister(canister_id).deploy_to(&pic);
-/// ```
-/// To customise the deployment, use the `.with_*` modifiers.  E.g.:
-/// ```
-/// let (pic, canister_id) = BackendBuilder::default()
-///    .with_wasm("path/to/ic_chainfusion_signer.wasm")
-///    .with_arg(vec![1, 2, 3])
-///    .with_controllers(vec![Principal::from_text("controller").unwrap()])
-///    .with_cycles(1_000_000_000_000)
-///    .deploy();
+/// let canister_id = PicCanisterBuilder::new("clearing")
+///     .with_arg(encode_args(()).unwrap())
+///     .with_controllers(vec![controller])
+///     .deploy_to(&pic);
 /// ```
 #[derive(Debug)]
 pub struct PicCanisterBuilder {
@@ -195,9 +173,7 @@ pub struct PicCanisterBuilder {
 }
 
 impl PicCanisterBuilder {
-    /// The default number of cycles to add to the backend canister on deployment.
-    ///
-    /// To override, please use `with_cycles()`.
+    /// The number of cycles added to the canister on deployment.
     pub const DEFAULT_CYCLES: u128 = 2_000_000_000_000;
 
     /// The default argument to pass to the backend canister:  `()`.

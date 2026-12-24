@@ -89,7 +89,7 @@ pub fn config() -> Config {
 
 /// Updates the global configuration for the Clearing canister.
 ///
-/// Immutable properties like `internal_ledger_id` and `version` are preserved from the existing
+/// Immutable properties like `internal_ledger` and `version` are preserved from the existing
 /// state. This method is gated to canister controllers.
 #[update(guard = "caller_is_controller")]
 pub fn update_config(config: Config) {

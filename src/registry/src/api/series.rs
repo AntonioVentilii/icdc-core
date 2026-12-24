@@ -634,8 +634,9 @@ pub fn list_series(pagination: PaginationParams) -> SeriesPage {
 /// Implementation of `list_series_with` with an injectable caller and clock for
 /// unit tests.
 ///
-/// `now` is the cutoff for every clock-dependent filter (`only_unexpired` and
-/// `tradeable_now`), applied together via [`ListSeriesParams::matches_time`].
+/// `now` is the cutoff for every clock-dependent filter (`only_unexpired`,
+/// `tradeable_now` and `due`), applied together via
+/// [`ListSeriesParams::matches_time`].
 /// The public query passes the canister's `time()`; tests pass an explicit
 /// value.
 #[must_use]

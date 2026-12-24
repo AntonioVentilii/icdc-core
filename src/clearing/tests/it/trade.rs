@@ -215,7 +215,7 @@ fn basic_matched_trade() {
 
     // 4. Submit Matched Trade (Controller)
     let trade_id = TradeId::from("trade_1".to_owned());
-    let qty = 10_000_i128; // 0.01 unit (assuming 6 decimals)
+    let qty = 10_000_i128;
     let price = Price::new(500_000, 6); // 0.5 USD
 
     let matched_res: SubmitMatchedTradeResult = env

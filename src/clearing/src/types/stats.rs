@@ -13,7 +13,7 @@ pub struct Stats {
     pub total_collateral_locked: Nat,
     /// Total number of unique margin accounts.
     pub total_users: u64,
-    /// Total number of derivative series.
+    /// Series this clearing knows and has not settled.
     pub total_series: u64,
     /// Total number of executed trades.
     pub total_trades: u64,

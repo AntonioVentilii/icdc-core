@@ -74,6 +74,7 @@ type AdminCancelLimitOrdersError = variant {
 		// The principal whose account is being reassigned.
 		user : principal
 	};
+	// A common error occurred.
 	Common : CommonError
 };
 type AdminCancelLimitOrdersParams = record {
@@ -132,9 +133,9 @@ type AggregateSettlementAccuracyParams = record {
 	// the same settlement.
 	to_ts : opt nat64;
 	// The principals to aggregate over (e.g. a league's member set). The set
-	// is caller-controlled and scanned in full, so it is capped at 10,000.
-	// Any realistic cohort is well under this; a longer list is truncated to
-	// the first 10,000. Duplicate principals are de-duplicated and never
+	// is caller-controlled and scanned in full, so it is capped at
+	// `MAX_LEADERBOARD_MEMBERS`. Any realistic cohort is well under this; a
+	// longer list is truncated. Duplicate principals are de-duplicated and never
 	// double-count.
 	members : vec principal;
 	// Inclusive lower bound on a settlement's `timestamp` (ns since the Unix
@@ -306,11 +307,13 @@ type CalendarEventsResult = variant {
 type CancelFundWithdrawalError = variant {
 	// The plan's asset is no longer listed, so its ledger cannot be asked.
 	AssetNotFound;
+	// No withdrawal is stored under this request id.
 	PlanNotFound;
 	// The transfer was sent and the ledger's history does not settle yet
 	// whether it happened, so nothing is given back to the fund. Cancel
 	// again later; the reason says what is missing.
 	TransferUnresolved : PendingReason;
+	// The withdrawal was already paid, so there is nothing to cancel.
 	InvalidPlanStatus;
 	// The ledger's history holds the transfer: the withdrawal was paid, in
 	// this block, and is now recorded as such.
@@ -318,6 +321,7 @@ type CancelFundWithdrawalError = variant {
 	// The withdrawal is being executed right now; cancelling it could refund
 	// a transfer that is about to land.
 	OperationInProgress;
+	// A common error occurred.
 	Common : CommonError
 };
 type CancelFundWithdrawalParams = record { request_id : text };
@@ -367,7 +371,9 @@ type CommonError = variant {
 };
 // Global configuration for the Clearing canister.
 type Config = record {
-	// The global insurance fund fee ratio in basis points (1 bp = 0.01%).
+	// One of the two parts of the settlement fee, in basis points (1 bp = 0.01%). They are
+	// charged together, and the default fund, the protocol tranche and the Treasury share the
+	// sum.
 	insurance_fund_fee_ratio : nat16;
 	// The comprehensive configuration for the internal accounting ledger (vUSD).
 	internal_ledger : CollateralAssetConfig;
@@ -377,7 +383,7 @@ type Config = record {
 	version : nat32;
 	// The principal of the EVM RPC canister.
 	evm_rpc : principal;
-	// The global protocol fee ratio (Treasury) in basis points.
+	// The other part of the settlement fee, in basis points.
 	protocol_fee_ratio : nat16
 };
 type ContributeToDefaultFundParams = record {
@@ -474,7 +480,7 @@ type DepositCollateralParams = record {
 };
 // Outcome of a collateral deposit operation.
 type DepositCollateralResult = variant {
-	// Deposit was successfully planned or executed.
+	// The deposit is on the ledger and credited.
 	Ok;
 	// Failed to process deposit.
 	Err : DepositCollateralError
@@ -526,7 +532,7 @@ type Event = record {
 	user : principal;
 	// Timestamp in nanoseconds since UNIX epoch.
 	timestamp : nat64;
-	// Unique identifier for the event.
+	// Identifies what happened: the rows of one trade, or of one position transfer, share it.
 	event_id : nat64;
 	// The price at which the event occurred (if applicable).
 	price : Price;
@@ -592,8 +598,8 @@ type FundWithdrawalPlan = record {
 	uncertain_attempts : opt nat32;
 	asset_id : text;
 	amount : nat;
-	// Attempts made so far and when the last one started, for the retry
-	// schedule of [`retry_decision`]. `None` until the first attempt.
+	// Passes made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first pass.
 	transfer_retry : opt TransferRetry
 };
 // Input parameters for retrieving an account state.
@@ -763,19 +769,22 @@ type LeaderboardEntry = record {
 	"principal" : principal;
 	// The principal's rank in the immediately preceding period (last week /
 	// last month), for ↑/↓ movement. `None` when the window has no prior
-	// period (all-time) or the principal did not appear in it.
+	// period (all-time) or, in a global query, when the principal did not
+	// appear in it. In a league every member has one, an absent member that of
+	// a zero result.
 	prior_rank : opt nat64;
 	// 1-based rank in the requested window, by net realized `PnL` descending.
 	// Competition ranking: principals with equal `PnL` share a rank, and the
 	// next distinct `PnL` skips the tied positions (e.g. `1, 2, 2, 4`).
 	rank : nat64;
 	// Net realized `PnL` over the window, in internal USD (`vUSD`) base units:
-	// the signed sum of the principal's settlement cashflows.
+	// the signed sum of the cash the principal's settlements and redemptions
+	// of complete sets realised.
 	realized_pnl : int;
-	// Number of those settlements that were net positive. `win_count /
+	// Number of those that were net positive. `win_count /
 	// settled_count` is the window accuracy.
 	win_count : nat64;
-	// Number of settled positions in the window.
+	// Number of settled positions and redemptions in the window.
 	settled_count : nat64
 };
 // A page of ranked leaderboard standings.
@@ -846,14 +855,14 @@ type LimitOrder = record {
 type ListLeaderboardParams = record {
 	// When set, rank **only** within this set of principals (a league /
 	// affiliation member set) instead of the whole population, and include
-	// every listed member (even those with no settlements in the window)
+	// every listed member (even those that realised no cash in the window)
 	// with a zeroed aggregate, so the result covers the full league. When
-	// `None`, the global standings are returned and only principals that
-	// settled at least one position in the window appear.
+	// `None`, the global standings are returned and only principals with
+	// a settlement or a redemption in the window appear.
 	//
 	// The set is caller-controlled and ranked in full, so it is capped at
-	// 10,000 principals. Any realistic league is well under this; a longer
-	// list is truncated to the first 10,000.
+	// `MAX_LEADERBOARD_MEMBERS` principals. Any realistic league is well under
+	// this; a longer list is truncated.
 	members : opt vec principal;
 	// Which calendar window to rank: current week, current month, or all time.
 	window : LeaderboardWindow;
@@ -916,8 +925,8 @@ type ListSeriesTradeHistoryParams = record {
 // Totals each series' market-wide traded volume in one call so a front end can
 // label a page of market cards without a per-card round-trip. Unknown or
 // untraded ids simply total zero. Callers should request a bounded page of
-// series (the set they render): the read sums each series' trade tape, so the
-// work scales with the trades on the requested series.
+// series (the set they render): the read takes one stored total per series, so
+// the work scales with the series requested, not with their trades.
 type ListSeriesTradedVolumesParams = record {
 	// The series to total. Results are returned one per id, in this order.
 	series_ids : vec text
@@ -1046,12 +1055,17 @@ type MigrateDomainParams = record {
 };
 type MigrateDomainResult = variant { Ok; Err : MigrationError };
 type MigrationError = variant {
+	// The caller holds nothing in the source domain.
 	NoStateTOMigrate;
 	// The source domain no longer holds what the plan recorded for the move (an asset balance
 	// or the reserved margin is below the planned amount). Nothing is moved.
 	SourceStateChanged;
+	// The two domains are the same.
 	SameDomain;
+	// A deposit, a withdrawal, a settlement or a position transfer of the caller has not ended;
+	// retry once it has.
 	InFlightPlansExist;
+	// A common error occurred.
 	Common : CommonError
 };
 // A currency and its money-market rate: what `set_money_market_rate` takes and what
@@ -1145,11 +1159,11 @@ type PayoffType = variant {
 	Put;
 	// A linear (delta-one) payoff `net_qty · (S_T − F)`: outright forwards,
 	// non-deliverable forwards (NDFs), and dated futures. The agreed forward
-	// rate `F` is the trade price (captured in reserved margin, like an option
-	// premium); settlement is bounded to `[0, settlement_cap]` to keep the
-	// system solvent without a running liquidation engine. See ADR 0001.
+	// rate `F` is the trade price, which the reserved margin captures;
+	// settlement is bounded to `[0, settlement_cap]`, so what the two legs
+	// reserve together covers every payout. See ADR 0001.
 	Linear;
-	// A fixed payoff if the condition is met (all-or-nothing).
+	// A yes or no question: a contract pays the resolved price, from 0 (no) to 1 (yes).
 	Binary;
 	// Payoff based on the positive difference between underlying price and strike.
 	Call;
@@ -1228,9 +1242,8 @@ type PendingReason = variant {
 	// The transfer was sent and its outcome is unknown: the call failed in
 	// transit or its answer could not be read.
 	OutcomeUnknown : record { error : AssetError };
-	// The ledger's history could not be read. A ledger that offers no
-	// ICRC-3 block log keeps answering this until a reader for its history
-	// exists.
+	// The ledger's history could not be read in this pass: the call failed or
+	// its answer made no sense. The next pass asks again.
 	HistoryUnavailable : record { error : AssetError };
 	// The search of the ledger's history has not reached the tip yet; the
 	// next pass continues from `next_block`.
@@ -1439,6 +1452,7 @@ type ReassignAccountError = variant {
 	OpenOrdersExist;
 	// `old_owner` and `new_owner` are the same principal.
 	SameOwner;
+	// A common error occurred.
 	Common : CommonError
 };
 type ReassignAccountParams = record {
@@ -1453,8 +1467,11 @@ type ReassignAccountParams = record {
 };
 type ReassignAccountResult = variant { Ok; Err : ReassignAccountError };
 type RefreshIcrcAssetMetadataError = variant {
+	// The asset is not listed as collateral.
 	AssetNotFound;
+	// The asset lives on another network, so it has no ICRC metadata to read.
 	NotAnIcrcAsset;
+	// A common error occurred.
 	Common : CommonError
 };
 type RefreshIcrcAssetMetadataParams = record { asset_id : text };
@@ -1465,8 +1482,11 @@ type RefreshIcrcAssetMetadataResult = variant {
 type RegisterIcrcAssetError = variant {
 	// `allowed_balance_domains` was empty or could not be normalized.
 	InvalidAllowedBalanceDomains;
+	// An asset with this id is already listed.
 	AssetAlreadyExists;
+	// The id is the internal ledger's: vUSD is the unit of account and never collateral.
 	VusdCannotBeCollateral;
+	// A common error occurred.
 	Common : CommonError
 };
 type RegisterIcrcAssetParams = record {
@@ -1616,7 +1636,7 @@ type Series = record {
 	// is reserved as `cap − entry`. Compulsory for `Linear`, `None` otherwise.
 	// Additive `opt` field, so no state migration is required (see ADR 0001).
 	settlement_cap : opt Price;
-	// The underlying asset ticker or identifier (e.g., "ICP/USD").
+	// The underlying asset ticker or identifier (e.g., "ICP").
 	underlying : text;
 	// Optional [BCP 47](https://www.rfc-editor.org/info/bcp47) language tag
 	// describing the language of `title`, `description`, and any
@@ -1680,8 +1700,8 @@ type SeriesMarkView = record { series_id : text; mark : MarkResult };
 //
 // `close` is the bucket's consensus the front end maps to a 0..1 YES
 // probability (the last trade price in the bucket); `open`/`high`/`low` let it
-// draw candles. Prices on one series share the series' precision, so `high` and
-// `low` are the per-bucket max and min by numeric value.
+// draw candles. `high` and `low` compare the values as written, so they hold only
+// while the prices of the series use the same decimals.
 type SeriesPriceCandle = record {
 	// Lowest trade price in the bucket.
 	low : Price;
@@ -1839,18 +1859,19 @@ type SettledSeriesPage = record {
 // Mirrors the aggregate-only contract of [`LeaderboardEntry`]: window totals
 // (settled / win counts plus net realized `PnL`) and never a per-settlement
 // breakdown. `win_count / settled_count` is the window accuracy. Only
-// principals with at least one settlement in the window are returned: a
-// member with no settlement contributes nothing to a cohort's accuracy, and
+// principals with a settlement or a redemption in the window are returned: a
+// member with neither contributes nothing to a cohort's accuracy, and
 // the caller already knows the full set it asked for.
 type SettlementAccuracyEntry = record {
 	// The aggregated principal.
 	"principal" : principal;
 	// Net realized `PnL` over the window, in internal USD (`vUSD`) base units:
-	// the signed sum of the principal's settlement cashflows.
+	// the signed sum of the cash the principal's settlements and redemptions
+	// of complete sets realised.
 	realized_pnl : int;
-	// Number of those settlements that were net positive (`cashflow_usd > 0`).
+	// Number of those that were net positive.
 	win_count : nat64;
-	// Number of settled positions in the window.
+	// Number of settled positions and redemptions in the window.
 	settled_count : nat64
 };
 // Errors occurring during derivative series settlement.
@@ -1885,7 +1906,7 @@ type SettlementError = variant {
 };
 // Input data for settling a series.
 type SettlementInput = variant {
-	// Final price for scalar markets (Binary, Call, Put).
+	// Final price for scalar markets (Binary, Call, Put, Linear).
 	Price : Price;
 	// Resolved winner for categorical markets.
 	Outcome : text
@@ -1902,7 +1923,7 @@ type SettlementPlan = record {
 	idempotency_ns : PaymentIdempotency;
 	// The unique identifier of the derivative series.
 	series_id : text;
-	// The protocol fee (in USD units).
+	// The `protocol_fee_ratio` part of the settlement fee (in USD units).
 	fee_usd : nat;
 	// Tracks progress through accounting updates.
 	accounting_cursor : nat64;
@@ -1910,7 +1931,7 @@ type SettlementPlan = record {
 	// equity through the default waterfall, as an index into `positions`. `None` before the
 	// pass starts, and on plans saved before it existed.
 	defaults_cursor : opt nat64;
-	// The insurance fee (in USD units).
+	// The `insurance_fund_fee_ratio` part of the settlement fee (in USD units).
 	insurance_fee_usd : nat;
 	// Detailed position snapshots and accounting updates.
 	positions : vec SettlementPosition;
@@ -1995,7 +2016,7 @@ type Stats = record {
 	total_collateral_locked : nat;
 	// Total number of executed trades.
 	total_trades : nat64;
-	// Total number of derivative series.
+	// Series this clearing knows and has not settled.
 	total_series : nat64;
 	// Total absolute open interest across all series.
 	open_interest : nat;
@@ -2413,12 +2434,12 @@ type TransferRejection = variant {
 	// A position the transfer touches is held by another transfer.
 	PositionInTransfer : PositionInTransfer
 };
-// How many transfer attempts a withdrawal plan has made, and when the last
-// one started.
+// How many passes a plan's transfer has had, whether or not one sent it, and
+// when the last one started.
 type TransferRetry = record {
-	// Attempts started, by the owner or by the automatic resume.
+	// Passes started, by the caller or by the automatic resume.
 	attempts : nat32;
-	// Start of the last attempt, in nanoseconds since the epoch.
+	// Start of the last pass, in nanoseconds since the epoch.
 	last_attempt_ns : nat64
 };
 // What a plan records about its ledger transfer, so that an attempt whose
@@ -2491,17 +2512,23 @@ type UpdateAssetMetricsParams = record {
 	asset_id : text
 };
 type UpdateAssetPriceError = variant {
+	// The asset is not listed as collateral.
 	AssetNotFound;
+	// The asset is listed and has no metrics to write the price to.
 	AssetMetricsNotInitialized;
 	// The asset is priced by a risk index (`get_index`), not by an oracle.
 	PricedByIndex;
+	// The asset names no oracle, so nobody but a controller may price it here.
 	OracleNotConfigured;
+	// A common error occurred.
 	Common : CommonError
 };
 type UpdateAssetPriceParams = record { price : Price; asset_id : text };
 type UpdateAssetPriceResult = variant { Ok; Err : UpdateAssetPriceError };
 type UpdateCollateralAllowedDomainsError = variant {
+	// The asset is not listed as collateral.
 	AssetNotFound;
+	// `allowed_balance_domains` was empty.
 	InvalidAllowedBalanceDomains
 };
 type UpdateCollateralAllowedDomainsParams = record {
@@ -2578,9 +2605,9 @@ type WithdrawCollateralError = variant {
 	DomainNotAllowed : record { domain : BalanceDomain; asset_id : text };
 	// Overflow during collateral calculation.
 	MathOverflow;
-	// The account holds collateral priced by, or a position on a series of, an underlying whose
-	// price index is stale: its equity rests on a price nobody is confirming. Retry once the
-	// index is fresh.
+	// In the balance domain it withdraws from, the account holds collateral priced by, or a
+	// position on a series of, an underlying whose price index is stale: its equity rests on a
+	// price nobody is confirming. Retry once the index is fresh.
 	DeleveragingOnly : UnderlyingParams;
 	// An error occurred while interacting with the asset.
 	Asset : AssetError;
@@ -2618,15 +2645,17 @@ type WithdrawCollateralParams = record {
 };
 // Outcome of a collateral withdrawal operation.
 type WithdrawCollateralResult = variant {
-	// Withdrawal was successfully planned or executed.
+	// The withdrawal is on the ledger.
 	Ok;
 	// Failed to process withdrawal.
 	Err : WithdrawCollateralError
 };
 type WithdrawFundError = variant {
+	// The request cannot be served as sent (the asset is not listed, or a retry names other
+	// details), or the ledger refused the transfer and the fund has its amount back.
 	TransferFailed : text;
-	// The insurance fund backs the default waterfall and is never withdrawn
-	// through an administrative path; only the waterfall draws on it.
+	// The insurance fund is gone: the default fund took its place, and nobody
+	// withdraws from it.
 	InsuranceFundLocked;
 	// The transfer was sent and its outcome is not known yet. The fund stays
 	// deducted until the ledger pays it or its history proves that it did
@@ -2636,7 +2665,9 @@ type WithdrawFundError = variant {
 	// Another call on the same withdrawal request is still in flight; retry
 	// once it has returned.
 	OperationInProgress;
+	// The fund holds less of the asset than the amount asked.
 	InsufficientFunds;
+	// A common error occurred.
 	Common : CommonError
 };
 type WithdrawFundParams = record {
@@ -2686,8 +2717,8 @@ type WithdrawalPlan = record {
 	asset_id : text;
 	// The amount being withdrawn.
 	amount : nat;
-	// Attempts made so far and when the last one started, for the retry
-	// schedule of [`retry_decision`]. `None` until the first attempt.
+	// Passes made so far and when the last one started, for the retry
+	// schedule of [`retry_decision`]. `None` until the first pass.
 	transfer_retry : opt TransferRetry
 };
 service : (Config) -> {
@@ -3033,11 +3064,11 @@ service : (Config) -> {
 	// time), derived from settled-position `PnL`, with each entry's prior-window
 	// rank for ↑/↓ deltas and stable cursor pagination.
 	//
-	// Principals are ranked by net realized `PnL` (the signed sum of their
-	// settlement cashflows in the window) descending, using competition ranking
-	// (ties share a rank). Pass `members` to rank within a league / affiliation
+	// Principals are ranked by net realized `PnL` (the signed sum of the cash
+	// their settlements and redemptions realised in the window) descending, using
+	// competition ranking (ties share a rank). Pass `members` to rank within a league / affiliation
 	// member set instead of the whole population; that set is ranked in
-	// isolation and every listed member is included even with no settlements in
+	// isolation and every listed member is included even with neither in
 	// the window, so the front end can read a user's rank within their league.
 	//
 	// Served from the `SETTLEMENT_LEADERBOARD` index, so a call ranks only the two
@@ -3121,8 +3152,8 @@ service : (Config) -> {
 	// any [`PlanStatus`]), which is precisely when it stops being tradeable. This
 	// is the authoritative resolution set: the clearing canister owns settlement
 	// state, the registry does not. Front ends that build a "currently-tradeable"
-	// candidate set call the registry's `list_series_with` with `only_unexpired`
-	// for the open/unexpired catalog and subtract the ids returned here to drop the
+	// candidate set call the registry's `list_series_with` with `tradeable_now`
+	// for the series inside their trading window and subtract the ids returned here to drop the
 	// resolved markets, instead of reconstructing resolution from the activity log.
 	//
 	// Ids are returned in ascending order from `SETTLEMENT_PLANS` (a `BTreeMap`
@@ -3342,7 +3373,7 @@ service : (Config) -> {
 	update_collateral_asset : (UpdateCollateralAssetParams) -> ();
 	// Updates the global configuration for the Clearing canister.
 	//
-	// Immutable properties like `internal_ledger_id` and `version` are preserved from the existing
+	// Immutable properties like `internal_ledger` and `version` are preserved from the existing
 	// state. This method is gated to canister controllers.
 	update_config : (Config) -> ();
 	// Adds or updates the policy for a specific balance domain.

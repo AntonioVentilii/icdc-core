@@ -70,8 +70,7 @@ impl PriceHistory {
         before - self.points.len()
     }
 
-    /// Appends today's point if the history has none for that date yet. Returns whether it
-    /// appended.
+    /// Appends `point` when its date is later than the last one. Returns whether it appended.
     pub fn append_if_new(&mut self, point: PricePoint) -> bool {
         if self
             .points
@@ -120,11 +119,17 @@ pub struct HistoryUpload {
 /// Why a chunk was rejected.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChunkError {
+    /// The chunk holds no point.
     Empty,
+    /// The chunk holds more than [`MAX_POINTS_PER_CHUNK`] points.
     TooLarge,
+    /// The upload would hold more than [`MAX_POINTS_PER_UPLOAD`] points.
     UploadFull,
+    /// The date does not come after the one before it.
     NotIncreasing { date: u32 },
+    /// The price is zero or negative.
     NonPositivePrice { date: u32 },
+    /// The date is after today.
     FutureDate { date: u32 },
 }
 

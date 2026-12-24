@@ -141,7 +141,7 @@ pub(crate) fn check_trading_rules(
 /// [`TradingRuleViolation::ShareCostBelowFloor`] when a share costs less than
 /// the floor; [`TradingRuleViolation::OrderSizeOutOfBounds`] when the order's
 /// size, its notional rounded up to the next whole step, is outside
-/// `[min, max]` or more than one share above the notional.
+/// `[min, max]` or one share or more above the notional.
 pub(crate) fn check_order_against_rules(
     rules: &TradingRules,
     payoff_type: &PayoffType,

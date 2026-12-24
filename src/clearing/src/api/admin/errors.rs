@@ -14,11 +14,15 @@ use crate::{
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum WithdrawFundError {
+    /// A common error occurred.
     Common(CommonError),
+    /// The fund holds less of the asset than the amount asked.
     InsufficientFunds,
+    /// The request cannot be served as sent (the asset is not listed, or a retry names other
+    /// details), or the ledger refused the transfer and the fund has its amount back.
     TransferFailed(String),
-    /// The insurance fund backs the default waterfall and is never withdrawn
-    /// through an administrative path; only the waterfall draws on it.
+    /// The insurance fund is gone: the default fund took its place, and nobody
+    /// withdraws from it.
     InsuranceFundLocked,
     /// Another call on the same withdrawal request is still in flight; retry
     /// once it has returned.
@@ -38,17 +42,18 @@ impl From<OperationInProgress> for WithdrawFundError {
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum CancelFundWithdrawalError {
+    /// A common error occurred.
     Common(CommonError),
+    /// No withdrawal is stored under this request id.
     PlanNotFound,
+    /// The withdrawal was already paid, so there is nothing to cancel.
     InvalidPlanStatus,
     /// The withdrawal is being executed right now; cancelling it could refund
     /// a transfer that is about to land.
     OperationInProgress,
     /// The ledger's history holds the transfer: the withdrawal was paid, in
     /// this block, and is now recorded as such.
-    AlreadyPaid {
-        block_index: Nat,
-    },
+    AlreadyPaid { block_index: Nat },
     /// The transfer was sent and the ledger's history does not settle yet
     /// whether it happened, so nothing is given back to the fund. Cancel
     /// again later; the reason says what is missing.
@@ -71,9 +76,13 @@ impl From<OperationInProgress> for CancelFundWithdrawalError {
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum UpdateAssetPriceError {
+    /// A common error occurred.
     Common(CommonError),
+    /// The asset is not listed as collateral.
     AssetNotFound,
+    /// The asset names no oracle, so nobody but a controller may price it here.
     OracleNotConfigured,
+    /// The asset is listed and has no metrics to write the price to.
     AssetMetricsNotInitialized,
     /// The asset is priced by a risk index (`get_index`), not by an oracle.
     PricedByIndex,
@@ -81,8 +90,11 @@ pub enum UpdateAssetPriceError {
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum RegisterIcrcAssetError {
+    /// A common error occurred.
     Common(CommonError),
+    /// An asset with this id is already listed.
     AssetAlreadyExists,
+    /// The id is the internal ledger's: vUSD is the unit of account and never collateral.
     VusdCannotBeCollateral,
     /// `allowed_balance_domains` was empty or could not be normalized.
     InvalidAllowedBalanceDomains,
@@ -90,19 +102,25 @@ pub enum RegisterIcrcAssetError {
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum UpdateCollateralAllowedDomainsError {
+    /// The asset is not listed as collateral.
     AssetNotFound,
+    /// `allowed_balance_domains` was empty.
     InvalidAllowedBalanceDomains,
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum RefreshIcrcAssetMetadataError {
+    /// A common error occurred.
     Common(CommonError),
+    /// The asset is not listed as collateral.
     AssetNotFound,
+    /// The asset lives on another network, so it has no ICRC metadata to read.
     NotAnIcrcAsset,
 }
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum ReassignAccountError {
+    /// A common error occurred.
     Common(CommonError),
     /// `old_owner` and `new_owner` are the same principal.
     SameOwner,
@@ -136,9 +154,7 @@ pub enum ReassignAccountError {
     ReassignmentIdReused,
     /// The account holds an asset whose custody this canister cannot move
     /// on-chain, so the funds would be stranded under the old principal.
-    UnsupportedCustodyAsset {
-        asset_id: AssetId,
-    },
+    UnsupportedCustodyAsset { asset_id: AssetId },
     /// A custody sweep did not settle. The re-key already happened and the plan
     /// is still pending: replay the same `reassignment_id` to resume the sweep.
     CustodyTransferFailed {
@@ -149,6 +165,7 @@ pub enum ReassignAccountError {
 
 #[derive(CandidType, Serialize, Deserialize, Clone, Debug)]
 pub enum AdminCancelLimitOrdersError {
+    /// A common error occurred.
     Common(CommonError),
     /// `owner` is the anonymous principal, which can never hold orders.
     AnonymousOwner,

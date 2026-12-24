@@ -17,7 +17,7 @@ use crate::utils::{
 fn set_registry_canister() {
     let env = TestSetup::default();
 
-    // The registry is already set in setup_env(), let's change it to something else
+    // The registry is already set by the fixture; change it to another one
     let new_registry = Principal::from_text(TEST_REGISTRY_CANISTER).unwrap();
     assert_ne!(new_registry, env.registry.canister_id());
 

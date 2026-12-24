@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 
-# Download ICP ledger and index canisters
+# Download the ICP ledger canister
 
 DIR=target/ic
 

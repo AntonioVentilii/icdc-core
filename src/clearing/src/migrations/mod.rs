@@ -4,9 +4,9 @@
 //! decode failure. Adding the compulsory `Series::resolution` field makes
 //! pre-resolution blobs undecodable into the current `StableState` (candid
 //! rejects a missing non-optional field). [`LegacyStableState`] mirrors the
-//! historical shape (differing only in the `series` map element type,
-//! [`LegacySeries`]) so old state can be decoded and converted via
-//! [`into_current`], backfilling `resolution` from each series' description.
+//! historical shape, where [`LegacySeries`] is what keeps it from decoding as
+//! the current one (the fields added since are optional), so old state can be decoded and converted
+//! via [`into_current`], backfilling `resolution` from each series' description.
 //!
 //! # Retirement
 //!
@@ -41,8 +41,8 @@ use crate::types::{
     user::{DepositKey, User, WithdrawalKey},
 };
 
-/// Pre-`resolution` mirror of [`StableState`]. Identical except that `series`
-/// holds [`LegacySeries`] (the pre-`resolution` series shape).
+/// Pre-`resolution` mirror of [`StableState`]: `series` holds [`LegacySeries`]
+/// (the pre-`resolution` series shape), and the fields added since are absent.
 #[derive(CandidType, Deserialize, Clone, Debug)]
 pub struct LegacyStableState {
     pub config: Config,
