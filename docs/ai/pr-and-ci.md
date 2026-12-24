@@ -179,7 +179,7 @@ npm run test:integration
 # Or scoped: cargo test --test it -p clearing settlement
 
 # 4. Match CI's strict gates
-RUSTFLAGS="-D warnings" cargo test --lib --bins
+RUSTFLAGS="-D warnings" cargo test --lib
 RUSTFLAGS="-D warnings" cargo test --test it
 ```
 
@@ -209,7 +209,7 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 | `checks.yml`  | `did`                       | `npm run did`, then fails on any diff in the committed `.did` files: run `npm run did` locally and commit the result.                                                                                                                 |
 | `checks.yml`  | `breaking-interface`        | On PRs only: `scripts/check.did.compat.sh` verifies each `.did` is still a Candid subtype of the base branch, unless the PR is marked breaking ([§7](#7-after-ci-fails)).                                                             |
 | `checks.yml`  | `checks-pass`               | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                                                                  |
-| `tests.yml`   | `unit`                      | `npm run test:unit` (`cargo test --lib --bins`).                                                                                                                                                                                      |
+| `tests.yml`   | `unit`                      | `npm run test:unit` (`cargo test --lib`).                                                                                                                                                                                             |
 | `tests.yml`   | `integration`               | `npm run build` then `npm run test:integration -- --shard N/M`: one parallel job per slice of the suite.                                                                                                                              |
 | `tests.yml`   | `tests-pass`                | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                                                                  |
 | `release.yml` | `wasm`, `candid`, `release` | Triggered by a published GitHub Release (`release: released`) or `workflow_dispatch`. Builds the WASM and `*.did` artifacts and, when it runs on a tag, attaches them to the Release.                                                 |
@@ -275,7 +275,7 @@ where, and does not repeat the figure.
   `pedantic = { level = "deny", priority = -1 }` is intentional.
 - **`unit` / `integration` failed** → reproduce locally:
   ```bash
-  RUSTFLAGS="-D warnings" cargo test --lib --bins
+  RUSTFLAGS="-D warnings" cargo test --lib
   RUSTFLAGS="-D warnings" cargo test --test it
   scripts/test.integration.sh --shard 2/4   # only the slice that failed in CI
   ```

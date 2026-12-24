@@ -21,7 +21,7 @@ Integration tests live in [`src/clearing/tests/it/`](src/clearing/tests/it/) and
 
 ```bash
 npm run quality            # format + lint everything (prettier, rustfmt, clippy, shfmt, the dash rule)
-npm run test:unit          # cargo test --lib --bins with -D warnings
+npm run test:unit          # cargo test --lib with -D warnings
 npm run build              # build the canister wasms the integration tests load
 npm run test:integration   # cargo test --test it (PocketIC)
 npm run did                # regenerate the .did files after an API change; run it last

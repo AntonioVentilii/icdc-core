@@ -84,7 +84,7 @@ service : {
 
 The registry is the catalog source of truth; it has **no** notion of resolution
 (`Series` carries `expiry_ns`/`created_at_ns` but no status field, and the
-registry crate has zero references to settlement). Settlement/resolution state
+registry keeps no settlement state). Settlement/resolution state
 lives authoritatively in the **clearing** canister's `SETTLEMENT_PLANS`. On
 finalization clearing removes the series from its own `SERIES` mirror, but the
 registry retains the catalog entry, so the registry's list still includes
