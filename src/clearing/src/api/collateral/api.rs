@@ -115,8 +115,6 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
             return Ok(());
         }
 
-        let key = (user, deposit_id.clone());
-
         // ---------- Phase B: Execute transfer (async, resumable) ----------
         if plan.receipt.is_none() {
             plan.status = PlanStatus::Executing;
@@ -140,7 +138,7 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
                 TransferOutcome::NotExecuted(e) => {
                     // Nothing was set aside for a deposit: the plan ends here
                     // and the id is free again.
-                    DEPOSIT_PLANS.with(|m| m.borrow_mut().remove(&key));
+                    DEPOSIT_PLANS.with(|m| m.borrow_mut().remove(&(user, deposit_id)));
                     return Err(DepositCollateralError::Asset(e));
                 }
                 TransferOutcome::Pending(reason) => {
@@ -151,21 +149,19 @@ pub async fn deposit_collateral(params: DepositCollateralParams) -> DepositColla
         }
 
         // ---------- Phase C: Finalise (no awaits, idempotent) ----------
-        if plan.receipt.is_some() && plan.status != PlanStatus::Finalised {
-            ACCOUNT_STATES.with(|accounts| {
-                let mut accounts = accounts.borrow_mut();
-                let state = accounts
-                    .entry(user)
-                    .or_insert_with(|| AccountState::new(user));
+        ACCOUNT_STATES.with(|accounts| {
+            let mut accounts = accounts.borrow_mut();
+            let state = accounts
+                .entry(user)
+                .or_insert_with(|| AccountState::new(user));
 
-                let credited = add(state.get_balance(balance_domain, &asset_id), amount_u128)?;
-                state.set_balance(balance_domain, asset_id.clone(), credited);
-                Ok::<(), DepositCollateralError>(())
-            })?;
+            let credited = add(state.get_balance(balance_domain, &asset_id), amount_u128)?;
+            state.set_balance(balance_domain, asset_id, credited);
+            Ok::<(), DepositCollateralError>(())
+        })?;
 
-            plan.status = PlanStatus::Finalised;
-            DEPOSIT_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan));
-        }
+        plan.status = PlanStatus::Finalised;
+        plan.store();
 
         Ok(())
     })
@@ -205,7 +201,6 @@ async fn withdraw_collateral_for(
         domain,
     } = params;
 
-    // Verify the asset is supported and enabled
     if is_internal_asset(&asset_id) {
         return Err(WithdrawCollateralError::Asset(AssetError::UnsupportedAsset));
     }
@@ -223,18 +218,18 @@ async fn withdraw_collateral_for(
     // admit a new reservation (asset listed and priced, domain allowed) do not
     // apply to it: failing them after a configuration change would keep the
     // reservation from ever being paid out or refunded.
-    let holds_reservation = WITHDRAWAL_PLANS.with(|plans| {
+    let held = WITHDRAWAL_PLANS.with(|plans| {
         plans
             .borrow()
             .get(&key)
-            .is_some_and(|plan| plan.reserved_amount.is_some())
+            .and_then(|plan| plan.reserved_amount)
     });
-    let admission = if holds_reservation {
-        None
+    let reservation = if let Some(amount) = held {
+        Reservation::Held(amount)
     } else {
         let admission = admit_new_reservation(&asset_id, domain)?;
         ensure_not_exposed_to_a_stale_index(user, admission.balance_domain, now_ns())?;
-        Some(admission)
+        Reservation::Admitted(Box::new(admission))
     };
 
     // ---------- Phase A: Build plan (durable, no awaits) ----------
@@ -254,14 +249,16 @@ async fn withdraw_collateral_for(
         return Ok(());
     }
 
-    if plan.reserved_amount.is_none() {
+    let reserved_amount = match reservation {
+        Reservation::Held(amount) => amount,
         // A plan that reserves nothing has asked the ledger for nothing: it
         // ends here, so it does not stay behind as a plan in flight.
-        if let Err(e) = reserve_withdrawal(&mut plan, admission, domain) {
-            WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&key));
-            return Err(e);
+        Reservation::Admitted(admission) => {
+            reserve_withdrawal(&mut plan, *admission).inspect_err(|_| {
+                WITHDRAWAL_PLANS.with(|m| m.borrow_mut().remove(&key));
+            })?
         }
-    }
+    };
 
     // ---------- Phase C: Execute ledger transfer ----------
     if plan.receipt.is_none() {
@@ -270,19 +267,13 @@ async fn withdraw_collateral_for(
 
         let asset = withdrawal_asset(&plan)?;
 
-        #[expect(
-            clippy::unwrap_used,
-            reason = "baseline of the quality gate: return an error instead, see docs/ai/patterns.md"
-        )]
-        let amount_u128: u128 = plan.reserved_amount.unwrap();
-
         let route = TransferRoute {
             asset: &asset,
             asset_id: &asset_id,
             spender: None,
             from: AssetAccount::UserClearing(user),
             to: AssetAccount::external_icrc(plan.to_account.0, plan.to_account.1),
-            amount: amount_u128,
+            amount: reserved_amount,
         };
         match drive_transfer(&mut plan, &route).await {
             TransferOutcome::Executed(block_index) => {
@@ -308,15 +299,14 @@ async fn withdraw_collateral_for(
     }
 
     // ---------- Phase D: Finalise ----------
-    if plan.receipt.is_some() && plan.status != PlanStatus::Finalised {
-        plan.status = PlanStatus::Finalised;
-        WITHDRAWAL_PLANS.with(|m| m.borrow_mut().insert(key.clone(), plan));
-    }
+    plan.status = PlanStatus::Finalised;
+    plan.store();
 
     Ok(())
 }
 
-/// Checks a new withdrawal against the account and debits what it reserves.
+/// Checks a new withdrawal against the account, debits what it reserves and
+/// returns that amount.
 ///
 /// Validation first, then the debit, with no await in between: the balance
 /// must cover the amount and equity must still cover the reserved margin
@@ -324,17 +314,13 @@ async fn withdraw_collateral_for(
 /// asset it is paid in.
 fn reserve_withdrawal(
     plan: &mut WithdrawalPlan,
-    admission: Option<ReservationAdmission>,
-    domain: Option<BalanceDomain>,
-) -> Result<(), WithdrawCollateralError> {
+    admission: ReservationAdmission,
+) -> Result<u128, WithdrawCollateralError> {
     let ReservationAdmission {
         config,
         metric,
         balance_domain,
-    } = match admission {
-        Some(admission) => admission,
-        None => admit_new_reservation(&plan.asset_id, domain)?,
-    };
+    } = admission;
     let user = plan.user;
     let asset_id = plan.asset_id.clone();
 
@@ -353,14 +339,14 @@ fn reserve_withdrawal(
             .get(&user)
             .map_or(0, |state| state.get_balance(balance_domain, &asset_id))
     });
-    if balance < amount_u128 {
-        return Err(WithdrawCollateralError::Asset(
+    let remaining = balance
+        .checked_sub(amount_u128)
+        .ok_or(WithdrawCollateralError::Asset(
             AssetError::InsufficientBalance {
                 balance,
                 required: amount_u128,
             },
-        ));
-    }
+        ))?;
 
     let (post_equity_usd, reserved_margin_usd, pre_equity_usd) =
         ACCOUNT_STATES.with(|accounts| {
@@ -373,21 +359,18 @@ fn reserve_withdrawal(
                         requested: withdrawal_value_usd,
                     })?;
 
-            let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-            let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-
-            let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
-
             let mut temp_state = state.clone();
-            let current = temp_state.get_balance(balance_domain, &asset_id);
-            temp_state.set_balance(
-                balance_domain,
-                asset_id.clone(),
-                current.saturating_sub(amount_u128),
-            );
+            temp_state.set_balance(balance_domain, asset_id.clone(), remaining);
 
-            let post_equity =
-                temp_state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
+            let (pre_equity, post_equity) = COLLATERAL_ASSETS.with(|configs| {
+                ASSET_METRICS.with(|metrics| {
+                    let (configs, metrics) = (configs.borrow(), metrics.borrow());
+                    Ok::<_, AmountOverflow>((
+                        state.calculate_equity_usd(balance_domain, &configs, &metrics)?,
+                        temp_state.calculate_equity_usd(balance_domain, &configs, &metrics)?,
+                    ))
+                })
+            })?;
             Ok::<(u128, u128, u128), WithdrawCollateralError>((
                 post_equity,
                 temp_state.get_reserved_margin_usd(balance_domain),
@@ -402,27 +385,25 @@ fn reserve_withdrawal(
         });
     }
 
-    let reserved_cash_usd: Option<i128> = None;
-
-    // Debit internal balance
     ACCOUNT_STATES.with(|accounts| {
-        let mut accounts = accounts.borrow_mut();
-        if let Some(state) = accounts.get_mut(&user) {
-            let current = state.get_balance(balance_domain, &asset_id);
-            state.set_balance(
-                balance_domain,
-                asset_id.clone(),
-                current.saturating_sub(amount_u128),
-            );
+        if let Some(state) = accounts.borrow_mut().get_mut(&user) {
+            state.set_balance(balance_domain, asset_id, remaining);
         }
     });
 
     plan.reserved_amount = Some(amount_u128);
     plan.reserved_domain = Some(balance_domain);
     plan.asset = Some(config.asset);
-    plan.reserved_cash_usd = reserved_cash_usd;
     plan.store();
-    Ok(())
+    Ok(amount_u128)
+}
+
+/// Where the amount of a withdrawal comes from.
+enum Reservation {
+    /// The plan reserved it in an earlier call.
+    Held(u128),
+    /// The checks that admit a new reservation passed in this call.
+    Admitted(Box<ReservationAdmission>),
 }
 
 /// What a new reservation is checked against and priced with.
