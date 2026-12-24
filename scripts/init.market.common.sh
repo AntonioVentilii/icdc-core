@@ -85,7 +85,7 @@ place_outcome_orders() {
   done
 }
 
-# Fetch the first 100 active series and parse them into temp files. Sets globals:
+# Fetch the first 100 series that trade right now and parse them into temp files. Sets globals:
 #   TMP_TITLES TMP_SCALAR TMP_CAT_INFO  (temp file paths)
 #   NUM_SCALAR NUM_CATEGORICAL_OUTCOMES TOTAL_UNITS
 #   SCALAR_MARKETS  (newline-separated series ids of Binary/Call/Put markets)
@@ -93,11 +93,8 @@ place_outcome_orders() {
 # Returns 1 (after cleanup) when there are no active markets.
 fetch_and_parse_markets() {
   echo "Fetching active markets from Registry..."
-  local NOW_NS
-  NOW_NS=$(date +%s%N)
-
   local ALL_SERIES
-  ALL_SERIES=$(dfx canister call registry list_series "(record { limit = opt 100 : opt nat64; cursor = null })" --network "$NETWORK") || {
+  ALL_SERIES=$(dfx canister call registry list_series_with "(record { tradeable_now = opt true; pagination = opt record { limit = opt (100 : nat64); cursor = null } })" --query --network "$NETWORK") || {
     echo "Failed to fetch series from Registry"
     exit 1
   }
@@ -109,7 +106,7 @@ fetch_and_parse_markets() {
   TMP_SCALAR=$(mktemp)
   TMP_CAT_INFO=$(mktemp)
 
-  echo "$PARSABLE_DATA" | awk -v now="$NOW_NS" '
+  echo "$PARSABLE_DATA" | awk '
 BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
 {
     # Update sid ONLY if found in this record
@@ -130,14 +127,6 @@ BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
         title = temp;
     } else title = "";
 
-    # expiry extraction: find expiry_ns = ...
-    if (match($0, /expiry_ns = [0-9_]+/)) {
-        temp = substr($0, RSTART, RLENGTH);
-        sub(/expiry_ns = /, "", temp);
-        gsub("_", "", temp);
-        expiry = temp;
-    } else expiry = 0;
-
     # payoff_type extraction: find variant { X }
     if (match($0, /payoff_type = variant \{ [^}]+ \}/)) {
         temp = substr($0, RSTART, RLENGTH);
@@ -147,7 +136,7 @@ BEGIN { RS="---RECORD---"; FS="\n"; sid=""; current_payoff=""; }
         current_payoff = temp;
     }
 
-    if (sid != "" && (expiry > now || expiry == 0)) {
+    if (sid != "") {
         if (title != "") print sid "|" title > "'"$TMP_TITLES"'"
 
         if (current_payoff ~ /^(Binary|Call|Put)$/) {
