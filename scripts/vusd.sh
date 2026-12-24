@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# What the scripts that build install arguments share about vUSD, sourced by them. The clearing
+# What the scripts that build install arguments share, sourced by them. The clearing
 # reads amounts of the vUSD ledger, so the figures given to the two must agree.
 export VUSD_SYMBOL="vUSD"
 export VUSD_DECIMALS=8
@@ -20,4 +20,20 @@ vusd_ledger_id() {
     return 1
   fi
   echo "$id"
+}
+
+# Prints the variant of the install argument of a canister: the one its script was asked for, or, for
+# "auto", Upgrade when the canister is installed and Init when it is not.
+# Usage: install_variant CANISTER NETWORK [auto|init|upgrade]
+install_variant() {
+  case "${3:-auto}" in
+  init) echo "Init" ;;
+  upgrade) echo "Upgrade" ;;
+  auto) if scripts/check.canister.installed.sh "$1" "$2"; then echo "Upgrade"; else echo "Init"; fi ;;
+  *)
+    echo "Usage: $0 [auto|init|upgrade]" >&2
+    echo "       mode: auto (default), init, upgrade" >&2
+    return 1
+    ;;
+  esac
 }

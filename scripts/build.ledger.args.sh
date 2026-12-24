@@ -10,16 +10,6 @@ set -euo pipefail
 
 echo "Building Ledger args..."
 
-MODE="${1:-auto}"
-case "$MODE" in
-auto | init | upgrade) ;;
-*)
-  echo "Usage: $0 [auto|init|upgrade]"
-  echo "       mode: auto (default), init, upgrade"
-  exit 1
-  ;;
-esac
-
 DFX_NETWORK="${DFX_NETWORK:-local}"
 echo "Building Ledger args for network: ${DFX_NETWORK}"
 
@@ -54,17 +44,7 @@ MINTER_CANISTER_ID="$(dfx canister id minter 2>/dev/null || true)"
 MINTER_PRINCIPAL="${MINTER_PRINCIPAL:-${MINTER_CANISTER_ID:-$PRINCIPAL}}"
 echo "Using minter principal: $MINTER_PRINCIPAL"
 
-if [[ "$MODE" == "upgrade" ]]; then
-  VARIANT="Upgrade"
-elif [[ "$MODE" == "init" ]]; then
-  VARIANT="Init"
-else
-  if scripts/check.canister.installed.sh ledger "$DFX_NETWORK"; then
-    VARIANT="Upgrade"
-  else
-    VARIANT="Init"
-  fi
-fi
+VARIANT="$(install_variant ledger "$DFX_NETWORK" "${1:-}")"
 
 ARG_FILE="$(jq -re .canisters.ledger.init_arg_file dfx.json)"
 
