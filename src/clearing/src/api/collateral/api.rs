@@ -359,16 +359,18 @@ fn reserve_withdrawal(
                         requested: withdrawal_value_usd,
                     })?;
 
-            let configs = COLLATERAL_ASSETS.with(|c| c.borrow().clone());
-            let metrics = ASSET_METRICS.with(|m| m.borrow().clone());
-
-            let pre_equity = state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
-
             let mut temp_state = state.clone();
             temp_state.set_balance(balance_domain, asset_id.clone(), remaining);
 
-            let post_equity =
-                temp_state.calculate_equity_usd(balance_domain, &configs, &metrics)?;
+            let (pre_equity, post_equity) = COLLATERAL_ASSETS.with(|configs| {
+                ASSET_METRICS.with(|metrics| {
+                    let (configs, metrics) = (configs.borrow(), metrics.borrow());
+                    Ok::<_, AmountOverflow>((
+                        state.calculate_equity_usd(balance_domain, &configs, &metrics)?,
+                        temp_state.calculate_equity_usd(balance_domain, &configs, &metrics)?,
+                    ))
+                })
+            })?;
             Ok::<(u128, u128, u128), WithdrawCollateralError>((
                 post_equity,
                 temp_state.get_reserved_margin_usd(balance_domain),
