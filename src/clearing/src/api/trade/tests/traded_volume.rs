@@ -4,9 +4,9 @@ use shared::types::{Price, SeriesId};
 use crate::{
     api::trade::{
         api::list_series_traded_volumes, params::ListSeriesTradedVolumesParams,
-        results::SeriesTradedVolume,
+        results::SeriesTradedVolume, tests::price_history::seed_history,
     },
-    memory::{index_executed_trade, rebuild_series_trade_history, EVENTS},
+    memory::index_executed_trade,
     types::{
         event::{Event, EventType, SeriesTradePoint},
         user::User,
@@ -28,17 +28,6 @@ fn trade(event_id: u64, series_id: &SeriesId, value: u128, decimals: u8, qty: i1
     }
 }
 
-/// Seeds `EVENTS` and rebuilds the per-series trade index from it, the same
-/// projection `post_upgrade` performs.
-fn seed(events: Vec<Event>) {
-    EVENTS.with(|e| {
-        let mut e = e.borrow_mut();
-        e.clear();
-        *e = events;
-    });
-    rebuild_series_trade_history();
-}
-
 fn volumes(series_ids: &[&SeriesId]) -> Vec<SeriesTradedVolume> {
     list_series_traded_volumes(ListSeriesTradedVolumesParams {
         series_ids: series_ids.iter().map(|s| (*s).clone()).collect(),
@@ -52,7 +41,7 @@ fn sums_notional_across_trades() {
     // Prices in USD_DECIMALS (4): 0.5000 and 0.8000. With matching precision
     // the notional is exactly `qty · value`: 20·5000 + 10·8000 = 180_000
     // (i.e. 10 + 8 = 18 USD in base units).
-    seed(vec![
+    seed_history(vec![
         trade(0, &series, 5_000, 4, 20),
         trade(1, &series, 8_000, 4, 10),
     ]);
@@ -71,7 +60,7 @@ fn scales_notional_to_usd_base_units() {
 
     // Price 10 at decimals 0 (a whole unit), qty 3 → 3 · 10 = 30, scaled up to
     // USD base units (×10^4) = 300_000.
-    seed(vec![trade(0, &series, 10, 0, 3)]);
+    seed_history(vec![trade(0, &series, 10, 0, 3)]);
 
     let result = volumes(&[&series]);
 
@@ -84,7 +73,7 @@ fn unknown_or_untraded_series_totals_zero() {
     let traded = SeriesId::from("traded".to_owned());
     let empty = SeriesId::from("empty".to_owned());
 
-    seed(vec![trade(0, &traded, 5_000, 4, 4)]);
+    seed_history(vec![trade(0, &traded, 5_000, 4, 4)]);
 
     let result = volumes(&[&empty]);
 
@@ -100,7 +89,7 @@ fn returns_one_entry_per_requested_id_in_order() {
     let missing = SeriesId::from("missing".to_owned());
     let b = SeriesId::from("b".to_owned());
 
-    seed(vec![
+    seed_history(vec![
         trade(0, &a, 5_000, 4, 2), // a: 2·5000 = 10_000
         trade(1, &b, 5_000, 4, 6), // b: 6·5000 = 30_000
     ]);
@@ -123,7 +112,7 @@ fn incrementally_indexed_trades_accumulate() {
     // Start from a clean projection, then fold trades in via the live execution
     // path (`index_executed_trade`) rather than a rebuild: the aggregate the
     // query reads must match either route.
-    seed(vec![]);
+    seed_history(vec![]);
 
     index_executed_trade(
         &series,
