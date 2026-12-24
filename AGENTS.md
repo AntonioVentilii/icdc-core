@@ -68,8 +68,8 @@ When two sources disagree, the higher one wins:
 1. The code on `main` (`src/**`, `scripts/**`).
 2. CI (`.github/workflows/`): the checks that must pass.
 3. [`.github/CODEOWNERS`](.github/CODEOWNERS): who reviews what.
-4. [`docs/ai/**`](docs/ai/README.md).
-5. This file and the [code standard](./docs/ai/code-standard.md).
+4. [`docs/ai/**`](docs/ai/README.md), the [code standard](./docs/ai/code-standard.md) included.
+5. This file.
 6. Tool layers: `CLAUDE.md`, `.cursor/rules/`, `.github/copilot-instructions.md`.
 
 Explicit instructions from the owner in the conversation override all of them for that task. A contradiction is a bug in the lower source: do not pick a side silently, stop and ask, or fix the lower source in its own change.

@@ -66,9 +66,9 @@ Pre-1.0 bumping (`bump-minor-pre-major` + `bump-patch-for-minor-pre-major`):
   not run fails the forced run too. A release that carries breaking changes (a `!` in the
   changelog) therefore always needs one forced production deploy after its tag.
 - **A failed automatic deploy opens an issue**, `Deploy to <environment> is failing`, or
-  comments on the one already open, with the run link (job `report-failure`). The
-  network keeps the code of its last successful deploy until a deploy succeeds; close
-  the issue then.
+  comments on the one already open, with the run link (job `report-failure`). A run the
+  Candid check stopped installed nothing; one that failed later may have upgraded some
+  canisters already, and its hash table says which. Close the issue once a deploy succeeds.
 - **Force tick**: run `deploy.yml` manually (Actions → Deploy → Run workflow),
   choose the environment, and tick **force** to add `--yes` and auto-confirm a
   deploy that would otherwise stop at a confirmation prompt (e.g. after an issue).

@@ -219,7 +219,7 @@ sequenceDiagram
         Ledger-->>Minter: Ok(BlockIndex)
         Minter-->>Authority: Ok(BlockIndex)
     else unauthorized
-        Minter-->>Authority: Err(Unauthorized)
+        Minter-->>Authority: call rejected by the guard
     end
 ```
 
@@ -249,7 +249,7 @@ sequenceDiagram
 
     Note over User, Clearing: 2. User Onboarding
     User->>App: Connect Identity (II / Plug / etc)
-    App->>Clearing: get_account_state(User)
+    App->>Clearing: get_account_state(domain), get_positions()
     Clearing-->>App: Balance, Margin, Positions
     App->>User: Show Wallet & Portfolio
 

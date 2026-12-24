@@ -127,10 +127,11 @@ Chosen design: a **per-`(window, period)` aggregate index**, mirroring the
   `EVENTS` is restored. No stable-layout migration. Period bucketing is a
   deterministic function of each event's `timestamp`, so the rebuild reproduces
   exactly the live buckets.
-- **Maintained at both settlement write sites.** `index_settled_events(&emitted)`
-  runs alongside the `EVENTS` append in both `apply_settlement_accounting_logic`
-  (live settlement) and `backfill_settlement_events` (one-shot backfill), so the
-  index stays current between upgrades. Write cost is three `BTreeMap` updates
+- **Maintained wherever realised cash is recorded.** `index_settled_events`
+  runs alongside the `EVENTS` append in `apply_settlement_accounting_logic`
+  (live settlement), `backfill_settlement_events` (one-shot backfill) and
+  `redeem_complete_set_logic` (redemption of complete sets), so the index stays
+  current between upgrades. Write cost is three `BTreeMap` updates
   per settled position.
 - **Privacy.** The shape is an aggregate: window totals (net PnL, settled/win
   counts) and rank only, never the per-series or per-settlement breakdown. A

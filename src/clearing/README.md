@@ -37,6 +37,6 @@ The canister follows a strict **Plan-Execute-Finalise** pattern for all sensitiv
 
 ## Current Limitations & Roadmap
 
-- **[MISSING] Authorized Exchanges**: Only authorized exchange principals should be able to submit trades.
+- **[MISSING] Authorized Exchanges**: `submit_matched_trade` is open to controllers only; a venue that is not one cannot be authorized yet.
 - **[PLANNED] Multi-Asset Margin**: Upgrading `required_margin` to be per-asset instead of a total value.
 - **[PLANNED] Automation**: Timers for auto-syncing series and refreshing user balances.

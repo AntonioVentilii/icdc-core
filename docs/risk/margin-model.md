@@ -346,7 +346,7 @@ Order placement and execution check `equity_after_trade >= IM_after_trade` on th
 
 ### 10.2 Option premium
 
-The option buyer pays the premium to the seller at trade time. Today neither side pays and both lock collateral; this changes.
+The option buyer pays the premium to the seller at trade time, in place of the earlier rule under which neither side paid and both locked collateral.
 
 ### 10.3 Mark-to-market
 
@@ -367,7 +367,7 @@ This is Deribit's incremental liquidation, without its delta hedging through per
 
 ### 10.5 Default fund and default waterfall
 
-Margin is sized for high-confidence losses, but a market can move faster than liquidation can close a position. The **default fund** pays for that gap. It replaces the existing `INSURANCE_FUND` storage, which today is funded only by settlement fees and is never drawn on by the waterfall.
+Margin is sized for high-confidence losses, but a market can move faster than liquidation can close a position. The **default fund** pays for that gap. It replaced the earlier `INSURANCE_FUND` storage, which was funded only by settlement fees and never drawn on.
 
 **Funding.** A share of every fee goes to the default fund: trading fees, settlement fees and the full liquidation fee. The share is `default_fund_fee_share` while the fund is at or above its target, and rises to `default_fund_fee_share_below_target` while it is below. The treasury may seed it (open question 16.3).
 
@@ -387,7 +387,7 @@ Every draw on the fund, and every step of the waterfall that is reached, emits a
 
 ### 10.6 Expiry
 
-Positions settle against the oracle fixing and their margin is released. The settlement pipeline is adapted: today it computes `cashflow = payoff - reserved_margin - fees` and aborts the whole series with `SolvencyViolation` if the system cannot pay. Under this model an account with negative equity at settlement goes into the waterfall of section 10.5 instead, and the series settles for everyone else.
+Positions settle against the oracle fixing and their margin is released. The earlier settlement aborted the whole series with `SolvencyViolation` if the system could not pay. Under this model an account with negative equity at settlement goes into the waterfall of section 10.5 instead, and the series settles for everyone else.
 
 ## 11. Accounts, venues and delegation
 

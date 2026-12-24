@@ -42,7 +42,7 @@
 ### Access Control & Security
 
 - [x] **Authorized Creators**: Restrict `add_series` to specific principals or roles.
-- [ ] **Authorized Exchanges**: Gated `submit_matched_trade` so only trusted exchange canisters can submit trades.
+- [ ] **Authorized Exchanges**: Let trusted exchange canisters submit trades; `submit_matched_trade` is open to controllers only today.
 - [x] **Authenticated position transfers**: a clearing offers positions to another with a direct call, and the destination answers only a clearing the registry lists (`docs/plans/position-novation-implementation.md`). No signed proof is carried.
 - [x] **Pre-check Solvency**: Add comprehensive solvency checks in `settle_series` before starting transfers.
 
