@@ -20,7 +20,7 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
   - the state after a mutation (equity, cash balance, reserved margin, positions);
   - decimal scaling, especially with assets of mixed decimals;
   - the limits of the integer range (`i128::MAX`, `u128::MAX`, `MAX_ORDER_QTY`): the largest figure that fits is exact, the next one is refused with the typed error and changes nothing (`src/clearing/src/api/trade/tests/checked_amounts.rs`, `src/clearing/src/utils/amounts.rs`);
-  - the edge cases of margin, settlement and transfers. Use property-style loops over inputs where they fit, as `settlement_exhaustive.rs` does.
+  - the edge cases of margin, settlement and transfers. Use property-style loops over inputs where they fit, as the payoff tests at the end of `src/clearing/src/payoffs/mod.rs` do.
 - `now_ns()` returns `0` off-chain, so pass explicit `now` values to time-dependent cores.
 - `canister_id()` returns the anonymous principal off-chain, so in a unit test the default fund's account (`default_fund_account`) is the account of the anonymous principal, which `create_test_user(4)` also is (its one byte is the anonymous principal's). Do not use user 4 as a party to a trade or a transfer.
 
