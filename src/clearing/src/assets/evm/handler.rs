@@ -86,21 +86,30 @@ impl EvmHandler {
         }
     }
 
-    #[expect(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for the external chains: the handler uses its clients once this is built"
+    )]
     pub fn transfer(&self, _params: AssetTransferParams<'_>) -> Result<u128, AssetError> {
         Err(AssetError::TransferError(
             "EVM transfer not fully implemented yet".to_owned(),
         ))
     }
 
-    #[expect(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for the external chains: the handler uses its clients once this is built"
+    )]
     pub fn transfer_from(&self, _params: AssetTransferFromParams<'_>) -> Result<u128, AssetError> {
         Err(AssetError::TransferError(
             "EVM transferFrom not fully implemented yet".to_owned(),
         ))
     }
 
-    #[expect(clippy::unused_self)]
+    #[expect(
+        clippy::unused_self,
+        reason = "kept for the external chains: the handler uses its clients once this is built"
+    )]
     pub fn get_fee(&self, _asset: &Asset) -> Result<u128, AssetError> {
         // Standard gas limit for basic ETH/native transfers in this version.
         Ok(21000)

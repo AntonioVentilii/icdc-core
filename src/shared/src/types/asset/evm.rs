@@ -9,11 +9,6 @@ use crate::types::asset::AssetError;
 ///
 /// IDs may be found on: <https://chainlist.org/>
 pub type ChainId = u64;
-impl From<Chain> for ChainId {
-    fn from(chain: Chain) -> Self {
-        chain.id()
-    }
-}
 
 /// Represents a supported EVM-compatible blockchain network.
 ///
@@ -57,13 +52,10 @@ impl TryFrom<ChainId> for Chain {
     type Error = ();
 
     fn try_from(id: ChainId) -> Result<Self, Self::Error> {
-        match id {
-            1 => Ok(Self::Ethereum),
-            8453 => Ok(Self::Base),
-            56 => Ok(Self::Bsc),
-            137 => Ok(Self::Polygon),
-            _ => Err(()),
-        }
+        [Self::Ethereum, Self::Base, Self::Bsc, Self::Polygon]
+            .into_iter()
+            .find(|chain| chain.id() == id)
+            .ok_or(())
     }
 }
 
@@ -77,23 +69,6 @@ pub struct NativeEvmAsset {
     pub chain_id: ChainId,
     /// The number of decimals the native asset uses.
     pub decimals: u8,
-}
-impl NativeEvmAsset {
-    #[must_use]
-    pub fn decimals(&self) -> u32 {
-        u32::from(self.decimals)
-    }
-
-    /// Returns the canonical native asset for a given chain.
-    #[must_use]
-    pub fn native(chain: Chain) -> Self {
-        match chain {
-            Chain::Ethereum | Chain::Base | Chain::Bsc | Chain::Polygon => Self {
-                chain_id: chain.id(),
-                decimals: 18,
-            },
-        }
-    }
 }
 impl fmt::Display for NativeEvmAsset {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -117,11 +92,6 @@ pub struct ErcToken {
     pub decimals: u8,
 }
 impl ErcToken {
-    #[must_use]
-    pub fn decimals(&self) -> u32 {
-        u32::from(self.decimals)
-    }
-
     /// Returns the canonical USDC token for a given chain.
     #[must_use]
     pub fn usdc(chain: Chain) -> Self {

@@ -12,7 +12,6 @@ pub mod price;
 pub mod resolution;
 mod result;
 pub mod series;
-pub mod status;
 pub mod trading_rules;
 
 pub use asset::*;
@@ -27,5 +26,4 @@ pub use payout::*;
 pub use price::*;
 pub use resolution::*;
 pub use series::*;
-pub use status::*;
 pub use trading_rules::*;

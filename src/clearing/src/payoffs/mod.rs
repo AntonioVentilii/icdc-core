@@ -27,8 +27,6 @@ pub enum PayoffError {
     MissingStrike,
     /// Required settlement cap is missing for a `Linear` series.
     MissingSettlementCap,
-    /// Outcome ID not provided for a categorical market.
-    MissingOutcomeId,
     /// Internal math error (overflow/underflow).
     MathError(String),
 }

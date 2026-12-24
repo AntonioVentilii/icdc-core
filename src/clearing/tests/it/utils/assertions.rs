@@ -2,21 +2,6 @@ use core::fmt::{Debug, Display};
 
 use shared::types::DecimalValue;
 
-/// Asserts that a Result is an Err containing a specific message substring.
-#[expect(dead_code)]
-pub fn assert_err_msg<T, E: Display>(result: &Result<T, E>, msg: &str) {
-    match result {
-        Ok(_) => panic!("Expected error containing '{msg}', but got Ok"),
-        Err(e) => {
-            let error_str = e.to_string();
-            assert!(
-                error_str.contains(msg),
-                "Error message '{error_str}' does not contain '{msg}'"
-            );
-        }
-    }
-}
-
 /// Asserts that a Result is an Err specifically indicating a guard rejection (unauthorized).
 pub fn assert_unauthorized<T, E: Display>(result: &Result<T, E>) {
     match result {
@@ -61,24 +46,4 @@ pub fn assert_decimal_eq(actual: &DecimalValue, expected_val: u128, expected_dec
         "Decimal precision mismatch: expected {}, got {}",
         expected_dec, actual.decimals
     );
-}
-
-#[macro_export]
-macro_rules! assert_ok {
-    ($res:expr) => {
-        match $res {
-            Ok(val) => val,
-            Err(e) => panic!("Assertion failed: expected Ok, got Err: {:?}", e),
-        }
-    };
-}
-
-#[macro_export]
-macro_rules! assert_matches {
-    ($res:expr, $p:pat $(if $guard:expr)? $(,)?) => {
-        match $res {
-            $p $(if $guard)? => (),
-            _ => panic!("Assertion failed: value does not match pattern"),
-        }
-    };
 }

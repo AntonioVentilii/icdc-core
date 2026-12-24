@@ -3,10 +3,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     constants::{MAX_ICON_URL_LEN, MAX_REWARD_DESCRIPTION_LEN, MAX_REWARD_TITLE_LEN},
-    types::{
-        asset::{errors::AssetError, Asset},
-        series::SeriesError,
-    },
+    types::{asset::Asset, series::SeriesError},
 };
 
 #[derive(
@@ -36,14 +33,6 @@ impl PayoutUnit {
     #[must_use]
     pub fn usd() -> Self {
         PayoutUnit::Fiat(FiatUnit::Usd)
-    }
-
-    /// Converts the economic unit to its canonical token rail.
-    pub fn to_asset(&self) -> Result<Asset, AssetError> {
-        match self {
-            PayoutUnit::Asset(a) => Ok(a.clone()),
-            _ => Err(AssetError::UnsupportedAsset),
-        }
     }
 }
 
@@ -107,14 +96,4 @@ impl SocialReward {
 pub enum NonMonetaryUnit {
     Points,
     Social(SocialReward),
-}
-
-impl NonMonetaryUnit {
-    #[must_use]
-    pub fn as_str(&self) -> &str {
-        match self {
-            NonMonetaryUnit::Points => "POINTS",
-            NonMonetaryUnit::Social(s) => s.title.as_str(),
-        }
-    }
 }
