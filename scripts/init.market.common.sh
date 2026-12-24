@@ -106,11 +106,17 @@ fetch_and_parse_markets() {
   TMP_SCALAR=$(mktemp)
   TMP_CAT_INFO=$(mktemp)
 
-  # An optional value comes as a list with nothing or one value in it, hence the flatten.
-  jq -r '.items[] | "\(.series_id)|\(.title | gsub("\n"; " "))"' <<<"$ALL_SERIES" >"$TMP_TITLES"
-  jq -r '.items[] | select(.payoff_type | has("Binary")) | .series_id' <<<"$ALL_SERIES" >"$TMP_SCALAR"
-  jq -r '.items[] | select(.payoff_type | has("Categorical")) | .series_id as $sid
-    | .outcomes | flatten[] | "\($sid) \(.id)"' <<<"$ALL_SERIES" >"$TMP_CAT_INFO"
+  # An optional value comes as a list with nothing or one value in it, hence the flatten. The caller
+  # reads a refusal of this function as "no markets", so a failed parse ends the script here.
+  {
+    jq -r '.items[] | "\(.series_id)|\(.title | gsub("\n"; " "))"' <<<"$ALL_SERIES" >"$TMP_TITLES" &&
+      jq -r '.items[] | select(.payoff_type | has("Binary")) | .series_id' <<<"$ALL_SERIES" >"$TMP_SCALAR" &&
+      jq -r '.items[] | select(.payoff_type | has("Categorical")) | .series_id as $sid
+        | .outcomes | flatten[] | "\($sid) \(.id)"' <<<"$ALL_SERIES" >"$TMP_CAT_INFO"
+  } || {
+    echo "Failed to read the series of the Registry (is jq installed?)" >&2
+    exit 1
+  }
 
   NUM_SCALAR=$(wc -l <"$TMP_SCALAR" | tr -d '[:space:]')
   NUM_CATEGORICAL_OUTCOMES=$(wc -l <"$TMP_CAT_INFO" | tr -d '[:space:]')
@@ -134,8 +140,9 @@ get_title() {
   grep "^$SID|" "$TMP_TITLES" | head -n1 | cut -d'|' -f2- || echo "Unknown Market"
 }
 
+# Safe in an EXIT trap set before the fetch: a file not created yet has no path.
 cleanup_market_tmps() {
-  rm -f "$TMP_CAT_INFO" "$TMP_TITLES" "$TMP_SCALAR"
+  rm -f "${TMP_CAT_INFO:-}" "${TMP_TITLES:-}" "${TMP_SCALAR:-}"
 }
 
 # Echo the collateral required (in ledger base units) to back every ladder.
@@ -199,6 +206,24 @@ deposit_all_collateral() {
     deposit_id = \"$did\";
     domain = $domain;
 })" --network "$NETWORK"
+}
+
+# Checks that the maker holds REQ_BASE_UNITS of VXP, which no faucet gives out, and deposits the
+# whole balance in DOMAIN.
+# Usage: deposit_vxp REQ_BASE_UNITS DOMAIN
+deposit_vxp() {
+  local required=$1 domain=$2 balance
+  echo "Checking balance..."
+  balance=$(read_ledger_balance "$VICI_XP_LEDGER" "$MY_PRINCIPAL")
+  echo "Current balance: $balance base units"
+
+  if [[ "$balance" -lt "$required" ]]; then
+    echo "Error: Current balance ($balance base units) is less than required ($required base units). Please ensure you have sufficient $VICI_XP_SYMBOL tokens."
+    exit 1
+  fi
+  echo "Balance sufficient ($balance base units)."
+
+  deposit_all_collateral "$VICI_XP_SYMBOL" "$VICI_XP_LEDGER" "$VICI_XP_TRANSFER_FEE" "$domain" "$balance"
 }
 
 # Echo a number in [MIN, MAX] drawn from what it is for, so every run draws the same one. A second
