@@ -1,5 +1,5 @@
 use candid::Principal;
-use ic_cdk::api::{is_controller, msg_caller, time};
+use ic_cdk::api::{msg_caller, time};
 use ic_cdk_macros::{query, update};
 use shared::types::oracle::{
     AddOracleParams, ManageOraclePrincipalsParams, Oracle, OracleError, OracleResult,
@@ -11,6 +11,11 @@ use crate::{
     memory::ORACLE_STORE,
     utils::canonical_id_part,
 };
+
+/// Whether `caller` may change an oracle: its manager, a controller or an Engine `OracleAdmin`.
+fn can_manage_oracle(oracle: &Oracle, caller: &Principal) -> bool {
+    *caller == oracle.manager || is_engine_oracle_admin(caller)
+}
 
 /// Registers a new price oracle in the registry.
 ///
@@ -65,10 +70,7 @@ pub fn update_oracle_metadata(params: UpdateOracleMetadataParams) -> OracleResul
                 .get_mut(&params.oracle_id)
                 .ok_or(OracleError::OracleNotFound)?;
 
-            if !is_controller(&caller)
-                && caller != oracle.manager
-                && !is_engine_oracle_admin(&caller)
-            {
+            if !can_manage_oracle(oracle, &caller) {
                 return Err(OracleError::UnauthorizedOracleManager);
             }
 
@@ -95,10 +97,7 @@ pub fn manage_oracle_principals(params: ManageOraclePrincipalsParams) -> OracleR
                 .get_mut(&params.oracle_id)
                 .ok_or(OracleError::OracleNotFound)?;
 
-            if !is_controller(&caller)
-                && caller != oracle.manager
-                && !is_engine_oracle_admin(&caller)
-            {
+            if !can_manage_oracle(oracle, &caller) {
                 return Err(OracleError::UnauthorizedOracleManager);
             }
 
@@ -129,10 +128,9 @@ pub fn get_oracle(oracle_id: String) -> Option<Oracle> {
 #[must_use]
 pub fn is_oracle_authorized(oracle_id: String, principal: Principal) -> bool {
     ORACLE_STORE.with(move |store| {
-        if let Some(oracle) = store.borrow().get(oracle_id.as_str()) {
-            oracle.authorized_principals.contains(&principal)
-        } else {
-            false
-        }
+        store
+            .borrow()
+            .get(&oracle_id)
+            .is_some_and(|oracle| oracle.authorized_principals.contains(&principal))
     })
 }

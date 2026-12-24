@@ -446,34 +446,24 @@ fn caller_is_canister_controller(principal: &Principal) -> bool {
 /// submission time in the clearing canister.
 #[must_use]
 pub fn can_principal_see_series(series: &Series, principal: &Principal) -> bool {
-    if caller_is_canister_controller(principal) {
-        return true;
-    }
+    caller_is_canister_controller(principal)
+        || series.creator == *principal
+        || any_policy_admits(&series.trading_access, principal)
+}
 
-    if series.creator == *principal {
-        return true;
-    }
-
-    for policy in &series.trading_access {
-        match policy {
-            TradingAccess::Open => return true,
-            TradingAccess::Restricted { groups } => {
-                let visible = GROUPS_STORE.with(|store| {
-                    let store = store.borrow();
-                    groups.iter().any(|gid| {
-                        store
-                            .get(gid)
-                            .is_some_and(|g| g.members.contains(principal))
-                    })
-                });
-                if visible {
-                    return true;
-                }
-            }
-        }
-    }
-
-    false
+/// Whether one of the policies lets `principal` in: `Open` admits anyone, `Restricted` the members
+/// of at least one of its groups.
+fn any_policy_admits(policies: &[TradingAccess], principal: &Principal) -> bool {
+    policies.iter().any(|policy| match policy {
+        TradingAccess::Open => true,
+        TradingAccess::Restricted { groups } => GROUPS_STORE.with(|store| {
+            let store = store.borrow();
+            groups
+                .iter()
+                .filter_map(|group_id| store.get(group_id))
+                .any(|group| group.members.contains(principal))
+        }),
+    })
 }
 
 /// Determines whether a principal is authorized to trade on a given series.
@@ -500,41 +490,13 @@ pub fn can_principal_see_series(series: &Series, principal: &Principal) -> bool 
 #[query]
 #[must_use]
 pub fn is_trading_authorized(principal: Principal, series_id: SeriesId) -> bool {
-    if is_controller(&principal) {
-        return true;
-    }
-
-    let policies = SERIES_STORE.with(move |store| {
-        store
-            .borrow()
-            .get(&series_id)
-            .map(|s| s.trading_access.clone())
-    });
-
-    let Some(policies) = policies else {
-        return false;
-    };
-
-    for policy in &policies {
-        match policy {
-            TradingAccess::Open => return true,
-            TradingAccess::Restricted { groups } => {
-                let authorized = GROUPS_STORE.with(|store| {
-                    let store = store.borrow();
-                    groups.iter().any(|gid| {
-                        store
-                            .get(gid)
-                            .is_some_and(|g| g.members.contains(&principal))
-                    })
-                });
-                if authorized {
-                    return true;
-                }
-            }
-        }
-    }
-
-    false
+    is_controller(&principal)
+        || SERIES_STORE.with(move |store| {
+            store
+                .borrow()
+                .get(&series_id)
+                .is_some_and(|series| any_policy_admits(&series.trading_access, &principal))
+        })
 }
 
 /// Atomically replaces the trading access policies on an existing series.
