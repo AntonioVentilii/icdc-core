@@ -95,7 +95,7 @@ Global:
 
 Constants next to phase 1's bounds in `risk/params.rs`: the 1B cycles attached to an XRC call, the one-hour sampling window after 00:00 UTC.
 
-Cost: four crypto underlyings every 5 minutes, at most 260M cycles each, about 0.3T cycles a day, about 110 XDR a year at most (less when XRC answers from its cache). The design's budget of section 9.5 assumed six requests including the two stablecoins, which this phase does not make.
+Cost: four crypto underlyings every 5 minutes, at most 260M cycles each, about 0.3T cycles a day, about 110 XDR a year at most (less when XRC answers from its cache). The design's budget of section 9.5 first assumed six requests including the two stablecoins, which this phase does not make.
 
 ## 4. Pull requests
 

@@ -47,7 +47,7 @@ type LeaderboardEntry = record {
   rank          : nat64;               // 1-based, competition ranking
   prior_rank    : opt nat64;           // rank in the preceding period, for ↑/↓
   realized_pnl  : int;                 // net vUSD over the window
-  settled_count : nat64;               // settlements in the window
+  settled_count : nat64;               // settlements and redemptions in the window
   win_count     : nat64;               // of those, net-positive (accuracy = win/settled)
 };
 
@@ -64,7 +64,7 @@ service : {
 ```
 
 - **Ranking metric.** Net realized PnL over the window (the signed sum of the
-  principal's `Settled` cashflows), descending. `win_count / settled_count`
+  cash the principal's settlements and redemptions realised), descending. `win_count / settled_count`
   gives the FE an accuracy figure without exposing the per-settlement breakdown.
 - **Competition ranking.** Equal-PnL principals share a rank and the next
   distinct PnL skips the tied positions (e.g. `1, 2, 2, 4`), so a tie reads as a
@@ -72,13 +72,14 @@ service : {
   stable, deterministic page.
 - **Prior-window rank.** Each entry carries its rank in the immediately
   preceding period (last week / last month) so the FE can render the ↑/↓ delta.
-  `None` for the `AllTime` window (no prior period) or for a principal absent
-  from the prior period (a newcomer).
+  `None` for the `AllTime` window (no prior period) or, in a global query, for a
+  principal absent from the prior period (a newcomer). In a league every member
+  has a prior rank, an absent one that of a zero result.
 - **League rank.** With `members` set, only that set is ranked, in isolation,
-  and **every** listed member is included (even one with no settlements in the
+  and **every** listed member is included (even one with neither in the
   window, with a zeroed aggregate), so "your rank within your league" covers the
   full membership. With `members = None`, the global standings list only
-  principals who settled at least one position in the window.
+  principals with a settlement or a redemption in the window.
 - Guarded by `caller_is_not_anonymous`, matching `get_trade_history`,
   `list_settled_series`, and `list_series_trade_history`.
 - Pagination is **offset-based**: `start_after` is the number of entries already
@@ -88,7 +89,7 @@ service : {
   resume from; a ranking has no such per-entry key, so it pages by position over
   the window's deterministic order. As in those queries, a `limit` of 0 is
   clamped to 1 so a paging caller always makes forward progress.
-- The caller-supplied `members` set is capped at 10,000 principals (it is
+- The caller-supplied `members` set is capped at `MAX_LEADERBOARD_MEMBERS` principals (it is
   ranked in full); a longer list is truncated.
 
 ### Window semantics: calendar, not rolling
@@ -122,15 +123,16 @@ Chosen design: a **per-`(window, period)` aggregate index**, mirroring the
   then ranks only the two relevant buckets (current + prior period):
   `O(bucket)` instead of `O(total events)`.
 - **Heap-only, rebuilt on upgrade.** The index is a pure projection of the
-  `Settled` rows in `EVENTS`, so it is **not** added to the persisted
+  `Settled` and `Redeemed` rows in `EVENTS`, so it is **not** added to the persisted
   `StableState`; `post_upgrade` reconstructs it via `rebuild_leaderboard` after
   `EVENTS` is restored. No stable-layout migration. Period bucketing is a
   deterministic function of each event's `timestamp`, so the rebuild reproduces
   exactly the live buckets.
-- **Maintained at both settlement write sites.** `index_settled_events(&emitted)`
-  runs alongside the `EVENTS` append in both `apply_settlement_accounting_logic`
-  (live settlement) and `backfill_settlement_events` (one-shot backfill), so the
-  index stays current between upgrades. Write cost is three `BTreeMap` updates
+- **Maintained wherever realised cash is recorded.** `index_settled_events`
+  runs alongside the `EVENTS` append in `apply_settlement_accounting_logic`
+  (live settlement), `backfill_settlement_events` (one-shot backfill) and
+  `redeem_complete_set_logic` (redemption of complete sets), so the index stays
+  current between upgrades. Write cost is three `BTreeMap` updates
   per settled position.
 - **Privacy.** The shape is an aggregate: window totals (net PnL, settled/win
   counts) and rank only, never the per-series or per-settlement breakdown. A
@@ -191,8 +193,5 @@ cursors, and limits).
   randomized equivalence test asserting the optimized read path (bounded
   selection + sort-free prior ranks) matches a naive full-sort reference over
   600 cases across all windows, league filters, cursors, and limits.
-
-`cargo test -p clearing --lib`: 81 passed (18 new). `npm run quality` and
-`npm run did` pass.
 
 [`Event`]: ../../src/clearing/src/types/event.rs

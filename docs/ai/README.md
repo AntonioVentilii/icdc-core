@@ -29,6 +29,6 @@ Design notes written with the features they describe; read the one for the area 
 - [`open-markets-query.md`](open-markets-query.md): server-side open-markets discovery.
 - [`series-trade-history-query.md`](series-trade-history-query.md), [`series-price-history-query.md`](series-price-history-query.md): series history queries.
 - [`leaderboard-standings-query.md`](leaderboard-standings-query.md): per-window leaderboard.
-- [`internal_ledger_verification.md`](internal_ledger_verification.md): verified vUSD properties.
+- [`internal_ledger_verification.md`](internal_ledger_verification.md): how the clearing uses vUSD.
 
 Elsewhere: system design in [`NEW_ARCHITECTURE.md`](../../NEW_ARCHITECTURE.md), [`SHARDING_PLAN.md`](../../SHARDING_PLAN.md), [`docs/architecture/`](../architecture/); decisions in [`docs/adr/`](../adr/); release and deploy in [`docs/ci-cd/release-deploy.md`](../ci-cd/release-deploy.md); roadmap in [`TODO.md`](../../TODO.md).

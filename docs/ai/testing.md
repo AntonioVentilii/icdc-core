@@ -6,7 +6,7 @@ Where tests live in `icdc-core`, how they are written and how to run them. Every
 
 | Layer       | Where                                                                                                                                                                                                                                                | Runs with                                           |
 | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------- |
-| Unit        | a `#[cfg(test)] mod tests` at the bottom of the file under test, moved to `<file>/tests.rs` when the tests outgrow the code (`src/registry/src/api/series/tests.rs`); the trade domain splits its scenarios into `src/clearing/src/api/trade/tests/` | `npm run test:unit` (`cargo test --lib --bins`)     |
+| Unit        | a `#[cfg(test)] mod tests` at the bottom of the file under test, moved to `<file>/tests.rs` when the tests outgrow the code (`src/registry/src/api/series/tests.rs`); the trade domain splits its scenarios into `src/clearing/src/api/trade/tests/` | `npm run test:unit` (`cargo test --lib`)            |
 | Integration | `src/clearing/tests/it/<area>.rs`, one module per area, registered in `src/clearing/tests/it/main.rs`; the canisters run on PocketIC                                                                                                                 | `npm run test:integration` (`cargo test --test it`) |
 
 There is no dfx-based test suite: integration tests deploy the real wasms (clearing, registry, minter, ledgers) into PocketIC.
@@ -20,7 +20,7 @@ There is no dfx-based test suite: integration tests deploy the real wasms (clear
   - the state after a mutation (equity, cash balance, reserved margin, positions);
   - decimal scaling, especially with assets of mixed decimals;
   - the limits of the integer range (`i128::MAX`, `u128::MAX`, `MAX_ORDER_QTY`): the largest figure that fits is exact, the next one is refused with the typed error and changes nothing (`src/clearing/src/api/trade/tests/checked_amounts.rs`, `src/clearing/src/utils/amounts.rs`);
-  - the edge cases of margin, settlement and transfers. Use property-style loops over inputs where they fit, as `settlement_exhaustive.rs` does.
+  - the edge cases of margin, settlement and transfers. Use property-style loops over inputs where they fit, as the payoff tests at the end of `src/clearing/src/payoffs/mod.rs` do.
 - `now_ns()` returns `0` off-chain, so pass explicit `now` values to time-dependent cores.
 - `canister_id()` returns the anonymous principal off-chain, so in a unit test the default fund's account (`default_fund_account`) is the account of the anonymous principal, which `create_test_user(4)` also is (its one byte is the anonymous principal's). Do not use user 4 as a party to a trade or a transfer.
 
@@ -46,7 +46,6 @@ Name a test after the behaviour it proves, in `snake_case` and without a `test_`
 
 ```bash
 npm run test:unit                              # all unit tests, -D warnings
-scripts/pic-install                            # once per machine
 npm run build                                  # the integration tests load the built wasms
 npm run test:integration                       # all integration tests
 scripts/test.integration.sh --shard 2/4        # the second of four slices, as one CI job runs it

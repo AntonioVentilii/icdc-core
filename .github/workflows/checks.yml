@@ -122,10 +122,10 @@ jobs:
           message: '🤖 Apply formatting changes'
           token: ${{ steps.app-token.outputs.token }}
 
-      - name: Fail for formatting issues without personal access token
+      - name: Fail for formatting issues without the app token
         if: steps.check_can_add_commit.outputs.can_add_commit == 'false' && steps.check_changes.outputs.changes_detected == 'true'
         run: |
-          echo "Formatting changes are needed but couldn't be committed because the personal access token isn't available or this isn't a pull request."
+          echo "Formatting changes are needed but couldn't be committed because the app token isn't available or this isn't a pull request."
           exit 1
 
   lint:

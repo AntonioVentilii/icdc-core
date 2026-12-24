@@ -1,5 +1,7 @@
 # Generic Clearing Architecture & Implementation Spec
 
+> This page is the design as it was first written. What the code does today is in [`docs/ai/domain.md`](docs/ai/domain.md); the checklist at the end marks what is built.
+
 ## Goal
 
 Define a generic multi-product clearing system that can be used by first-party and third-party venues. Vici is one consumer of this clearing, not the clearing itself.
@@ -159,14 +161,9 @@ A venue does not own settlement truth.
 
 ### Series must define economics, not token rails
 
-The current design should be changed from per-series `settlement_asset` to a canonical payout / quote unit.
+A series carried a `settlement_asset`; it now names a canonical payout unit, `payout_unit`.
 
-Recommended change:
-
-- remove `settlement_asset` from `Series`
-- replace with `payout_unit` or `quote_unit`
-
-Recommended enum for now:
+Recommended enum:
 
 ```rust
 pub enum PayoutUnit {
@@ -661,25 +658,25 @@ Vici does not need to implement settlement logic.
 
 ### Registry
 
-- [ ] replace `settlement_asset` with `payout_unit`
+- [x] replace `settlement_asset` with `payout_unit`
 - [ ] keep series product-definition only
 - [ ] add generic payoff metadata where required
 
 ### Clearing
 
-- [ ] add supported collateral asset config
-- [ ] add static haircut support
-- [ ] add static price support
-- [ ] add account equity calculation
-- [ ] add reserved margin tracking
+- [x] add supported collateral asset config
+- [x] add static haircut support
+- [x] add static price support
+- [x] add account equity calculation
+- [x] add reserved margin tracking
 - [ ] add withdrawable amount calculation
-- [ ] add settlement as USD accounting updates
+- [x] add settlement as USD accounting updates
 - [ ] add deterministic withdrawal allocation policy
 - [ ] add liquidation hooks
 
 ### Optional internal ledger token
 
-- [ ] create `cvUSD` ICRC ledger + index
+- [x] create `cvUSD` ICRC ledger + index (named `vUSD`)
 - [ ] make clearing sole minter/burner
 - [ ] map realised cash accounting to `cvUSD`
 - [ ] burn `cvUSD` on withdrawal

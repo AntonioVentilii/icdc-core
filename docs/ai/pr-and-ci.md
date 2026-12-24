@@ -179,7 +179,7 @@ npm run test:integration
 # Or scoped: cargo test --test it -p clearing settlement
 
 # 4. Match CI's strict gates
-RUSTFLAGS="-D warnings" cargo test --lib --bins
+RUSTFLAGS="-D warnings" cargo test --lib
 RUSTFLAGS="-D warnings" cargo test --test it
 ```
 
@@ -191,12 +191,11 @@ lint):
 npm run did               # regenerates clearing.did, registry.did, minter.did
 ```
 
-If you've never run integration tests on this machine, install
-PocketIC first:
-
-```bash
-scripts/pic-install
-```
+The integration tests need no PocketIC install: the `pocket-ic` crate
+downloads the server it matches on the first run. The tests wait a minute
+for it, so on a slow connection they fail with "Timed out waiting for
+PocketIC server": install it first with `scripts/pic-install` and export
+`POCKET_IC_BIN="$PWD/target/pocket-ic"`.
 
 ## 6. CI jobs you must keep green
 
@@ -204,15 +203,16 @@ Defined under [`.github/workflows/`](../../.github/workflows/):
 
 | Workflow      | Job(s)                      | What it runs                                                                                                                                                                                                                          |
 | ------------- | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `checks.yml`  | `pr-title`                  | On PRs only: the title matches the pattern of [§1](#1-pr-title-conventional-commits).                                                                                                                                                 |
 | `checks.yml`  | `format`                    | `npm run format`. On a PR, commits the diff with the av-automation app token (`🤖 Apply formatting changes`), so the job token stays read-only; on forks, `main` and the merge queue it fails: run `npm run format` locally and push. |
 | `checks.yml`  | `lint`                      | `npm run lint`: `prettier --check` + `scripts/lint.sh` (no em dash and no en dash used as a break, workspace dependencies, no generic `Result` names in `.did`, GitHub workflows, clippy, shell).                                     |
 | `checks.yml`  | `did`                       | `npm run did`, then fails on any diff in the committed `.did` files: run `npm run did` locally and commit the result.                                                                                                                 |
 | `checks.yml`  | `breaking-interface`        | On PRs only: `scripts/check.did.compat.sh` verifies each `.did` is still a Candid subtype of the base branch, unless the PR is marked breaking ([§7](#7-after-ci-fails)).                                                             |
 | `checks.yml`  | `checks-pass`               | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                                                                  |
-| `tests.yml`   | `unit`                      | `npm run build` then `npm run test:unit` (`cargo test --lib --bins`).                                                                                                                                                                 |
+| `tests.yml`   | `unit`                      | `npm run test:unit` (`cargo test --lib`).                                                                                                                                                                                             |
 | `tests.yml`   | `integration`               | `npm run build` then `npm run test:integration -- --shard N/M`: one parallel job per slice of the suite.                                                                                                                              |
 | `tests.yml`   | `tests-pass`                | Aggregator gate via `.github/actions/needs_success`.                                                                                                                                                                                  |
-| `release.yml` | `wasm`, `candid`, `release` | Triggered by `push: tags: v*`, GitHub `release` events, or `workflow_dispatch`. Builds + uploads WASM/`*.did` artifacts and (for tags) cuts a GitHub Release.                                                                         |
+| `release.yml` | `wasm`, `candid`, `release` | Triggered by a published GitHub Release (`release: released`) or `workflow_dispatch`. Builds the WASM and `*.did` artifacts and, when it runs on a tag, attaches them to the Release.                                                 |
 
 The `Prepare` composite action (`.github/actions/prepare`) installs
 the rust toolchain (`rust-toolchain.toml`), npm deps, `cargo-binstall`,
@@ -231,8 +231,8 @@ The manifests are in the key because a change there (a feature, a
 profile) changes what gets built while `Cargo.lock` can stay the same,
 and a restored exact hit is never saved again.
 
-The `tests.yml` jobs cancel a run on any branch but `main` when a newer
-push to the same branch starts, so only the latest commit spends a
+The `unit` and `integration` jobs of `tests.yml` cancel a run on any branch but
+`main` when a newer push to the same branch starts, so only the latest commit spends a
 runner.
 
 The `integration` job runs as a matrix of slices
@@ -259,7 +259,7 @@ where, and does not repeat the figure.
 | Function length (`too_many_lines`)                            | `too-many-lines-threshold` in `clippy.toml`                                                                    | The value set there                                                                                                                   |
 | Cognitive complexity (`cognitive_complexity`)                 | `cognitive-complexity-threshold` in `clippy.toml`                                                              | The value set there                                                                                                                   |
 | Duplicated Rust code (`jscpd`)                                | `.jscpd.json`, run by `scripts/lint.duplication.sh`                                                            | The `threshold` set there, a share of the lines; list the clones with `npx jscpd --reporters console`                                 |
-| Lower layers of the clearing importing `api/`                 | `scripts/lint.layering.sh`                                                                                     | The files in its `BASELINE`; the script fails when one is clean and still listed                                                      |
+| Lower layers of the clearing importing `api/`                 | `scripts/lint.layering.sh`                                                                                     | The files in its `BASELINE`; the script fails when one is clean and still listed. `risk/` is not covered yet                          |
 
 ## 7. After CI fails
 
@@ -275,7 +275,7 @@ where, and does not repeat the figure.
   `pedantic = { level = "deny", priority = -1 }` is intentional.
 - **`unit` / `integration` failed** → reproduce locally:
   ```bash
-  RUSTFLAGS="-D warnings" cargo test --lib --bins
+  RUSTFLAGS="-D warnings" cargo test --lib
   RUSTFLAGS="-D warnings" cargo test --test it
   scripts/test.integration.sh --shard 2/4   # only the slice that failed in CI
   ```
@@ -306,8 +306,8 @@ where, and does not repeat the figure.
   - a `BREAKING CHANGE:` footer line in the **PR body**, e.g.
     `BREAKING CHANGE: the settlement API is now incompatible`.
 
-  Editing the title or the body does not start CI: push another commit
-  or re-run the workflow so it reads them again.
+  Editing the title or the body does not start CI: push another commit so
+  it reads them again (a re-run keeps the title and body of the first run).
 
 ## 8. Updating an existing PR
 

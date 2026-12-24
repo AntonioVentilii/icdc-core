@@ -25,7 +25,7 @@ Never perform an `await` between validation and mutation if that can leave the s
 
 - **No swaps.** The clearing never swaps or bridges assets. It holds, values and transfers the collateral users deposited.
 - **Vault-backed accounting.** Internal USD balances are claims on the total value of the assets in the vault.
-- **Deterministic withdrawals.** Withdrawals are paid in available vault assets by a stable-first waterfall.
+- **Deterministic withdrawals.** A withdrawal pays the asset it asks for, out of the caller's balance of that asset, or is refused; nothing picks another one.
 
 ## 4. The internal USD ledger (vUSD)
 
@@ -51,7 +51,7 @@ ICDC is a Central Counterparty: positions are internal, never tokenised, so the 
 
 ## 5a. Deleveraging-only mode
 
-When the price index of an underlying has had a value and is stale (`RiskState::is_deleveraging_only`, `src/clearing/src/risk/prices.rs`), risk may only shrink: a trade or a limit order that grows a position on a series of that underlying is rejected with `TradeError::DeleveragingOnly` (`check_deleveraging_only` in `src/clearing/src/trade/rules.rs`, called by `execute_trade_impl` and `submit_limit_order`), and a new withdrawal by an account holding collateral priced by that index or a position on such a series is rejected with `WithdrawCollateralError::DeleveragingOnly`. Reducing and closing stay open, a withdrawal already holding a reservation is still paid out, and Binary and Categorical series are never gated. Design: section 5.4 of [`docs/risk/margin-model.md`](../risk/margin-model.md).
+When the price index of an underlying has had a value and is stale (`RiskState::is_deleveraging_only`, `src/clearing/src/risk/prices.rs`), risk may only shrink: a trade or a limit order that grows a position on a series of that underlying is rejected with `TradeError::DeleveragingOnly` (`check_deleveraging_only` in `src/clearing/src/trade/rules.rs`, called by `execute_trade_impl` and `submit_limit_order`), and a new withdrawal by an account that holds, in the balance domain it withdraws from, collateral priced by that index or a position on such a series is rejected with `WithdrawCollateralError::DeleveragingOnly`. Reducing and closing stay open, a withdrawal already holding a reservation is still paid out, and Binary and Categorical series are never gated. Design: section 5.4 of [`docs/risk/margin-model.md`](../risk/margin-model.md).
 
 ## 5b. Marks
 

@@ -12,7 +12,7 @@ A Rust workspace ([`Cargo.toml`](Cargo.toml)) of four crates, three of them cani
 | ------------------------------- | ---------------------------------------------------------------------------------------------------- |
 | [`src/clearing`](src/clearing/) | The economic core: balances, positions, margin, trading, settlement, collateral custody, leaderboard |
 | [`src/registry`](src/registry/) | Series definitions, oracles, groups (closed circles), engines and their roles                        |
-| [`src/minter`](src/minter/)     | Mints `vUSD` on its ledger for authorised callers (the clearing)                                     |
+| [`src/minter`](src/minter/)     | Mints `vUSD` on its ledger for authorised callers                                                    |
 | [`src/shared`](src/shared/)     | Types, constants, guards and migration rules used by more than one canister                          |
 
 Integration tests live in [`src/clearing/tests/it/`](src/clearing/tests/it/) and run on PocketIC. Shell automation (build, deploy, init, lint) lives in [`scripts/`](scripts/) behind the npm scripts in [`package.json`](package.json).
@@ -21,8 +21,7 @@ Integration tests live in [`src/clearing/tests/it/`](src/clearing/tests/it/) and
 
 ```bash
 npm run quality            # format + lint everything (prettier, rustfmt, clippy, shfmt, the dash rule)
-npm run test:unit          # cargo test --lib --bins with -D warnings
-scripts/pic-install        # once per machine, before the integration tests
+npm run test:unit          # cargo test --lib with -D warnings
 npm run build              # build the canister wasms the integration tests load
 npm run test:integration   # cargo test --test it (PocketIC)
 npm run did                # regenerate the .did files after an API change; run it last
@@ -69,8 +68,8 @@ When two sources disagree, the higher one wins:
 1. The code on `main` (`src/**`, `scripts/**`).
 2. CI (`.github/workflows/`): the checks that must pass.
 3. [`.github/CODEOWNERS`](.github/CODEOWNERS): who reviews what.
-4. [`docs/ai/**`](docs/ai/README.md).
-5. This file and the [code standard](./docs/ai/code-standard.md).
+4. [`docs/ai/**`](docs/ai/README.md), the [code standard](./docs/ai/code-standard.md) included.
+5. This file.
 6. Tool layers: `CLAUDE.md`, `.cursor/rules/`, `.github/copilot-instructions.md`.
 
 Explicit instructions from the owner in the conversation override all of them for that task. A contradiction is a bug in the lower source: do not pick a side silently, stop and ask, or fix the lower source in its own change.

@@ -12,7 +12,7 @@ src/
 └── minter/      canister: mints vUSD for authorised callers
 ```
 
-Each canister crate depends on `shared` and on nothing else in the workspace. Canisters talk to each other only through bounded inter-canister calls (`ic_cdk::call::Call::bounded_wait`): the clearing calls the registry (`get_series`, `is_trading_authorized`, `is_oracle_authorized`, `is_clearing`), the ICRC ledgers, the EVM RPC canister, and another clearing the registry lists, to move positions to it (`accept_position_transfer`, `cancel_position_transfer`). Never add a crate dependency from one canister to another; a type both need moves to `shared`.
+Each canister crate depends on `shared` and on nothing else in the workspace. Canisters talk to each other only through bounded inter-canister calls (`ic_cdk::call::Call::bounded_wait`): the clearing calls the registry (`get_series`, `is_trading_authorized`, `is_oracle_authorized`, `is_clearing`), the ICRC ledgers, the Exchange Rate Canister, the EVM RPC and signer canisters, and another clearing the registry lists, to move positions to it (`accept_position_transfer`, `cancel_position_transfer`). Never add a crate dependency from one canister to another; a type both need moves to `shared`.
 
 Responsibilities, as the design fixes them:
 
@@ -79,6 +79,6 @@ No new top-level folder, crate or `api/` domain without asking.
 
 ## Dependency direction
 
-Inside a canister crate: `lib.rs` → `api/` → domain modules (`trade/`, `account/`, `payoffs/`, `assets/`) → `types/`, `utils/`, `memory.rs` → `shared`. Lower layers must not import from `api/`. Today some do, and new code must not add to it: `utils/series.rs` and `trade/service.rs` return `api::trade::errors::TradeError`. An error or type a lower layer needs belongs in `types/`.
+Inside a canister crate: `lib.rs` → `api/` → domain modules (`trade/`, `account/`, `payoffs/`, `assets/`) → `types/`, `utils/`, `memory.rs` → `shared`. Lower layers must not import from `api/`. Today some do, and new code must not add to it: the ones the gate tolerates are the `BASELINE` of `scripts/lint.layering.sh`. The gate does not look at `risk/` yet, whose modules take their errors from `api/`; the rule holds there all the same. An error or type a lower layer needs belongs in `types/`.
 
 Migration code is quarantined: only `restore_state` calls it, and nothing in `api/` imports it. The runtime domain migration (moving a user between balance domains) is a product feature in `api/migration/`, not upgrade plumbing.
