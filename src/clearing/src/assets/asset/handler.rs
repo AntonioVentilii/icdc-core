@@ -7,7 +7,6 @@ use crate::{
         },
         evm, icrc,
         icrc::history::HistoryScan,
-        types::AssetAmount,
     },
     memory::CONFIG,
 };
@@ -60,7 +59,7 @@ impl AssetHandler {
     /// and `created_at_time` on every attempt, so the ledger deduplicates a
     /// resend.
     pub async fn send(&self, transfer: &PlannedTransfer<'_>) -> Result<u128, AssetError> {
-        let amount = AssetAmount::Fixed(transfer.amount);
+        let amount = transfer.amount;
         let created_at_time_ns = Some(transfer.created_at_time_ns);
         match &transfer.spender {
             Some(spender) => {

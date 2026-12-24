@@ -13,14 +13,11 @@ mod icrc3;
 use std::collections::BTreeMap;
 
 use candid::{CandidType, Principal};
-use ic_cdk::call::Call;
 use icrc_ledger_types::icrc1::account::Account;
 use serde::Deserialize;
 use shared::types::asset::errors::AssetError;
 
-use super::handler::{
-    map_ledger_call_failed, LEDGER_CALL_CODE_CANDID_DECODE, LEDGER_CALL_CODE_MALFORMED_HISTORY,
-};
+use super::call::{call_ledger, LEDGER_CALL_CODE_MALFORMED_HISTORY};
 use crate::{
     memory::{ledger_history, note_ledger_history},
     types::payment::LedgerHistory,
@@ -132,17 +129,8 @@ struct SupportedStandard {
 }
 
 async fn declares_icrc3(ledger: Principal) -> Result<bool, AssetError> {
-    let response = Call::bounded_wait(ledger, ICRC1_SUPPORTED_STANDARDS)
-        .await
-        .map_err(|e| map_ledger_call_failed(ICRC1_SUPPORTED_STANDARDS, e))?;
-
-    let (standards,) = response
-        .candid_tuple::<(Vec<SupportedStandard>,)>()
-        .map_err(|e| AssetError::CallError {
-            method: ICRC1_SUPPORTED_STANDARDS.to_owned(),
-            code: LEDGER_CALL_CODE_CANDID_DECODE,
-            message: e.to_string(),
-        })?;
+    let standards: Vec<SupportedStandard> =
+        call_ledger(ledger, ICRC1_SUPPORTED_STANDARDS, ()).await?;
     Ok(standards
         .iter()
         .any(|standard| standard.name == ICRC3_STANDARD))

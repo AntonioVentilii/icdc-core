@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 
 use candid::{define_function, CandidType, Principal, Reserved};
-use ic_cdk::call::Call;
 use icrc_ledger_types::icrc1::account::Account;
 use serde::Deserialize;
 use serde_bytes::ByteBuf;
@@ -16,7 +15,7 @@ use sha2::{Digest as _, Sha224};
 use shared::types::asset::errors::AssetError;
 
 use super::{malformed, Page, TransferIdentity, HISTORY_PAGE_BLOCKS};
-use crate::assets::icrc::handler::{map_ledger_call_failed, LEDGER_CALL_CODE_CANDID_DECODE};
+use crate::assets::icrc::call::call_ledger;
 
 pub(super) const QUERY_BLOCKS: &str = "query_blocks";
 
@@ -157,44 +156,22 @@ fn index_blocks(page: &mut Page, identity: &TransferIdentity, first: u64, blocks
     }
 }
 
-fn decode_failed(method: &str, message: String) -> AssetError {
-    AssetError::CallError {
-        method: method.to_owned(),
-        code: LEDGER_CALL_CODE_CANDID_DECODE,
-        message,
-    }
-}
-
 /// Asks `ledger` for the blocks from `start` on, at most `length` of them.
 pub(super) async fn query_blocks(
     ledger: Principal,
     start: u64,
     length: u64,
 ) -> Result<QueryBlocksResponse, AssetError> {
-    let response = Call::bounded_wait(ledger, QUERY_BLOCKS)
-        .with_args(&(BlocksArgs { start, length },))
-        .await
-        .map_err(|e| map_ledger_call_failed(QUERY_BLOCKS, e))?;
-
-    let (answer,) = response
-        .candid_tuple::<(QueryBlocksResponse,)>()
-        .map_err(|e| decode_failed(QUERY_BLOCKS, e.to_string()))?;
-    Ok(answer)
+    call_ledger(ledger, QUERY_BLOCKS, (BlocksArgs { start, length },)).await
 }
 
 async fn archived_blocks(range: &ArchivedRange) -> Result<Vec<Block>, AssetError> {
     let method = range.callback.0.method.as_str();
-    let response = Call::bounded_wait(range.callback.0.principal, method)
-        .with_args(&(BlocksArgs {
-            start: range.start,
-            length: range.length,
-        },))
-        .await
-        .map_err(|e| map_ledger_call_failed(method, e))?;
-
-    let (answer,) = response
-        .candid_tuple::<(ArchiveResult,)>()
-        .map_err(|e| decode_failed(method, e.to_string()))?;
+    let args = BlocksArgs {
+        start: range.start,
+        length: range.length,
+    };
+    let answer = call_ledger(range.callback.0.principal, method, (args,)).await?;
     match answer {
         ArchiveResult::Ok(range) => Ok(range.blocks),
         ArchiveResult::Err(_) => Err(malformed(method, "the archive refused the range")),

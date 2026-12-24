@@ -1,3 +1,4 @@
+mod call;
 pub(crate) mod handler;
 pub(crate) mod history;
 
