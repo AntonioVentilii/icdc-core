@@ -43,7 +43,7 @@ What already exists in `icdc-core`. Search here and in the code before writing a
 
 - `amounts.rs`: checked arithmetic on amounts and quantities, each returning `AmountOverflow`: `add`, `mul`, `sum`, `add_signed`, `sub_signed`, `signed`, `pow10`, `notional` (quantity times unit value, fitting a signed amount), `apply_reserved_delta` (a reservation after a signed change; a release stops at zero), `split_exactly` (shares that add up to the amount, the first taking the remainder), `fraction` (a share of an amount, `amount x numerator / denominator` rounded down), `collateral_value` and `CollateralValue` (a balance of a collateral asset in USD, before and after its haircut: the one valuation equity, the account view and withdrawals use).
 - `account.rs`: `derive_user_subaccount_for_canister` (the one subaccount derivation; `derive_user_subaccount` for the current canister).
-- `traits.rs`: `ClearingAccountExt` on `User` (`clearing_subaccount`, `clearing_account`).
+- `src/clearing/src/traits.rs`: `ClearingAccountExt` on `User` (`clearing_subaccount`, `clearing_account`).
 - `registry.rs`: `is_oracle_authorized`, `is_trading_authorized` (bounded calls to the registry), `get_series` (a series as the registry holds it, or `None`).
 - `series.rs`: `ensure_series_registered` (cache or fetch a series and apply the trading-window gates), `SeriesAccess`, `assert_series_started`, `assert_series_not_expired`, `assert_series_not_settled`, `ensure_usd_payout` (a series from the registry pays out in USD, asked before it is cached or settled).
 - `system.rs`: `now_ns`, `canister_id` (both safe off-chain), `RESUME_STAGGER_STEP` (the gap between timers that re-drive several plans).

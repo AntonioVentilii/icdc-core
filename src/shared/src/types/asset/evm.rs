@@ -57,13 +57,10 @@ impl TryFrom<ChainId> for Chain {
     type Error = ();
 
     fn try_from(id: ChainId) -> Result<Self, Self::Error> {
-        match id {
-            1 => Ok(Self::Ethereum),
-            8453 => Ok(Self::Base),
-            56 => Ok(Self::Bsc),
-            137 => Ok(Self::Polygon),
-            _ => Err(()),
-        }
+        [Self::Ethereum, Self::Base, Self::Bsc, Self::Polygon]
+            .into_iter()
+            .find(|chain| chain.id() == id)
+            .ok_or(())
     }
 }
 
