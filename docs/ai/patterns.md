@@ -143,7 +143,7 @@ Keep network specifics behind a handler. `get_handler` picks the ICRC or EVM han
 - Prefer standard library types, and no `unsafe` unless the owner agrees it is necessary.
 - Imports in three groups (`core`/`std`, external crates, `crate::`), explicit names, no glob imports except the existing `pub use` re-exports in `mod.rs` files. Clippy's `absolute_paths` and `std_instead_of_core` are denied, so import instead of writing long paths, and take from `core` what lives there.
 - Doc comments on every public item; for endpoints and pure cores, say what each argument means and what each error variant signals. Comments explain why, never what.
-- Shared init configuration for scripts (token IDs, decimals, prices) lives in `scripts/init.common.sh`, nowhere else.
+- Shared init configuration for scripts (token IDs, decimals, prices) lives in `scripts/init.common.sh`, and what describes vUSD in `scripts/vusd.sh`: nowhere else.
 
 ## Anti-patterns found in the code
 
